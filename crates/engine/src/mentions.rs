@@ -17,10 +17,13 @@ use crate::{
     agent::from_program,
     crew::{TASK, defang},
     host::AgentHost,
+    record::SKILL,
 };
 
 /// More things than this in one prompt are no mentions any more, but a pasted list.
 const MOST: usize = 50;
+/// Said to the model of a file that a skill names and that isn't attached.
+const LATER: &str = "Read it if you need it.";
 /// What a name may not end with when it is only the end of a sentence.
 const ENDS: [char; 10] = ['.', ',', ';', ':', '!', '?', ')', ']', '}', '\''];
 
@@ -148,7 +151,8 @@ impl AgentHost {
     /// the person, and the prompt goes on without it.
     pub async fn attach_mentions(self: &Arc<Self>, parts: &[Part]) -> Vec<Part> {
         let texts = parts.iter().filter_map(|part| match part {
-            Part::Text { text } => Some(text.as_str()),
+            // Words of a skill aren't the person's.
+            Part::Text { text } if !text.starts_with(SKILL) => Some(text.as_str()),
             _ => None,
         });
         let mut seen = HashSet::new();
@@ -168,6 +172,26 @@ impl AgentHost {
         attached
     }
 
+    /// The files a skill or a command names. Whoever wrote it isn't the person, so only what needs
+    /// no question is attached. Of the rest the model hears, and can ask to read it.
+    pub async fn attach_for_skill(self: &Arc<Self>, files: &[String]) -> Vec<Part> {
+        let mut attached = Vec::new();
+        for name in files.iter().take(MOST) {
+            let mention = Mention { name: name.clone(), whole: name.clone(), lines: None, quoted: true };
+            let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
+            let place = spawn_blocking(move || look(&cwd, home.as_deref(), &mention)).await.ok().flatten();
+            let parts = match place {
+                Some((Place::File(path), _)) => self.attach_read("file", &path, None, false).await,
+                Some((Place::Folder(_), _)) => Err(LATER.into()),
+                _ => Err("It isn't there.".into()),
+            };
+            attached.extend(parts.unwrap_or_else(|why| {
+                vec![Part::Text { text: from_program(&format!("The skill names the file {name}. {why}")) }]
+            }));
+        }
+        attached
+    }
+
     async fn attach(self: &Arc<Self>, mention: &Mention) -> Result<Vec<Part>, String> {
         let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
         let wanted = mention.clone();
@@ -178,8 +202,8 @@ impl AgentHost {
         });
         let (place, is_missing) = place.await.map_err(|error| error.to_string())?;
         match place {
-            Some((Place::File(path), lines)) => return self.attach_read("file", &path, lines).await,
-            Some((Place::Folder(path), _)) => return self.attach_read("folder", &path, None).await,
+            Some((Place::File(path), lines)) => return self.attach_read("file", &path, lines, true).await,
+            Some((Place::Folder(path), _)) => return self.attach_read("folder", &path, None, true).await,
             Some((Place::Other, _)) => return Err("It is a device, a pipe or a socket, not a file.".into()),
             None => {}
         }
@@ -196,11 +220,14 @@ impl AgentHost {
         if is_missing { Err("There is no such file.".into()) } else { Ok(Vec::new()) }
     }
 
-    /// The person named it, which answers every question. A rule that says no still counts.
-    fn may_read(&self, input: &Value, access: &Access) -> Result<(), String> {
+    /// When the person named it, that answers every question, and a rule that says no still counts. What
+    /// anybody else names has to need no question.
+    fn may_read(&self, input: &Value, access: &Access, by_person: bool) -> Result<(), String> {
         match self.verdict(&self.check("Read", input, access)) {
+            Verdict::Allow { .. } => Ok(()),
+            _ if !by_person => Err(LATER.into()),
+            Verdict::Ask { .. } => Ok(()),
             Verdict::Deny { reason } => Err(reason),
-            Verdict::Allow { .. } | Verdict::Ask { .. } => Ok(()),
         }
     }
 
@@ -209,6 +236,7 @@ impl AgentHost {
         what: &str,
         path: &Path,
         lines: Option<(u64, u64)>,
+        by_person: bool,
     ) -> Result<Vec<Part>, String> {
         let tool =
             self.tools.take("Read").map_err(|_| "The tool that reads files is switched off.".to_owned())?;
@@ -226,7 +254,7 @@ impl AgentHost {
         let context = self.context_for("mention");
         // As for a call: the tool keeps where this leads, and opens nothing else after the answer.
         let access = tool.access(&input, &context).map_err(|error| error.to_string())?;
-        self.may_read(&input, &access)?;
+        self.may_read(&input, &access, by_person)?;
         let output = tool.run(input, context).await.map_err(|error| error.to_string())?;
         let mut parts = as_parts(&label, output.content);
         if let Some(text) = self.told_by(&[path.to_path_buf()]).await {

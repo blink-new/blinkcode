@@ -168,6 +168,7 @@ async fn work(arguments: &Arguments) -> Exit {
         reads_first: false,
         folder: None,
         priced: &priced,
+        goes_on: None,
     };
     let assembled = match session::assemble(request).await {
         Ok(assembled) => assembled,

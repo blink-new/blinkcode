@@ -110,6 +110,7 @@ async fn run(
         reads_first: false,
         folder: Some(folder),
         priced: &[],
+        goes_on: None,
     };
     let assembled = match assemble(request).await {
         Ok(assembled) => assembled,

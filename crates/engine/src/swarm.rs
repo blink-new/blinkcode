@@ -171,7 +171,14 @@ impl Team {
         let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
         let input = json!({"command": command});
         let mode = self.host.mode();
-        rules.check(&PermissionCheck { tool: "Bash", input: &input, access: &access, mode, cwd })
+        rules.check(&PermissionCheck {
+            tool: "Bash",
+            input: &input,
+            access: &access,
+            mode,
+            cwd,
+            agent_id: None,
+        })
     }
 
     fn kind(role: Role, more: Vec<String>) -> AgentDefinition {
@@ -233,6 +240,7 @@ impl Crew for Team {
             opening,
             tools: order.tools,
             heard: order.heard,
+            skill: None,
             counted: false,
             stop: order.stop,
         })?;

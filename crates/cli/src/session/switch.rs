@@ -5,7 +5,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use blinkcode_models::Providers;
 use blinkcode_protocol::{Command, Masker};
 
-use super::{BLINK, Live, Notes, connect, other_provider, parts::look_for_new, payer::Payer};
+use super::{
+    BLINK, Live, Notes, connect, other_provider,
+    parts::{allowed, look_for_new, may_be_there},
+    payer::Payer,
+};
 use crate::headless::args::RunArgs;
 
 /// Gets a provider ready before the engine hears of its model, so that nothing there waits for a
@@ -51,6 +55,25 @@ impl Switch {
                 command
             }
         }
+    }
+
+    /// The same for a model that was chosen in another session: its name in this one, or why it can't be here.
+    pub async fn take_along(&self, named: &str) -> Result<String, String> {
+        let model = self.name_of(named).await?;
+        let (provider, client, there) = self.providers.of(&model);
+        look_for_new(&client, there).await;
+        let model = allowed(&self.live.now(), &self.providers, &model)?;
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = Some(provider);
+        Ok(model)
+    }
+
+    /// Whether a model of an earlier session can be one of this. The first provider may be another one by now. A name with
+    /// a provider that is set up here says itself where it is from.
+    pub fn may_have(&self, model: &str) -> bool {
+        let provider = model.split_once(':').map(|(provider, _)| provider);
+        let is_known = |name| name == BLINK || other_provider(&self.live.now(), name).is_some();
+        let (_, client, there) = self.providers.of(model);
+        provider.is_some_and(is_known) || may_be_there(&client, there)
     }
 
     /// The name of a model for the engine, whose provider is ready from now on. Settings and key are

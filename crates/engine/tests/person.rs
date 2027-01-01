@@ -5,13 +5,15 @@ mod support;
 
 use std::{
     sync::{Arc, atomic::Ordering},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use blinkcode_api::{Confinement, ModelError, ToolOutput};
+use blinkcode_engine::Resume;
 use blinkcode_protocol::{
-    Command, Decision, ErrorKind, Event, EventBody, FinishReason, ModelEvent, PermissionMode, Role,
+    Command, Decision, ErrorKind, Event, EventBody, FinishReason, Message, ModelEvent, PermissionMode, Role,
     RuleScope, TurnOutcome,
+    schedule::{Schedule, When},
 };
 use support::*;
 use tokio::sync::Notify;
@@ -736,6 +738,72 @@ async fn a_loop_ends_at_its_budget_and_asks_nobody() {
     session.send(prompt_of("are you there?")).await;
     until_turn_ends(&session).await;
     assert_eq!(stage.requests().len(), 3);
+}
+
+/// 4S2: somebody who left in a stricter mode comes back in it before anything can run, also work that is due in a moment. The
+/// file says so when it ended with another one, and the person can still go to what this start gave them.
+#[tokio::test]
+async fn a_session_goes_on_in_its_own_mode_from_the_first_moment() {
+    // What was due while the program was closed doesn't come any more.
+    let now = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let due = |after| Schedule {
+        id: "s1".into(),
+        prompt: "push the work".into(),
+        when: When::Once,
+        next: Some(now() + after),
+        rounds: 0,
+        spent_usd: 0.0,
+        budget_usd: 1.0,
+        own_budget: false,
+        until: None,
+    };
+    let modes = |events: &[EventBody]| -> Vec<PermissionMode> {
+        let mode = |event: &EventBody| match event {
+            EventBody::PermissionModeChanged { mode } => Some(*mode),
+            _ => None,
+        };
+        events.iter().filter_map(mode).collect()
+    };
+    for left in [PermissionMode::Default, PermissionMode::Bypass, PermissionMode::AcceptEdits] {
+        let push = call(&[("p", "Push", "{}")]);
+        let mut stage = Stage::new([push, say("not pushed"), call(&[("q", "Push", "{}")]), say("pushed")])
+            .with(FakeTool::echo("Push"))
+            .asks_about("Push");
+        (stage.mode, stage.goes_on_in) = (PermissionMode::Bypass, Some(PermissionMode::Default));
+        let messages = vec![Message::user("a"), Message::assistant("b")];
+        stage.resume = Some(Resume {
+            messages,
+            turn: 1,
+            mode: Some(left),
+            schedules: vec![due(300)],
+            ..Resume::default()
+        });
+        let session = stage.start();
+        let mut heard = Vec::new();
+        while let Some(event) = session.next_event().await {
+            let is_over = matches!(event.body, EventBody::TurnFinished { .. });
+            heard.push(event.body);
+            if is_over {
+                break;
+            }
+        }
+        assert_eq!(modes(&heard), [PermissionMode::Default], "{heard:?}");
+        assert_eq!(stage.tools[0].count(), 0, "it ran before the mode was there");
+        let judged = stage.rules.modes.lock().unwrap().clone();
+        assert!(
+            !judged.is_empty() && judged.iter().all(|mode| *mode == PermissionMode::Default),
+            "{judged:?}"
+        );
+        session.send(Command::SetPermissionMode { mode: PermissionMode::Bypass }).await;
+        session.send(prompt_of("now push")).await;
+        until_turn_ends(&session).await;
+        assert_eq!(stage.tools[0].count(), 1);
+    }
+    // One that began and ended in the same mode has nothing to say about it.
+    let mut stage = Stage::new([say("x")]);
+    stage.resume = Some(Resume { mode: Some(PermissionMode::Default), ..Resume::default() });
+    let events: Vec<EventBody> = stage.play("go").await.into_iter().map(|event| event.body).collect();
+    assert!(modes(&events).is_empty(), "{events:?}");
 }
 
 /// For a person the work is done when the answer is there. Going back then waits for the last

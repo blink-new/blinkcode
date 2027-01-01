@@ -10,7 +10,7 @@ use std::{
 
 use blinkcode_config::{
     Config, Extensions, FillContext, FillError, FilledPart, Instructions, Kind, Level, MemoryScope, Severity,
-    Skill, State, Switch, unknown_tools,
+    Skill, State, Switch,
 };
 use blinkcode_protocol::PermissionMode;
 use common::World;
@@ -116,17 +116,37 @@ fn names_are_checked_and_compared() {
     assert_eq!(found.agents().len(), 2, "{told}");
     assert_eq!(names(&found), ["café", "my-command", "Our-Notes", "pdf-tools", "한글"]);
     assert!(found.skill("cafe\u{301}").is_some(), "the same name with a separate accent");
+    assert_eq!(found.skill("/pdf").unwrap().entry.name, "pdf-tools");
     for part in [
         "is here twice",
         "it is a path",
         "longer than 64",
         "starts with a dash",
         "two alphabets",
-        "The folder's name counts",
+        "Its folder is `pdf-tools` and its name `pdf`. Both work.",
         "it has a space",
     ] {
         assert!(told.contains(part), "{part}\n{told}");
     }
+}
+
+/// AGENT-361: a name that two claim is said, and one that is taken isn't given away.
+#[test]
+fn a_name_in_the_head_belongs_to_one() {
+    let world = World::new();
+    for (folder, name) in [("one", "same"), ("two", "same"), ("three", "one"), ("four", "off")] {
+        world.write(&format!("config/skills/{folder}/SKILL.md"), format!("---\nname: {name}\n---\n{folder}"));
+    }
+    world.write("config/skills/off/SKILL.md", "x");
+    world.write("project/.claude/skills/five/SKILL.md", "---\nname: same\n---\nx");
+    let config = world.load().set_switch(Kind::Skill, "off", Switch::Off, Level::User).unwrap();
+    let config = config.trust_project(true).unwrap();
+    let found = config.find_extensions(&[]);
+    let name = |typed: &str| found.skill(typed).map(|skill| skill.entry.name.as_str());
+    assert_eq!((name("same"), name("one"), name("three")), (Some("five"), Some("one"), Some("three")));
+    assert_eq!(name("off"), None, "one that is off keeps its name");
+    let told = told(&found);
+    assert_eq!(told.matches("This one says it has that name too").count(), 4, "{told}");
 }
 
 /// AGENT-346, AGENT-350, AGENT-351, AGENT-353, AGENT-356, AGENT-357: a broken file is named
@@ -185,8 +205,43 @@ fn an_agent_has_exactly_its_tools() {
     assert_eq!(tools("usual"), None);
     assert!(found.agent("bare").is_none());
     assert!(told(&found).contains("`tools:` has nothing behind it"));
-    let wanted = ["read".to_owned(), "gerp".into(), "mcp__gone__x".into()];
-    assert_eq!(unknown_tools(&wanted, &["Read", "Grep"]), [("gerp".to_owned(), Some("Grep"))]);
+
+    // Names in any case and by other programs. One letter off is said, and what else is unknown isn't.
+    agent("other", "tools: bash, Agent, MultiEdit\ndisallowedTools: WEBFETCH, TaskStop, Agent(x)");
+    agent("typo", "tools: Raed, Wizard, mcp__gone__x\ndisallowedTools: Bsh, mcp__rad, Monitor");
+    world.write("config/skills/typo/SKILL.md", "---\ndescription: x\ndisallowed-tools: Wrte write\n---\nx");
+    let found = world.load().find_extensions(&[]);
+    let other = found.agent("other").unwrap();
+    assert_eq!(other.tools.as_deref().unwrap(), ["Bash", "Task", "Edit"]);
+    assert_eq!(other.disallowed_tools, ["WebFetch", "KillShell", "Task(x)"]);
+    assert_eq!(found.skill("typo").unwrap().disallowed_tools, ["Wrte", "Write"]);
+    let said = told(&found);
+    for (name, near, so) in [
+        ("Raed", "Read", "It doesn't get Read."),
+        ("Bsh", "Bash", "Bash stays allowed."),
+        ("Wrte", "Write", "Write stays allowed."),
+    ] {
+        let line = format!("No tool is called `{name}`. Did you mean `{near}`? {so}");
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+    }
+    assert_eq!(said.matches("No tool is called").count(), 3, "{said}");
+
+    // A right never grows by this: a name with a wrong letter gives nothing.
+    agent("right", "tools: Bsh, raed");
+    agent("part", "disallowedTools: LS, taskcreate");
+    world.write(
+        "config/skills/right/SKILL.md",
+        "---\ndescription: x\nallowed-tools: Bsh(git *) bash(ls)\n---\nx",
+    );
+    let found = world.load().find_extensions(&[]);
+    assert_eq!(found.agent("right").unwrap().tools.as_deref().unwrap(), ["Bsh", "raed"]);
+    assert_eq!(found.skill("right").unwrap().allowed_tools, ["Bsh(git *)", "Bash(ls)"]);
+    assert_eq!(found.agent("part").unwrap().disallowed_tools, ["LS", "TodoWrite"]);
+    assert!(
+        told(&found).contains("There is no tool `LS` here, so this takes nothing away."),
+        "{}",
+        told(&found)
+    );
 }
 
 /// CC-692 to CC-700: every key of an agent.
@@ -325,6 +380,7 @@ fn words_find_a_skill() {
         ("stripe-dispute", "Use when a bank takes a payment back and evidence is due."),
         ("email-marketing", "Use when a newsletter or a series of messages is written."),
         ("writing", "Use when a text is written."),
+        ("api-reference", "Document every function of a library."),
     ];
     for (name, about) in skills {
         world.write(&format!("config/skills/{name}/SKILL.md"), format!("---\ndescription: {about}\n---\nx"));
@@ -338,6 +394,7 @@ fn words_find_a_skill() {
     assert!(first("the bank wants evidence for a payment").starts_with("stripe-dispute: Use when"));
     assert!(first("write newsletters").starts_with("email-marketing"));
     assert!(first("PDF").starts_with("pdf-forms"));
+    assert!(first("we need documentation").starts_with("api-reference"));
     assert_eq!(found.find_skills("when is it written", 1).len(), 1);
     assert_eq!(found.find_skills("zebra", 5), Vec::<String>::new());
     assert!(found.find_skills("bank", 5).iter().all(|skill| !skill.starts_with("mine")));
@@ -479,4 +536,61 @@ fn keys_of_other_programs_are_only_worth_knowing() {
     let reader = found.agents().iter().find(|agent| agent.entry.name == "reader").unwrap();
     assert_eq!(reader.disallowed_tools, ["Bash"]);
     assert_eq!(Instructions::load(&config, &|_| false).problems(), [""; 0]);
+}
+
+/// CC-660, CC-685: a README is no command and no agent, and a name that only looks a bit like it is one.
+#[test]
+fn only_a_readme_is_left_out() {
+    let world = World::new();
+    let names = ["reader", "refine", "remove", "rename", "resume", "read", "me"];
+    for name in names {
+        world.write(&format!("config/commands/{name}.md"), "x");
+        world
+            .write(&format!("config/agents/{name}.md"), format!("---\nname: {name}\ndescription: x\n---\nx"));
+    }
+    world.write("config/commands/README.md", "x");
+    world.write("config/agents/Readme.md", "---\nname: readme\ndescription: x\n---\nx");
+    let found = world.load().find_extensions(&[]);
+    for name in names {
+        assert!(found.skill(name).is_some() && found.agent(name).is_some(), "{name}");
+    }
+    assert!(found.skill("README").is_none() && found.agent("readme").is_none());
+}
+
+/// AGENT-371: whose skill it is, for whoever lends it rights. In a project a yes names the exact list, and
+/// one of the person's own that is a link to another place, such as a cloned repository, isn't theirs.
+#[cfg(unix)]
+#[test]
+fn a_skill_says_whose_it_is() {
+    let world = World::new();
+    let text = "---\nallowed-tools: Read\n---\nx";
+    let file = "project/.claude/skills/team/SKILL.md";
+    world.write(file, text);
+    world.write("config/skills/mine/SKILL.md", text);
+    world.write("home/.agents/skills/kept/SKILL.md", text);
+    world.write("clone/theirs/SKILL.md", text);
+    common::link(world.at("home/.agents/skills/kept"), world.at("home/.claude/skills/kept"));
+    common::link(world.at("clone/theirs"), world.at("home/.claude/skills/theirs"));
+    let read = vec!["Read".to_owned()];
+    let config = world.trusted();
+    let found = config.trust_project_with(config.find_extensions(&[]).held_back(), true).unwrap();
+    let found = found.find_extensions(&[]);
+    let of = |name: &str| {
+        let skill = found.skill(name).unwrap();
+        (skill.entry.origin.level, skill.links_to.clone(), skill.approved.clone())
+    };
+    assert_eq!(of("team"), (Level::Project, None, Some(read.clone())));
+    assert_eq!(of("mine"), (Level::User, None, None));
+    assert_eq!(of("kept"), (Level::User, None, None), "a link from one own folder to another");
+    let there = world.at("clone/theirs").canonicalize().unwrap();
+    assert_eq!(of("theirs"), (Level::User, Some(there), None));
+
+    world.write(file, "---\nallowed-tools: Read Bash\n---\nx");
+    let found = world.load().find_extensions(&[]);
+    let team = found.skill("team").unwrap();
+    assert_eq!(
+        (team.allowed_tools.len(), team.approved.clone()),
+        (0, None),
+        "another list needs another yes"
+    );
 }

@@ -20,10 +20,10 @@ use blinkcode_api::{
     ModelClient, ModelError, ModelStream, RunningCommand, Tool, ToolContext, ToolError, ToolOutput,
 };
 use blinkcode_engine::{
-    Agents, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Limits, ModelCatalog, ModelInfo,
-    Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume, RetryPolicy, ReviewOptions,
-    Servers, Session, SessionLog, SessionOptions, StartHook, Started, Surroundings, SwarmSetup, ToolSource,
-    Unrecorded, Verdict, Watch,
+    Agents, Author, CommandLine, Compaction, Does, Files, HookCommand, Hooks, Lending, Limits, Loan,
+    ModelCatalog, ModelInfo, Nothing, Parts, PermissionCheck, Permissions, PersonShell, Price, Resume,
+    RetryPolicy, ReviewOptions, Servers, Session, SessionLog, SessionOptions, StartHook, Started,
+    Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
     Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
@@ -423,6 +423,29 @@ pub struct Rules {
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
     /// What a command is held to that needs no question.
     pub confinement: Option<Confinement>,
+    pub lent: Arc<Lent>,
+}
+
+/// Rules of skills: what holds now, and all that was ever lent.
+#[derive(Default)]
+pub struct Lent {
+    pub now: Mutex<Vec<(usize, Loaned)>>,
+    pub ever: Mutex<Vec<Loaned>>,
+    pub wishes: Mutex<Vec<Wish>>,
+}
+
+/// Who it was lent to, what it allows, and what it refuses.
+pub type Loaned = (Option<String>, Vec<String>, Vec<String>);
+
+/// Which skill it was for, who wrote that, and what a yes named.
+pub type Wish = (String, Author, Option<Vec<String>>);
+
+struct GiveBack(Arc<Lent>, usize);
+
+impl Drop for GiveBack {
+    fn drop(&mut self) {
+        self.0.now.lock().unwrap().retain(|(number, _)| *number != self.1);
+    }
 }
 
 impl Permissions for Rules {
@@ -431,6 +454,14 @@ impl Permissions for Rules {
         self.modes.lock().unwrap().push(request.mode);
         if self.denies.contains(&tool) {
             return Verdict::Deny { reason: format!("A rule forbids {tool}.") };
+        }
+        let lent = self.lent.now.lock().unwrap().clone();
+        let ours = |loan: &&(usize, Loaned)| loan.1.0.as_deref() == request.agent_id;
+        if lent.iter().filter(ours).any(|(_, (_, _, deny))| deny.contains(&tool)) {
+            return Verdict::Deny { reason: format!("A skill takes {tool} away.") };
+        }
+        if lent.iter().filter(ours).any(|(_, (_, allow, _))| allow.contains(&tool)) {
+            return Verdict::Allow { by: "a skill".into(), confinement: Confinement::None };
         }
         let names_closed = |closed: &PathBuf| match request.access {
             Access::Read { paths } | Access::Write { paths } => paths.contains(closed),
@@ -476,6 +507,22 @@ impl Permissions for Rules {
 
     fn may_use(&self, mode: PermissionMode) -> Result<(), String> {
         if self.forbidden.contains(&mode) { Err("Your company forbids it.".into()) } else { Ok(()) }
+    }
+
+    fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
+        let (allow, deny) = (wish.allow, wish.deny);
+        self.lent.wishes.lock().unwrap().push((
+            wish.skill.into(),
+            wish.from,
+            wish.approved.map(<[_]>::to_vec),
+        ));
+        let mut ever = self.lent.ever.lock().unwrap();
+        let loan = (agent_id.map(str::to_owned), allow.to_vec(), deny.to_vec());
+        ever.push(loan.clone());
+        self.lent.now.lock().unwrap().push((ever.len(), loan));
+        let problems =
+            allow.iter().filter(|rule| rule.contains('?')).map(|rule| format!("{rule} is no rule."));
+        Some(Loan::new(GiveBack(Arc::clone(&self.lent), ever.len()), problems.collect()))
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
@@ -688,6 +735,7 @@ pub struct Stage {
     pub opening: Option<String>,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
+    pub goes_on_in: Option<PermissionMode>,
     pub plan_model: Option<String>,
     pub resume: Option<Resume>,
     pub compaction: Compaction,
@@ -739,6 +787,7 @@ impl Stage {
                 ..RetryPolicy::default()
             },
             mode: PermissionMode::Default,
+            goes_on_in: None,
             plan_model: None,
             resume: None,
             compaction: Compaction::default(),
@@ -805,6 +854,7 @@ impl Stage {
                 plan_model: self.plan_model.clone(),
                 effort: None,
                 permission_mode: self.mode,
+                goes_on_in: self.goes_on_in,
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
                 opening_rest: None,

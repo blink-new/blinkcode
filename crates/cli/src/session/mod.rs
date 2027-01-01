@@ -34,6 +34,7 @@ mod stand_ins;
 mod start;
 mod swarm;
 mod switch;
+mod told_hooks;
 mod tools;
 mod trial;
 mod used_skills;
@@ -46,7 +47,7 @@ use std::{
 
 use blinkcode_config::{Config, HeldBack, Skill};
 use blinkcode_engine::Session;
-use blinkcode_protocol::{Masker, Swarm};
+use blinkcode_protocol::{Masker, PermissionMode, Swarm};
 use blinkcode_store::StoreError;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -63,7 +64,6 @@ use live::Headline;
 pub use live::{Live, said as problems};
 pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
-pub use parts::may_be_there;
 use provider::connect;
 pub use rules::{Listed, Look, refuses};
 pub use servers::PATIENCE;
@@ -164,6 +164,19 @@ pub struct Request<'a> {
     pub folder: Option<PathBuf>,
     /// Models besides that of the session whose price has to be known before anything is paid.
     pub priced: &'a [String],
+    /// For a person on our screen. A script and another program say the mode with every start.
+    pub goes_on: Option<GoesOn>,
+}
+
+/// What of the time before counts for the mode of a session.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct GoesOn {
+    /// The mode in which this session was left. Not when the command line that opens it names one.
+    pub as_left: bool,
+    /// What the person chose in the session before a new one.
+    pub chosen: Option<PermissionMode>,
+    /// What stood on the screen until now.
+    pub shown: Option<PermissionMode>,
 }
 
 pub struct Assembled {

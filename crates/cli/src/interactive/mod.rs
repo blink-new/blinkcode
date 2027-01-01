@@ -40,7 +40,8 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionM
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, run_plain,
+    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
+    run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -67,7 +68,7 @@ use crate::{
     },
     out, plan_credits,
     servers::Servers,
-    session::{Assembled, Failure, Held, Live, Request, Switch, assemble, payer::Payer},
+    session::{Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer},
 };
 
 /// Commands a person can give before the session takes them. Nobody types faster.
@@ -159,7 +160,8 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         return Exit::Usage;
     }
     let mut chooses = chooses;
-    let mut chosen = Source::Start;
+    let begins_with_earlier = args.resume.is_some() || args.continue_last;
+    let mut chosen = if begins_with_earlier { Source::File(None) } else { Source::Start };
     loop {
         let begins = Begins {
             waits: waits.take(),
@@ -169,7 +171,9 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         };
         match one_session(&args, screen, &wanted, begins) {
             Next::Leave(exit) => return exit,
-            Next::Elsewhere { session, model, draft, waits_for_answer } => {
+            Next::Elsewhere { session, model, draft, waits_for_answer, look, chosen: before } => {
+                wanted.entrance.look = look;
+                chosen = Source::Before(before);
                 args.model = model.or(args.model);
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
@@ -177,11 +181,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft);
             }
-            Next::Session { session, draft, look, chosen: before } => {
+            Next::Session { session, draft, look, mode, chosen: before } => {
                 waits = Some(draft);
                 // The screen stays the same one.
                 wanted.entrance.look = look;
-                chosen = if session.is_some() { Source::File } else { Source::Before(before) };
+                chosen = if session.is_some() { Source::File(Some(mode)) } else { Source::Before(before) };
                 args.resume = session;
                 (args.prompt, args.session_id, args.name) = (None, None, None);
                 (args.continue_last, args.fork_session) = (false, false);
@@ -198,6 +202,8 @@ enum Next {
         session: Option<String>,
         draft: Words,
         look: Look,
+        /// What stood on the screen.
+        mode: PermissionMode,
         /// What the person had set in the one before.
         chosen: Chosen,
     },
@@ -208,6 +214,9 @@ enum Next {
         draft: Words,
         /// The last prompt got no answer, and is sent again.
         waits_for_answer: bool,
+        look: Look,
+        /// What else the person had set.
+        chosen: Chosen,
     },
 }
 
@@ -292,6 +301,8 @@ struct Started {
     held: Vec<blinkcode_config::HeldBack>,
     /// The first line of the session, with what it has at hand.
     start: Value,
+    /// The mode it has from its first moment, when that isn't the one in `start`.
+    goes_on_in: Option<PermissionMode>,
     /// The kinds of agents, those of the person and ours.
     kinds: [Vec<(String, String)>; 2],
     is_bare: bool,
@@ -315,8 +326,7 @@ struct Started {
 }
 
 /// With a task, that goes out before the person has read anything.
-async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
-    let reads_first = !has_task;
+async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Started, Failure> {
     let Assembled {
         session,
         session_id,
@@ -330,8 +340,16 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
         kinds,
         handles,
         ..
-    } = assemble(Request { args, attended: true, has_screen: true, reads_first, folder: None, priced: &[] })
-        .await?;
+    } = assemble(Request {
+        args,
+        attended: true,
+        has_screen: true,
+        reads_first: !has_task,
+        folder: None,
+        priced: &[],
+        goes_on: Some(goes_on),
+    })
+    .await?;
     let mut before = Vec::new();
     if args.resume.is_some() || args.continue_last {
         before = earlier::events(&session_id);
@@ -368,6 +386,7 @@ async fn start(args: &RunArgs, has_task: bool) -> Result<Started, Failure> {
         has_stand_in: handles.has_stand_in,
         switch: handles.switch,
         start,
+        goes_on_in: handles.goes_on_in,
         kinds,
         is_bare: args.bare,
         facts,
@@ -474,13 +493,14 @@ fn show(
         out::note(&format!("To go on: blinkcode --resume {id}"));
     }
     Next::Leave(match ended {
-        Ok(Ended::Switched { session, draft, look }) => {
+        Ok(Ended::Switched { session, draft, look, mode }) => {
             // Also of a session that takes longer to end than anybody waits.
-            return Next::Session { session, draft, look, chosen: background.chosen().clone() };
+            return Next::Session { session, draft, look, mode, chosen: background.chosen().clone() };
         }
-        Ok(Ended::Elsewhere { draft, goes_on }) => {
-            let model = paying.chosen();
-            return Next::Elsewhere { session: again, model, draft, waits_for_answer: goes_on };
+        Ok(Ended::Elsewhere { draft, goes_on, look }) => {
+            let (model, chosen) = (paying.chosen(), background.chosen().clone().with_another_model());
+            let waits_for_answer = goes_on;
+            return Next::Elsewhere { session: again, model, draft, waits_for_answer, look, chosen };
         }
         Ok(Ended::Left) => exit,
         Ok(Ended::Gone) => Exit::Failed,
@@ -537,14 +557,23 @@ async fn relay(
     mut commands: mpsc::Receiver<Command>,
     background: OnScreen,
 ) -> Over {
-    let is_its_own = matches!(source, Source::File);
-    if let Source::Before(before) = source {
-        *background.chosen() = before;
-    }
-    let mut now = match start(&args, has_task).await {
+    // From the shell there is a command line for it, and nothing stood on the screen before.
+    let (is_its_own, shown) = match source {
+        Source::Start => (false, None),
+        Source::Before(before) => {
+            *background.chosen() = before;
+            (false, None)
+        }
+        Source::File(shown) => (true, shown),
+    };
+    // The command line goes before the session it opens, and not before those that come later.
+    let as_left = !(is_its_own && shown.is_none() && args.mode().is_some());
+    let goes_on = GoesOn { as_left, chosen: background.chosen().mode(), shown };
+    let mut now = match start(&args, has_task, goes_on).await {
         Ok(mut started) => {
             if is_its_own {
-                *background.chosen() = Chosen::of(&started.before, &started.client);
+                let chosen = Chosen::of(&started.before, &started.switch);
+                *background.chosen() = if shown.is_none() { chosen.without(&args) } else { chosen };
             }
             inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take());
@@ -564,7 +593,21 @@ async fn relay(
         }
     };
     background.is_now(&now.started);
-    let chosen = background.chosen().clone();
+    let mut chosen = background.chosen().clone();
+    let refused = chosen.take_refused(&now.started.live, &now.started.switch).await;
+    refused.into_iter().for_each(|why| inbox.send(notice(why)));
+    paying.goes_on(now.started.switch.new_payer(), now.started.switch.is_on_blink());
+    chosen.goes_on_in(now.started.goes_on_in);
+    *background.chosen() = chosen.clone();
+    if is_its_own {
+        // Nobody should find out by a file that was changed.
+        let begins = serde_json::from_value(now.started.start["permission_mode"].clone()).unwrap_or_default();
+        let (before, after) = (shown.unwrap_or(begins), chosen.mode().unwrap_or(begins));
+        if after != before {
+            let whose = if chosen.mode().is_some() { ", as in that session" } else { " in this session" };
+            inbox.send(notice(format!("{}{whose}", mode_name(after))));
+        }
+    }
     for command in chosen.commands() {
         now.started.session.send(command).await;
     }
@@ -673,6 +716,12 @@ async fn relay(
                             // Nothing was said in it, so it leaves no trace.
                             tokio::spawn(takeover::end(old, true));
                             now.was_used = true;
+                            // What the person has chosen until now comes along, before anything runs.
+                            let chosen = background.chosen().clone();
+                            for command in chosen.commands() {
+                                let command = now.started.switch.ready(command).await;
+                                now.started.session.send(command).await;
+                            }
                             now.started.session.send(prompt).await;
                         }
                     }
