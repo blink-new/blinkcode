@@ -3,7 +3,8 @@
 use blinkcode_protocol::{Command, Effort, PermissionMode};
 
 use crate::{
-    app::key_name, changes::Since, look::foot::mode_name, menu::Fit, shortcuts, theme, transcript::View,
+    app::key_name, changes::Since, fuzzy, look::foot::mode_name, menu::Fit, shortcuts, text, theme,
+    transcript::View,
 };
 
 /// A command that a file, a skill or a plugin brings. It is sent to the engine as it was typed.
@@ -11,11 +12,19 @@ use crate::{
 pub struct CustomCommand {
     /// Without the slash.
     pub name: String,
+    /// Other names it is found by, such as the one in its head when its folder has another.
+    pub also: Vec<String>,
     /// What may follow, such as `[file]`. Empty when nothing does.
     pub argument: String,
     pub description: String,
     /// What can follow comes from outside, as for our review: [`crate::Effect::FindReviews`].
     pub finds: bool,
+}
+
+impl CustomCommand {
+    pub fn is_called(&self, name: &str) -> bool {
+        std::iter::once(&self.name).chain(&self.also).any(|own| own.eq_ignore_ascii_case(name))
+    }
 }
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
@@ -500,6 +509,15 @@ pub fn is_builtin(name: &str) -> bool {
 
 pub fn find(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|builtin| builtin.name == name || builtin.also.contains(&name))
+}
+
+/// The command that was meant by a name that is none, among ours and these.
+pub fn nearest<'a>(name: &str, others: impl Iterator<Item = &'a str>) -> Option<String> {
+    let ours = BUILTINS.iter().flat_map(|builtin| [&builtin.name].into_iter().chain(builtin.also));
+    let all = ours.copied().chain(others);
+    let near = all.map(|other| (fuzzy::distance(name, other), other)).min_by_key(|(far, _)| *far);
+    // Of a short name nearly every other one is only a few letters away.
+    near.filter(|(far, _)| far * 3 <= name.chars().count()).map(|(_, name)| format!("/{}", text::exact(name)))
 }
 
 /// Read `/name rest`.

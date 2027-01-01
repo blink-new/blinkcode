@@ -445,6 +445,10 @@ pub struct App {
     answered_at: Option<u64>,
     /// The session couldn't start, and this is what somebody hears who wants something from it.
     no_session: Option<&'static str>,
+    /// A command from the start of the program that wasn't run yet.
+    given: Option<String>,
+    /// The skills were read.
+    knows_commands: bool,
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
@@ -861,6 +865,8 @@ impl App {
             stopped_at: None,
             answered_at: None,
             no_session: None,
+            given: None,
+            knows_commands: false,
             steady: steady::Steady::default(),
             answered_by: None,
             pays_in: None,
@@ -914,7 +920,7 @@ impl App {
     pub fn set_commands(&mut self, mut commands: Vec<CustomCommand>) {
         commands.retain(|custom| !commands::is_builtin(&custom.name));
         let had_a_list = self.finds(self.command_name());
-        self.custom = commands;
+        (self.custom, self.knows_commands) = (commands, true);
         // Somebody may have typed faster than they were read.
         match &self.menu {
             Some(menu) if menu.kind == Kind::Command => self.list_again(),

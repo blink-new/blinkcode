@@ -12,15 +12,17 @@ use std::{
 
 use blinkcode_engine::Session;
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, Receipt, Role, Schedule, ToolCall,
-    TurnOutcome, Usage, When,
+    Command, Cost, ErrorKind, Event, EventBody, GoalEnd, Message, Part, PermissionMode, Receipt, Role,
+    Schedule, ToolCall, TurnOutcome, Usage, When,
 };
 use blinkcode_tools::{Background, LeftRunning};
+use blinkcode_tui::{count, effort_name};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::{
     exit::Exit,
+    interactive::{self, status},
     mistakes,
     out::{self, error, note},
     plan_credits,
@@ -30,6 +32,7 @@ use crate::{
 };
 
 pub mod args;
+mod commands;
 mod context;
 mod lines;
 mod receipt;
@@ -37,6 +40,7 @@ mod schema;
 pub mod stdin;
 
 use args::{InputFormat, OutputFormat, RunArgs, WHICH_SESSION};
+use commands::{Does, Here};
 use lines::{Heard, Lines, Order};
 use schema::{CORRECTIONS, Schema};
 
@@ -104,21 +108,36 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
     let input = match args.input_format {
         InputFormat::Text => {
             let attached = attached(&args)?;
-            Input::Task(stdin::read_task(args.prompt.as_deref()).map_err(Failure::usage)?, attached)
+            let task = stdin::read_task(args.prompt.as_deref()).map_err(Failure::usage)?;
+            if let Some(why) = commands::refused_at_once(&task) {
+                return Err(Failure::usage(why));
+            }
+            Input::Task(task, attached)
         }
         InputFormat::StreamJson => Input::Lines,
     };
-    let Assembled { session, session_id, mut start, scratch, handles, live, .. } =
-        session::assemble(Request {
-            args: &args,
-            attended: args.attended,
-            has_screen: false,
-            reads_first: false,
-            folder: None,
-            priced: &[],
-            goes_on: None,
-        })
-        .await?;
+    let Assembled {
+        session,
+        session_id,
+        mut start,
+        scratch,
+        config,
+        handles,
+        live,
+        skills,
+        found,
+        kinds,
+        ..
+    } = session::assemble(Request {
+        args: &args,
+        attended: args.attended,
+        has_screen: false,
+        reads_first: false,
+        folder: None,
+        priced: &[],
+        goes_on: None,
+    })
+    .await?;
     // Only who reads the first line waits for this answer.
     if args.output_format == OutputFormat::StreamJson
         && let Some(held_by) = handles.held_by
@@ -135,6 +154,32 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         }
     }
     let come_back = args.to_come_back(&session_id);
+    let input = match input {
+        Input::Task(task, attached) => {
+            let skills = interactive::commands::of(&skills);
+            let about = status::About {
+                start: start.clone(),
+                live: Arc::clone(&live),
+                kinds,
+                is_bare: args.bare,
+                masker: session.masker(),
+                rules: handles.rules,
+                providers: handles.providers,
+                model: None,
+            };
+            let servers = handles.servers.as_ref();
+            let here = Here { about, config: &config, skills: &skills, found: &found, servers };
+            match what_it_does(task, attached, &args, &here).await {
+                Ok(input) => input,
+                Err(why) => {
+                    session.send(Command::Shutdown).await;
+                    while session.next_event().await.is_some() {}
+                    return Err(Failure::usage(why));
+                }
+            }
+        }
+        other => other,
+    };
     let run = Run {
         _scratch: scratch,
         format: args.output_format,
@@ -158,6 +203,22 @@ async fn prepare(args: RunArgs, is_review: bool) -> Result<(Session, Input, Run)
         live,
     };
     Ok((session, input, run))
+}
+
+/// A task is for the model, unless it is a command.
+async fn what_it_does(
+    task: String,
+    attached: Option<String>,
+    args: &RunArgs,
+    here: &Here<'_>,
+) -> Result<Input, String> {
+    Ok(match commands::read(&task, here, args) {
+        Does::Prompt => Input::Task(task, attached),
+        Does::Plan(what) => Input::Plan(what, attached),
+        Does::Engine(command) => Input::Command(command),
+        Does::Says(page) => Input::Said(commands::words(page, here).await?),
+        Does::Not(why) => return Err(why),
+    })
 }
 
 struct Run {
@@ -200,6 +261,11 @@ impl Run {
 enum Input {
     /// The words of the person, and the files that go with them.
     Task(String, Option<String>),
+    /// The same, and it plans first.
+    Plan(String, Option<String>),
+    Command(Command),
+    /// The answer is there already.
+    Said(String),
     /// Commands, one JSON object a line, until stdin ends.
     Lines,
 }
@@ -277,22 +343,27 @@ async fn drive(
     let mut lines = Lines::default();
     match input {
         Input::Task(task, attached) => {
-            let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
-            let command = own_command(&task);
-            if let (Some(Command::Context), Some(servers)) = (&command, &run.servers) {
+            session.send(with_all(task, attached, run)).await;
+        }
+        Input::Plan(task, attached) => {
+            session.send(Command::SetPermissionMode { mode: PermissionMode::Plan }).await;
+            session.send(with_all(task, attached, run)).await;
+        }
+        Input::Command(command) => {
+            if let (Command::Context, Some(servers)) = (&command, &run.servers) {
                 // They have only begun to start, and what they add is asked for. A screen shows them later.
                 servers.mcp.settled(session::PATIENCE).await;
             }
-            let command = match command {
-                Some(command) => command,
-                None => Command::Prompt {
-                    parts: std::iter::once(task + &schema.unwrap_or_default())
-                        .chain(attached)
-                        .map(|text| Part::Text { text })
-                        .collect(),
-                },
-            };
-            session.send(command).await;
+            // What was said until now is no answer to it.
+            while let Some(event) = session.try_next_event() {
+                show(&event, run, report, printer).await;
+            }
+            report.shows = Shows::of(&command);
+            session.send(run.switch.ready(command).await).await;
+        }
+        Input::Said(words) => {
+            report.answer = words;
+            return None;
         }
         Input::Lines => lines = Lines::read(),
     }
@@ -384,6 +455,13 @@ async fn drive(
     }
 }
 
+/// The words with everything that goes with them.
+fn with_all(task: String, attached: Option<String>, run: &Run) -> Command {
+    let schema = run.schema.as_ref().map(|schema| format!("\n\n{}", schema.instruction()));
+    let texts = std::iter::once(task + &schema.unwrap_or_default()).chain(attached);
+    Command::Prompt { parts: texts.map(|text| Part::Text { text }).collect() }
+}
+
 async fn send(session: &Session, order: Order, run: &Run, printer: &mut Printer) {
     if run.echo && order.line["type"] == "user" {
         let mut line = order.line;
@@ -468,9 +546,32 @@ fn prompt(text: String) -> Command {
     Command::Prompt { parts: vec![Part::Text { text }] }
 }
 
+/// What a command without work for the model answers with.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+enum Shows {
+    #[default]
+    Nothing,
+    /// What the engine says to it.
+    Words,
+    /// What it has changed. What the engine says is why it hasn't.
+    Change,
+}
+
+impl Shows {
+    fn of(command: &Command) -> Self {
+        match command {
+            Command::Goal { words } | Command::Schedule { words } if words.is_empty() => Self::Words,
+            Command::Compact { .. } => Self::Words,
+            Command::SetModel { .. } | Command::SetEffort { .. } => Self::Change,
+            _ => Self::Nothing,
+        }
+    }
+}
+
 /// What is known about the run so far.
 #[derive(Default)]
 struct Report {
+    shows: Shows,
     /// The last words of the main agent.
     answer: String,
     structured: Option<Value>,
@@ -533,11 +634,46 @@ impl Report {
     fn words(&self) -> String {
         match &self.structured {
             Some(value) => value.to_string(),
+            None if self.answer.is_empty() && self.shows == Shows::Change => "It is so already.".to_owned(),
             None => self.answer.clone(),
         }
     }
 
+    /// What the engine says to a command that only shows or changes something is the answer.
+    fn take_shown(&mut self, body: &EventBody) {
+        let words = match body {
+            EventBody::Notice { text } if self.shows == Shows::Change => {
+                self.error = Some((ErrorKind::BadRequest, out::short(text), None));
+                self.outcome = Some(TurnOutcome::Failed);
+                return;
+            }
+            EventBody::Notice { text } => out::short(text),
+            EventBody::ModelChanged { model } => format!("This session goes on with {model}."),
+            EventBody::EffortChanged { effort } => format!("Thinking {}.", effort_name(*effort)),
+            EventBody::Goal { goal, .. } => format!("Goal: {}", goal.text),
+            EventBody::Schedules { list } if list.is_empty() => "Nothing is scheduled.".to_owned(),
+            EventBody::Schedules { list } => list.iter().map(planned).collect::<Vec<_>>().join("\n"),
+            EventBody::Compacted { before_tokens, after_tokens, .. } => {
+                format!(
+                    "Summarized the conversation: {} → {} tokens.",
+                    count(*before_tokens),
+                    count(*after_tokens)
+                )
+            }
+            EventBody::CompactionFailed { reason } => {
+                self.error = Some((ErrorKind::Unavailable, format!("No summary: {reason}"), None));
+                self.outcome = Some(TurnOutcome::Failed);
+                return;
+            }
+            _ => return,
+        };
+        self.answer = words;
+    }
+
     fn take(&mut self, event: &Event) {
+        if self.shows != Shows::Nothing && event.agent_id.is_none() {
+            self.take_shown(&event.body);
+        }
         match &event.body {
             EventBody::PermissionRequested { .. }
             | EventBody::QuestionAsked { .. }
@@ -653,6 +789,7 @@ async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Print
         return;
     }
     match &event.body {
+        EventBody::Notice { .. } if report.shows != Shows::Nothing => {}
         EventBody::Notice { text } => note(&out::short(text)),
         // The words of a hook, letter for letter.
         EventBody::PromptsReturned { reason: Some(text), .. } => out::literal_note(&out::short(text)),

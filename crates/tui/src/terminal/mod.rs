@@ -1052,6 +1052,8 @@ impl Window<'_> {
                 return Ok(None);
             }
         }
+        // All that was said in the session before is there now, and it can be about that.
+        self.is_dirty |= app.run_what_was_given();
         Ok((closed && self.writer.is_free() && !self.is_dirty).then_some(Ended::Left))
     }
 

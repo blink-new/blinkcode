@@ -79,13 +79,16 @@ mod work_list;
 pub use all_output::{AllOutput, End};
 pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
 pub use changes::{Changed, Others, Since, read as read_diff};
-pub use commands::{Choice, CustomCommand, INIT, Model, Price, REVIEW, SessionReply, SessionWish};
+pub use commands::{
+    Asked, BUILTINS, Choice, CustomCommand, INIT, Model, Price, REVIEW, SessionReply, SessionWish,
+    nearest as nearest_command, read as read_command,
+};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};
 pub use format::{count, dollars, elapsed};
 pub use history::{Earlier, Past, count as count_prompts, forget as forget_prompts};
 pub use hooks::HookRow;
 pub use input::{Code, Input, Key, Mouse, MouseKind};
-pub use look::foot::mode_name;
+pub use look::foot::{effort_name, mode_name};
 pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};

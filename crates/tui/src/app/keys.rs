@@ -609,6 +609,27 @@ impl App {
         start.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
     }
 
+    /// A command that was given with the start, such as `blinkcode "/context"`. It stands in the prompt until the session
+    /// and its skills are there.
+    pub fn begin_with_command(&mut self, line: &str) {
+        self.draft.type_text(line);
+        self.is_command = true;
+        self.given = Some(self.draft.text().to_owned());
+    }
+
+    /// Now it does what it does when somebody types it and presses Enter. True when there was one. Whoever has changed
+    /// it meanwhile sends it themselves.
+    pub fn run_what_was_given(&mut self) -> bool {
+        if !self.knows_commands && self.no_session.is_none() {
+            return false;
+        }
+        let Some(given) = self.given.take() else { return false };
+        if self.draft.text() == given {
+            self.send();
+        }
+        true
+    }
+
     /// Something was being written before a key began a command.
     pub(super) fn has_covered_draft(&self) -> bool {
         self.covered.as_ref().is_some_and(|draft| !draft.is_empty())
@@ -948,7 +969,7 @@ impl App {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
             return true;
         }
-        let is_custom = self.custom.iter().any(|custom| custom.name == name);
+        let is_custom = self.custom.iter().any(|custom| custom.is_called(&name));
         let says_too_little = !is_custom && matches!(asked, Asked::Wrong(_)) || self.finds(&name);
         if says_too_little && self.asks_what_follows(text) {
             return true;
@@ -1709,12 +1730,7 @@ impl App {
 
     /// The command somebody may have meant with this name that is none, with its slash.
     fn nearest_command(&self, name: &str) -> Option<String> {
-        let ours = BUILTINS.iter().flat_map(|builtin| [&builtin.name].into_iter().chain(builtin.also));
-        let all = ours.copied().chain(self.custom.iter().map(|custom| custom.name.as_str()));
-        let near = all.map(|other| (fuzzy::distance(name, other), other)).min_by_key(|(far, _)| *far);
-        // Of a short name nearly every other one is only a few letters away.
-        near.filter(|(far, _)| far * 3 <= name.chars().count())
-            .map(|(_, name)| format!("/{}", text::exact(name)))
+        commands::nearest(name, self.custom.iter().map(|custom| custom.name.as_str()))
     }
 
     fn custom_commands(&self) -> impl Iterator<Item = Item> {
@@ -2448,6 +2464,7 @@ mod tests {
             ["blender", "commercial", "director", "kstack", "skill-creator", "app-store", "text-to-speech"];
         let named = |name: String| CustomCommand {
             name,
+            also: Vec::new(),
             argument: String::new(),
             description: String::new(),
             finds: false,
@@ -2593,6 +2610,7 @@ mod tests {
             let mut app = App::new(Options::default());
             let skill = |n: usize| CustomCommand {
                 name: format!("team-app-store-screens-{n:03}"),
+                also: Vec::new(),
                 finds: false,
                 argument: String::new(),
                 description: "Use when the user asks to compare the weekly numbers | or shares a link. "

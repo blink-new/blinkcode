@@ -55,7 +55,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use blinkcode_config::{Config, HeldBack, Paths, Skill};
+use blinkcode_config::{Config, Extensions, HeldBack, Paths, Skill};
 use blinkcode_engine::Session;
 use blinkcode_protocol::{Masker, PermissionMode, Swarm};
 use blinkcode_store::StoreError;
@@ -217,6 +217,8 @@ pub struct Assembled {
     pub held: Vec<HeldBack>,
     /// Skills and the person's own commands.
     pub skills: Vec<Skill>,
+    /// The same with everything else that was found, to look for one by any of its names.
+    pub found: Arc<Extensions>,
     /// The kinds of agents, those of the person and ours, each with what it is for.
     pub kinds: [Vec<(String, String)>; 2],
     pub handles: Handles,
@@ -253,6 +255,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         live,
         held: waits,
         skills: found.skills().to_vec(),
+        found,
         kinds,
         handles,
     })

@@ -23,6 +23,7 @@ fn a_skill_is_found_and_put_into_the_prompt() {
             }
         };
         blinkcode_tui::CustomCommand {
+            also: Vec::new(),
             name: format!("team-{n:03}"),
             argument: String::new(),
             description,
@@ -65,6 +66,7 @@ fn a_skill_is_found_and_put_into_the_prompt() {
 fn the_skill_for_it_stands_on_top() {
     let skill = |(name, description): (&str, &str)| blinkcode_tui::CustomCommand {
         name: name.into(),
+        also: Vec::new(),
         argument: String::new(),
         description: description.into(),
         finds: false,
@@ -93,6 +95,7 @@ fn a_page_that_was_opened_early_gets_its_skills() {
     assert!(early.contains("None yet.") && !early.contains("Type to search"), "{early}");
     let skill = |name: &str| blinkcode_tui::CustomCommand {
         name: name.into(),
+        also: Vec::new(),
         argument: String::new(),
         description: "Does it".into(),
         finds: false,

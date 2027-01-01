@@ -5,27 +5,27 @@
 
 mod changes;
 mod chosen;
-mod commands;
+pub mod commands;
 pub mod earlier;
 mod effort;
 mod favorites;
 mod folder;
-mod hooks;
+pub mod hooks;
 mod ideas;
 pub mod look;
 mod model_list;
-mod news;
+pub mod news;
 mod own_line;
 mod paying;
 mod place;
 mod preview;
 mod pull_request;
 mod reviews;
-mod rules_page;
+pub mod rules_page;
 mod server_here;
 pub mod servers;
-mod settings;
-mod status;
+pub mod settings;
+pub mod status;
 mod takeover;
 mod trust;
 
@@ -307,12 +307,20 @@ fn one_session(
         news::once(&paths.data).into_iter().for_each(|news| inbox.news(news));
     }
     setup.host = Arc::new(Folder::new(here, waiting.clone(), paying.clone(), args.clone()));
-    let first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
+    let plain = wanted.entrance.plain || setup.term == "dumb";
+    let mut first = args.prompt.clone().filter(|prompt| !prompt.trim().is_empty());
+    // What begins with a slash does what it does when somebody types it: it is a command, a skill, or only words.
+    let typed = first.take_if(|text| text.starts_with('/'));
+    let has_task = first.is_some() || typed.is_some() || goes_on;
+    match typed {
+        Some(line) if plain => inbox.lines(vec![line]),
+        Some(line) => app.begin_with_command(&line),
+        None => {}
+    }
     // Without words, the prompt that waits in the session goes out again.
     let first = first.map(|text| vec![Part::Text { text }]).or(goes_on.then(Vec::new));
-    let plain = wanted.entrance.plain || setup.term == "dumb";
     let plain = plain.then(|| wanted.forbidden.clone());
-    show(app, &setup, &inbox, plain, first, (args.clone(), chosen), (waiting, paying))
+    show(app, &setup, &inbox, plain, (first, has_task), (args.clone(), chosen), (waiting, paying))
 }
 
 /// Without its folder there is no log, and the screen works all the same.
@@ -447,7 +455,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         rules: handles.rules,
         payer: handles.payer,
         held,
-        commands: commands::of(skills),
+        commands: commands::of(&skills),
         effort,
         providers: handles.providers,
         has_stand_in: handles.has_stand_in,
@@ -510,7 +518,7 @@ fn show(
     setup: &Setup,
     inbox: &Inbox,
     plain: Option<Vec<PermissionMode>>,
-    first: Option<Vec<Part>>,
+    (first, has_task): (Option<Vec<Part>>, bool),
     start: (RunArgs, Source),
     (waiting, paying): (Waiting, Paying),
 ) -> Next {
@@ -522,7 +530,7 @@ fn show(
         }
     };
     let (commands, received) = mpsc::channel(COMMAND_QUEUE);
-    let (has_task, args) = (first.is_some(), start.0.clone());
+    let args = start.0.clone();
     if let Some(parts) = first {
         // The channel is new, so there is room.
         let _ = commands.try_send(Command::Prompt { parts });
