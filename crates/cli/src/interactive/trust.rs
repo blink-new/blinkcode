@@ -177,7 +177,7 @@ impl Waiting {
 }
 
 /// What a session looks up at each call. The rest was read at its start.
-const LOOKED_UP: [&str; 3] = ["hooks", "permissions", "statusLine"];
+const LOOKED_UP: [&str; 4] = ["hooks", "permissions", "statusLine", "providers"];
 
 fn counts_when(chosen: &[HeldBack]) -> String {
     let at_once = chosen.iter().filter(|held| LOOKED_UP.contains(&held.kind.as_str())).count();
@@ -190,7 +190,7 @@ fn counts_when(chosen: &[HeldBack]) -> String {
     match at_once {
         0 => format!("{they} when you restart Blink Code."),
         count if count == chosen.len() => format!("{they} now."),
-        _ => "Hooks, rules and the status line take effect now, and the rest when you restart Blink Code."
+        _ => "Hooks, rules, keys and the status line take effect now, and the rest when you restart Blink Code."
             .to_owned(),
     }
 }
@@ -217,9 +217,15 @@ pub fn thing(held: &HeldBack, root: &Path) -> tui::Held {
         "commands" => "Command",
         "imports" => "File",
         "rights" => "Rights",
+        "providers" if held.name.ends_with(".headersHelper") => "Headers",
+        "providers" => "Key",
         _ => "Setting",
     };
-    let name = if held.name == held.kind { String::new() } else { held.name.clone() };
+    let name = match held.name.strip_prefix("providers.").and_then(|name| name.rsplit_once('.')) {
+        Some((provider, _)) => provider.to_owned(),
+        None if held.name == held.kind => String::new(),
+        None => held.name.clone(),
+    };
     tui::Held {
         kind: kind.into(),
         name,

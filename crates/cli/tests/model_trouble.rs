@@ -423,6 +423,40 @@ async fn a_project_names_no_command_for_a_key() {
     }
 }
 
+/// A script in the project waits for a yes, and the next request after it has the key, without a restart.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_to_the_command_for_a_key_counts_at_once() {
+    let stage = Stage::new([]).await;
+    let server = FakeModel::start([Reply::text("With a key.")]).await.unwrap();
+    stage.write("key.sh", "echo printed-key");
+    let work = json!({"baseUrl": format!("{}/v1", server.url()), "apiKeyHelper": "sh key.sh",
+        "listModels": false, "models": {"m": {"contextWindow": 200_000}}});
+    write_settings(&stage, &json!({"providers": {"work": work}}));
+    let ended = stage.run(&["-p", "go", "--model", "work:m"]).await;
+    for part in ["need your approval", "`blinkcode trust`", "by its full path"] {
+        assert!(ended.stderr.contains(part), "{part} is missing: {}", ended.stderr);
+    }
+
+    let terminal = open(&stage, &["--model", "work:m"], &[]);
+    terminal.wait_for("1 item from this project is off until you trust it").unwrap();
+    say(&terminal, "too early");
+    wait_for_words(&terminal, "need your approval");
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    assert!(server.requests().is_empty(), "nothing goes out without its key");
+    say(&terminal, "/trust");
+    let is_open = |screen: &str| screen.contains("Trust it from now on") && screen.contains("enter");
+    let screen = terminal.wait_until("the question", is_open).unwrap();
+    assert!(screen.contains("work") && screen.contains("echo printed-key"), "{screen}");
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("It takes effect now.").unwrap();
+    say(&terminal, "again");
+    terminal.wait_for("With a key.").unwrap();
+    let asked = server.requests().pop().unwrap();
+    assert_eq!(asked.header("authorization"), Some("Bearer printed-key"));
+    assert_eq!(leave(terminal), 0);
+}
+
 /// A helper that gives no key is told in one sentence, nothing is sent, and what it printed isn't shown:
 /// it may be half a key.
 #[cfg(unix)]

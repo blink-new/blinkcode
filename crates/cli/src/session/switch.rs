@@ -67,6 +67,7 @@ impl Switch {
             return Ok(named.to_owned());
         }
         let notes = Notes { masker: self.masker.clone(), ..Notes::new(true) };
+        notes.live.is(&self.live);
         let connected = connect(&self.cli, &config, named, &notes).await;
         let new = connected.map_err(|failure| failure.message)?;
         let there = new.client.name_there(&new.model);

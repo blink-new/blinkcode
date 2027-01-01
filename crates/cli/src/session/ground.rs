@@ -75,6 +75,7 @@ impl<'a> Ground<'a> {
         let found = Arc::new(found);
         // A program gets each note in its own words: `/doctor` is a page of the screen.
         let live = Live::new(config.clone(), has_screen && !is_for_program);
+        notes.live.is(&live);
         Ok(Self {
             cli,
             attended,

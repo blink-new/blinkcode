@@ -105,11 +105,19 @@ struct Notes {
     /// Every client that is made tells it the keys it uses.
     masker: Masker,
     headline: Mutex<Option<Headline>>,
+    /// The settings of the session, as soon as it has some. Programs that print a key start by them.
+    live: printed::Later,
 }
 
 impl Notes {
     fn new(has_screen: bool) -> Self {
-        Self { has_screen, kept: Mutex::default(), masker: Masker::default(), headline: Mutex::default() }
+        Self {
+            has_screen,
+            kept: Mutex::default(),
+            masker: Masker::default(),
+            headline: Mutex::default(),
+            live: printed::Later::default(),
+        }
     }
 
     /// This stops the work or changes what is allowed.

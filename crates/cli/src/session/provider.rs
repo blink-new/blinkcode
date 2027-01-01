@@ -52,7 +52,7 @@ pub async fn connect(
     let options = |provider: &str| {
         let mut options = own_models::options(cli, config, provider);
         options.masker = notes.masker.clone();
-        options.prints = Some(printed::by(config, provider));
+        options.prints = Some(printed::by(config, provider, &notes.live));
         options
     };
     let of_blink = named.strip_prefix("blink:");

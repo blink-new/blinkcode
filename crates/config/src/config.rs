@@ -160,6 +160,16 @@ pub enum WriteError {
     Policy(#[from] PolicyError),
 }
 
+/// The commands that print a key or headers for a provider, each with its place in the settings.
+fn lines_of_providers(settings: &Settings) -> impl Iterator<Item = ([String; 3], &str)> {
+    settings.providers.iter().flat_map(|(name, own)| {
+        let lines = [("apiKeyHelper", &own.api_key_helper), ("headersHelper", &own.headers_helper)];
+        lines.into_iter().filter_map(move |(key, line)| {
+            Some((["providers", name.as_str(), key].map(str::to_owned), line.as_deref()?))
+        })
+    })
+}
+
 impl Config {
     /// Reads everything. Fails only when a company policy is there and can't be followed.
     pub fn load(options: Options) -> Result<Self, PolicyError> {
@@ -494,6 +504,10 @@ impl Config {
             ("apiKeyHelper", settings.api_key_helper.clone()),
         ];
         named.extend(lines.into_iter().filter_map(|(key, line)| Some((key.into(), line?, self.origin(key)))));
+        for (path, line) in lines_of_providers(settings) {
+            let origin = self.origin_at(&path.each_ref().map(String::as_str));
+            named.push((path.join("."), line.to_owned(), origin));
+        }
         named
             .into_iter()
             .filter_map(|(key, line, origin)| {
@@ -1149,6 +1163,10 @@ impl<'a> Loader<'a> {
         {
             items.push((vec![key.to_owned()], Item::of_line(key, line, origin(&[key]).unwrap_or_default())));
         }
+        for (path, line) in lines_of_providers(settings) {
+            let origin = origin(&path.each_ref().map(String::as_str)).unwrap_or_default();
+            items.push((path.to_vec(), Item::of_line(&path.join("."), line, origin)));
+        }
         let mut gone = Vec::new();
         for (path, item) in items {
             for file in checker.files_of(&item, &folders) {
@@ -1156,7 +1174,11 @@ impl<'a> Loader<'a> {
             }
             if let Err(held) = checker.check(&item, &folders) {
                 self.held.push(*held);
-                gone.push(path);
+                // Without its command a provider would be asked without a key, and nobody would hear why. Each start
+                // of the command looks for the yes itself.
+                if path[0] != "providers" {
+                    gone.push(path);
+                }
             }
         }
         // The last ones first, so that the places of the others stay right.
