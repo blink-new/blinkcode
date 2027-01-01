@@ -39,7 +39,15 @@ async fn the_first_request_stays_small() {
     const MOST_BYTES: usize = 9_900;
     let stage = Stage::new([Reply::text("Hello.")]).await;
     done(&stage, &["-p", "go"]).await;
-    let bytes = as_read(&stage.asked()[0]).len();
+    let mut read = as_read(&stage.asked()[0]);
+    // How long the folder's path is, which depends on the computer, costs nobody anything that we could save.
+    let folder = stage.project.path();
+    for folder in [folder.canonicalize().unwrap(), folder.to_owned()] {
+        let written = Value::from(folder.to_str().unwrap().trim_start_matches(r"\\?\")).to_string();
+        read = read.replace(written.trim_matches('"'), "/work");
+    }
+    assert!(read.contains("/work"), "the folder is named: {read}");
+    let bytes = read.len();
     println!("the first request: {bytes} bytes");
     assert!(bytes <= MOST_BYTES, "{bytes} bytes before the first word");
 }

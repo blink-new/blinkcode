@@ -80,8 +80,8 @@ fn replace_spec() -> Form {
     });
     spec(
         "Edit",
-        "Replace text in a file. old_string is the exact text there now, with enough lines around it to \
-         be unique. `edits` makes several changes in one step. The result shows the diff.",
+        "Replace text in a file. old_string is the exact text there now, with enough lines to be \
+         unique. `edits` makes several changes in one step.",
         json!({
             "file_path": text,
             "old_string": text,

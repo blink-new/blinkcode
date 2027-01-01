@@ -45,6 +45,7 @@ impl App {
         if !words.is_empty() {
             self.said = Some((words.to_owned(), until));
             self.notices += 1;
+            self.wanted_at = self.notices;
         }
         self.pressed_once = Some(Once { what, until, has_words: !words.is_empty() });
     }

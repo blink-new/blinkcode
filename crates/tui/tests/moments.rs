@@ -854,3 +854,20 @@ fn an_answer_to_a_command_waits_for_whoever_asked() {
     person.waits(60_000);
     assert!(!person.screen().contains("esc again"));
 }
+
+/// Two things are saved one after the other. The answer to the first came late, and kept the one to the second away.
+#[test]
+fn an_older_answer_keeps_no_newer_one_out() {
+    let mut person = Person::new();
+    let wanted = person.app.notices();
+    person.app.say_unless_newer("Thinking low, also for new sessions", wanted);
+    person.app.say_unless_newer("verbose, from now on", wanted);
+    assert!(person.screen().contains("verbose, from now on"), "{}", person.screen());
+
+    // What was wanted later stays.
+    let wanted = person.app.notices();
+    person.app.say("Copied the selection");
+    person.app.say_unless_newer("light, from now on", wanted);
+    let screen = person.screen();
+    assert!(screen.contains("Copied the selection") && !screen.contains("light, from now on"), "{screen}");
+}

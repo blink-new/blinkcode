@@ -24,13 +24,7 @@ pub fn events(session_id: &str) -> Vec<Event> {
         Some((store.read(&id).ok()?, store.summary(&id).ok()?.title))
     };
     let Some((reader, title)) = read() else { return Vec::new() };
-    let mut records = Vec::new();
-    for from in (0..reader.len()).step_by(PIECE) {
-        records.extend(reader.records(from..(from + PIECE).min(reader.len())).unwrap_or_default());
-    }
-    records.iter_mut().for_each(|record| bring_words_back(&reader, record));
-    bring_outputs_back(&reader, &mut records);
-    let mut out: Vec<Event> = records.into_iter().filter_map(to_event).collect();
+    let mut out = all(&reader);
     leave_out_what_was_given_back(&mut out, reader.copied());
     say_where_the_copy_ends(&mut out, reader.copied(), &title);
     // The page of `/context` was asked for then. Now it would lie over the conversation.
@@ -40,6 +34,22 @@ pub fn events(session_id: &str) -> Vec<Event> {
     out.retain(|event| !is_past(&event.body));
     leave_open_requests_out(&mut out);
     end_what_was_cut_off(&mut out);
+    out
+}
+
+/// Every event of the file that this version knows, in their order.
+fn all(reader: &SessionReader) -> Vec<Event> {
+    let mut out = Vec::with_capacity(reader.len());
+    let mut whole = WHOLE;
+    // From the end, because the newest outputs are there in full. All records at once would take as much memory again
+    // as what stays of them.
+    for to in (1..=reader.len()).rev().step_by(PIECE) {
+        let mut records = reader.records(to.saturating_sub(PIECE)..to).unwrap_or_default();
+        records.iter_mut().for_each(|record| bring_words_back(reader, record));
+        bring_outputs_back(reader, &mut records, &mut whole);
+        out.extend(records.into_iter().rev().filter_map(to_event));
+    }
+    out.reverse();
     out
 }
 
@@ -73,18 +83,19 @@ fn left_out(bytes: u64) -> String {
     format!("\n[… the rest of {kilobytes} KB left out here. The session's file has it. …]")
 }
 
-/// What a command printed is read at its end.
-fn bring_outputs_back(reader: &SessionReader, records: &mut [Record]) {
+/// What a command printed is read at its end. Of so many it is still brought back.
+fn bring_outputs_back(reader: &SessionReader, records: &mut [Record], left: &mut usize) {
     let is_output = |record: &Record| {
         let RecordBody::Known(body) = &record.body else { return false };
         matches!(**body, EventBody::ToolFinished { .. } | EventBody::OwnFinished { .. })
     };
     let long = records.iter_mut().rev().filter(|record| !record.long.is_empty() && is_output(record));
-    for (at, record) in long.enumerate() {
-        match (at < WHOLE).then(|| reader.whole(record).ok()).flatten() {
+    for record in long {
+        match (*left > 0).then(|| reader.whole(record).ok()).flatten() {
             Some(whole) => *record = whole,
             None => say_what_is_missing(record),
         }
+        *left = left.saturating_sub(1);
     }
 }
 
@@ -105,7 +116,10 @@ fn say_what_is_missing(record: &mut Record) {
         _ => return,
     };
     if let (Some(text), 1..) = (text, bytes) {
-        text.push_str(&left_out(bytes));
+        let sign = left_out(bytes);
+        // A text that grows by itself takes twice its length, and here are thousands.
+        text.reserve_exact(sign.len());
+        text.push_str(&sign);
         // It told where in the whole text something is missing.
         if let Some(display) = display.as_mut().and_then(|display| display.as_object_mut()) {
             display.remove("left_out");
@@ -291,6 +305,37 @@ mod tests {
             .collect();
         let plans = ["first", "approved: false", "second", "approved: true"];
         assert_eq!(left, [&plans[..], &["asked", "answered", "needs B", "has B"]].concat());
+    }
+
+    /// It is read from the end and a piece at a time, which nobody may see: every event is there, in its order, and the
+    /// newest outputs are whole, wherever a piece ends.
+    #[test]
+    fn a_long_session_is_read_in_pieces() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::open(home.path().join("data")).unwrap();
+        let new = blinkcode_store::NewSession { cwd: home.path().to_owned(), id: None, title: None };
+        let session = store.create(new).unwrap();
+        let outputs = WHOLE + 5;
+        for number in 0..2 * PIECE + 100 {
+            let body = match number % 20 {
+                0 if number / 20 < outputs => json!({"type": "own_finished", "id": "own", "how": "ended",
+                    "output": format!("{}the end", "a line\n".repeat(2_000)), "duration_ms": 1}),
+                _ => json!({"type": "notice", "text": number.to_string()}),
+            };
+            let saved = session.append(None, serde_json::from_value(body).unwrap()).unwrap();
+            assert_eq!(saved.unsaved, None);
+        }
+        let reader = store.read(session.id()).unwrap();
+        let events = all(&reader);
+        assert_eq!(events.len(), reader.len());
+        assert!(events.is_sorted_by(|one, next| one.seq < next.seq));
+        let is_whole = events.iter().filter_map(|event| match &event.body {
+            EventBody::OwnFinished { output, .. } => Some(output.ends_with("the end")),
+            _ => None,
+        });
+        let is_whole: Vec<bool> = is_whole.collect();
+        assert_eq!(is_whole.len(), outputs);
+        assert!(is_whole.iter().enumerate().all(|(at, is_whole)| *is_whole == (at >= 5)), "{is_whole:?}");
     }
 
     #[test]

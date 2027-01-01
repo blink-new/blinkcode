@@ -48,6 +48,7 @@ async fn a_new_session_goes_on_with_what_was_chosen() {
     wait_for_model(&terminal, "kimi-k3.2-flash");
     say(&terminal, "/effort low");
     terminal.wait_for("kimi-k3.2-flash  low").unwrap();
+    wait_for_words(&terminal, "Thinking low, also for new sessions");
     terminal.press(Key::ShiftTab).unwrap();
     terminal.wait_for("Accept edits on").unwrap();
     say(&terminal, "/view verbose");

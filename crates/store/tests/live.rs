@@ -183,3 +183,20 @@ fn the_copies_of_a_session_are_known() {
         assert!(place.store.forks(half.id()).unwrap().is_empty());
     }
 }
+
+/// A program that ends too quickly leaves its mark in the register, and that names the project.
+#[test]
+fn an_erased_project_is_named_nowhere() {
+    let place = Place::new();
+    let (session, other) = (place.start(), place.start());
+    turn(&session, "build it");
+    let (id, kept) = (session.id().clone(), other.id().clone());
+    let mark = |id: &blinkcode_store::SessionId| place.store.data().join("sessions/.open").join(id.as_str());
+    let named = fs::read(mark(&id).join("project")).unwrap();
+    drop(session);
+    assert!(!mark(&id).exists(), "it goes with the session");
+    fs::create_dir_all(mark(&id)).unwrap();
+    fs::write(mark(&id).join("project"), named).unwrap();
+    place.store.erase(&id).unwrap();
+    assert!(!mark(&id).exists() && mark(&kept).exists());
+}
