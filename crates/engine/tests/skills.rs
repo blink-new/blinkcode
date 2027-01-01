@@ -3,9 +3,12 @@
 
 mod support;
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
-use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{SessionHost, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_engine::{AgentDefinition, Author, Session, SkillText, Surroundings};
 use blinkcode_protocol::{Access, Command, EventBody, ToolSpec, TurnOutcome};
 use serde_json::{Value, json};
@@ -237,4 +240,132 @@ async fn whoever_lends_hears_whose_skill_it_is() {
     let expected =
         [("tool", Author::Plugin, edit), ("ours", Author::Project, None), ("mine", Author::Person, None)];
     assert_eq!(wishes, expected.map(|(name, from, approved)| (name.to_owned(), from, approved)));
+}
+
+/// What is answered from the conversation runs nothing, until the next prompt. In the middle of work it takes nothing
+/// away, or a question on how far it is would end it.
+#[tokio::test]
+async fn a_recap_runs_nothing_and_ends_no_work() {
+    let recap = SkillText { without_tools: true, ..skill(&[], &[]) };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let scripts = [
+        call(&[("a", "Look", "{}")]),
+        say("Nothing yet."),
+        call(&[("b", "Wait", "{}")]),
+        call(&[("c", "Look", "{}")]),
+        say("Done."),
+    ];
+    let stage = stage(scripts, vec![("recap", recap)]).with(FakeTool::echo("Wait").waits_for(&gate));
+    let session = stage.start();
+    go(&session, "/recap").await;
+    let refused = results(&stage.requests()[1]).pop().unwrap();
+    assert!(refused.is_error && text_of(&refused).contains("It was not run"), "{refused:?}");
+
+    session.send(prompt_of("work on it")).await;
+    wait_for(&session, "the call", |body| matches!(body, EventBody::ToolStarted { .. })).await;
+    session.send(prompt_of("/recap")).await;
+    gate.notify_one();
+    until_turn_ends(&session).await;
+    let requests = stage.requests();
+    assert!(
+        format!("{:?}", requests[3].messages).matches("Be careful.").count() == 2,
+        "it has heard the wish"
+    );
+    let ran = results(&requests[4]).pop().unwrap();
+    assert!(!ran.is_error, "{ran:?}");
+}
+
+/// A recap, and a command in the background that ends just when somebody asks for it.
+struct EndsMeanwhile(Arc<Mutex<Option<Arc<dyn SessionHost>>>>);
+
+impl EndsMeanwhile {
+    fn end(&self) {
+        if let Some(session) = self.0.lock().unwrap().take() {
+            session.background_event("b1", "it failed with exit code 1".into(), true);
+        }
+    }
+}
+
+impl Surroundings for EndsMeanwhile {
+    fn skill(&self, name: &str, _: &str, _: bool) -> Option<Result<SkillText, String>> {
+        if name == "recap" {
+            self.end();
+        }
+        Some(Ok(SkillText { without_tools: true, ..skill(&[], &[]) }))
+    }
+    fn touched(&self, _: Option<&str>, _: &[PathBuf]) -> Option<String> {
+        None
+    }
+    fn changed(&self, _: Option<&str>) -> Option<String> {
+        None
+    }
+    fn forgotten(&self, _: Option<&str>) {}
+}
+
+/// The ban ends with the answer it is for. What comes next may be no prompt at all: the tests in the background fail,
+/// during the recap, in the middle of a call it tried, or after it, and the agent has to look.
+#[tokio::test]
+async fn whatever_comes_after_a_recap_has_its_tools() {
+    for (asked, answers) in [
+        // While it is answered. The turn goes on with the news.
+        ("/recap", vec![say("They run.")]),
+        // It tries a call first, and hears the news with the refusal.
+        ("/recap", vec![call(&[("x", "Look", "{}")])]),
+        // When all is said, so the news begin a turn.
+        ("/later", vec![say("They run.")]),
+    ] {
+        let running = Arc::new(Mutex::new(None));
+        let started = Arc::clone(&running);
+        let start = FakeTool::new("Bash", move |_, context| {
+            context.session.background_started("b1", "make test");
+            *started.lock().unwrap() = Some(Arc::clone(&context.session));
+            Ok(ToolOutput::text("started as b1"))
+        });
+        let first = [call(&[("a", "Bash", "{}")]), say("Started.")];
+        let last = [call(&[("b", "Look", "{}")]), say("Seen.")];
+        let scripts = first.into_iter().chain(answers).chain(last);
+        let mut stage = stage(scripts, Vec::new()).with(start);
+        let ends = Arc::new(EndsMeanwhile(running));
+        stage.surroundings = Arc::clone(&ends) as Arc<dyn Surroundings>;
+        let session = stage.start();
+        go(&session, "test it").await;
+        go(&session, asked).await;
+        if asked == "/later" {
+            ends.end();
+            until_turn_ends(&session).await;
+        }
+        let requests = stage.requests();
+        let heard = format!("{:?}", requests[3].messages);
+        assert!(heard.contains("it failed with exit code 1"), "{asked}: {heard}");
+        let looked = results(requests.last().unwrap()).pop().unwrap();
+        assert!(!looked.is_error && looked.call_id == "b", "{asked}: {looked:?}");
+    }
+}
+
+/// News that wait already when somebody asks for a recap are a reason to look, so nothing is taken away.
+#[tokio::test]
+async fn a_recap_beside_waiting_news_keeps_the_tools() {
+    let running = Arc::new(Mutex::new(None::<Arc<dyn SessionHost>>));
+    let started = Arc::clone(&running);
+    let start = FakeTool::new("Bash", move |_, context| {
+        context.session.background_started("b1", "make test");
+        *started.lock().unwrap() = Some(Arc::clone(&context.session));
+        Ok(ToolOutput::text("started as b1"))
+    });
+    let recap = SkillText { without_tools: true, ..skill(&[], &[]) };
+    let hangs = Script::raw([words("Let me ")]).then_hang();
+    let scripts = [call(&[("a", "Bash", "{}")]), hangs, call(&[("b", "Look", "{}")]), say("It failed.")];
+    let stage = stage(scripts, vec![("recap", recap)]).with(start);
+    let session = stage.start();
+    session.send(prompt_of("test it")).await;
+    wait_for(&session, "the second answer", |body| matches!(body, EventBody::TextDelta { .. })).await;
+    // After an interrupt the news wait for the person.
+    session.send(Command::Interrupt).await;
+    until_turn_ends(&session).await;
+    let host = running.lock().unwrap().take().unwrap();
+    host.background_event("b1", "it failed with exit code 1".into(), true);
+    wait_for(&session, "the end", |body| matches!(body, EventBody::BackgroundFinished { .. })).await;
+    go(&session, "/recap").await;
+    let looked = results(stage.requests().last().unwrap()).pop().unwrap();
+    assert!(!looked.is_error && looked.call_id == "b", "{looked:?}");
 }

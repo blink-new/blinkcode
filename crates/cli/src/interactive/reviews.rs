@@ -42,7 +42,7 @@ async fn rows(folder: &Path, query: &str, is_trusted: bool) -> Vec<Choice> {
         && let Ok(found) = subject(folder, &format!("--base {base}"), is_trusted).await
     {
         // It can be the wrong one.
-        rows.push(row(found, "or another: /review and its name"));
+        rows.push(row(found, "or type the name of another"));
     }
     rows.push(Choice {
         value: "--commit ".into(),

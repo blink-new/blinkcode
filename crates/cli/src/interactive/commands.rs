@@ -1,7 +1,7 @@
 //! Skills and the person's own commands, for the list after `/`.
 
 use blinkcode_config::Skill;
-use blinkcode_tui::{CustomCommand, INIT, REVIEW};
+use blinkcode_tui::{CustomCommand, INIT, RECAP, REVIEW, SECURITY_REVIEW, SIMPLIFY};
 
 /// Those a person may start, by name.
 pub fn of(skills: Vec<Skill>) -> Vec<CustomCommand> {
@@ -17,7 +17,10 @@ pub fn of(skills: Vec<Skill>) -> Vec<CustomCommand> {
         .collect();
     let ours = [
         (REVIEW, true, "branch, commit or #12", "Ask a new agent to review your changes"),
+        (SECURITY_REVIEW, true, "branch, commit or #12", "Check changes for security holes"),
         (INIT, false, "", "Write down for agents how this project works, in AGENTS.md"),
+        (SIMPLIFY, false, "", "Make the changes of this session simpler and check them"),
+        (RECAP, false, "", "Say what was done, what was decided and what is open"),
     ];
     for (name, finds, argument, description) in ours {
         if !commands.iter().any(|command| command.name == name) {

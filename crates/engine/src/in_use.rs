@@ -15,6 +15,7 @@ pub(crate) struct InUse {
     loans: Vec<Loan>,
     /// The refusals among the rules, for the agents this one starts.
     denied: Vec<String>,
+    without_tools: bool,
     model: Option<String>,
     effort: Option<Effort>,
 }
@@ -29,6 +30,15 @@ impl InUse {
 
     pub fn denied(&self) -> &[String] {
         &self.denied
+    }
+
+    /// For the answer that comes now, and no longer.
+    pub fn go_without_tools(&mut self, is_without: bool) {
+        self.without_tools = is_without;
+    }
+
+    pub fn is_without_tools(&self) -> bool {
+        self.without_tools
     }
 }
 

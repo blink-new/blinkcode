@@ -397,6 +397,7 @@ impl Agent {
 
     async fn work(&mut self, cancel: &CancellationToken) -> Result<TurnOutcome, Stop> {
         let mut tries = Tries::default();
+        let mut is_answering = false;
         self.get_ready(cancel).await?;
         self.host.hear_of_hooks().await;
         self.run_late_hooks(cancel).await?;
@@ -406,10 +407,16 @@ impl Agent {
                 self.show_filling();
             }
             let inbox = self.host.take_inbox(cancel).ok_or(Stop::Interrupted)?;
+            let news = inbox.iter().filter(|input| input.wakes()).count();
+            if !is_answering || news > 0 {
+                // An answer without tools is over, or something else came in, whatever it is.
+                lock(&self.host.in_use).go_without_tools(false);
+            }
+            let begins = tries.calls == 0 && news == 1;
             let came = inbox.len();
             let inbox = self.take_out_unseen(inbox);
             let inbox = self.ask_hooks_about_prompts(inbox, cancel).await?;
-            let inbox = self.bring_skills(inbox, cancel).await?;
+            let inbox = self.bring_skills(inbox, begins, cancel).await?;
             let inbox = self.bring_mentions(inbox).await;
             if tries.calls == 0 {
                 self.hear_changes().await;
@@ -431,7 +438,9 @@ impl Agent {
             }
             let answer = self.ask(cancel).await?;
             tries.calls += 1;
-            match self.digest(answer, &mut tries, cancel).await {
+            let step = self.digest(answer, &mut tries, cancel).await;
+            is_answering = matches!(step, Step::Again);
+            match step {
                 Step::Again => {}
                 // Words that arrived during the last answer are read now, not lost.
                 Step::Done if self.host.has_work() => {}
@@ -657,6 +666,7 @@ impl Agent {
     async fn bring_skills(
         &mut self,
         inputs: Vec<Input>,
+        begins: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Input>, Stop> {
         let mut ready = Vec::with_capacity(inputs.len());
@@ -674,6 +684,7 @@ impl Agent {
                     continue;
                 }
                 self.host.take_in(name, &skill, true);
+                lock(&self.host.in_use).go_without_tools(skill.without_tools && begins);
                 parts.insert(1, Part::Text { text: skill.text });
                 parts.extend(self.host.attach_for_skill(&skill.files).await);
             }

@@ -249,8 +249,8 @@ impl App {
         let Some(word) = name.strip_prefix('/').filter(|_| !line.contains(['\n', '\r'])) else {
             return false;
         };
-        let is_ours =
-            word == commands::INIT || !matches!(commands::read(word), Asked::Unknown | Asked::Elsewhere(_));
+        let is_ours = commands::is_prompt(word)
+            || !matches!(commands::read(word), Asked::Unknown | Asked::Elsewhere(_));
         if !is_ours && !self.custom.iter().any(|custom| custom.name == word) {
             return false;
         }
@@ -896,8 +896,7 @@ impl App {
         }
         match asked {
             _ if is_custom => return false,
-            // The engine has this one, also before the skills are read.
-            Asked::Unknown if name == commands::INIT => return false,
+            Asked::Unknown if commands::is_prompt(&name) => return false,
             Asked::Unknown if name.contains('/') || self.is_confirmed(text) => return false,
             Asked::Unknown => {
                 self.answered = Some(text.to_owned());

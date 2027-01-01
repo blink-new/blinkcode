@@ -20,8 +20,11 @@ pub struct CustomCommand {
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
-/// As the one for a review.
+pub const SECURITY_REVIEW: &str = "security-review";
+/// Prompts of ours that the engine knows the same way.
 pub const INIT: &str = "init";
+pub const SIMPLIFY: &str = "simplify";
+pub const RECAP: &str = "recap";
 /// Behind it the commits are listed.
 pub const COMMIT: &str = "--commit ";
 
@@ -159,12 +162,9 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "motion",
             "plugin-authoring",
             "pr-comments",
-            "recap",
             "run",
             "run-skill-generator",
-            "security-review",
             "ship",
-            "simplify",
             "slides",
             "steward",
             "subtask",
@@ -226,6 +226,11 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
 pub fn elsewhere(name: &str) -> Option<&'static str> {
     let name = name.to_ascii_lowercase();
     ELSEWHERE.iter().find(|(names, _)| names.contains(&&*name) && find(&name).is_none()).map(|(_, why)| *why)
+}
+
+/// A prompt of ours. The engine has it also before the skills are read.
+pub fn is_prompt(name: &str) -> bool {
+    [INIT, SIMPLIFY, RECAP].contains(&name)
 }
 
 /// How well a command that is none here fits whoever typed the whole of its name, by what it does or says.
@@ -660,7 +665,10 @@ mod tests {
     /// F-0589: whoever comes from there finds what they type, or hears in one line what to use.
     #[test]
     fn every_name_people_know_does_something_or_says_what_to_use() {
-        for name in DOCUMENTED.split_whitespace().filter(|name| ![REVIEW, INIT].contains(name)) {
+        for name in DOCUMENTED
+            .split_whitespace()
+            .filter(|name| !is_prompt(name) && ![REVIEW, SECURITY_REVIEW].contains(name))
+        {
             assert_ne!(read(&format!("/{name}")), Asked::Unknown, "/{name}");
         }
         for (names, why) in ELSEWHERE {

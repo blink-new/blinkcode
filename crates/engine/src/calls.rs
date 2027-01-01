@@ -134,6 +134,9 @@ impl AgentHost {
     }
 
     pub fn understand(&self, call: &ToolCall) -> Result<Ready, String> {
+        if lock(&self.in_use).is_without_tools() {
+            return Err("It was not run. Answer from the conversation alone, without a tool.".into());
+        }
         let tool = self
             .tools
             .take(&call.name)

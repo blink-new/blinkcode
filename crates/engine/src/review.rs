@@ -13,8 +13,11 @@ use crate::{
 };
 
 const PROMPT: &str = include_str!("review.md");
+const SECURITY_PROMPT: &str = include_str!("security_review.md");
 /// The name of the kind of agent that reviews.
 pub(crate) const REVIEW: &str = "review";
+/// The one that looks for ways to attack what a change belongs to. Only a person asks for it.
+const SECURITY_REVIEW: &str = "security-review";
 /// The words the last line of a review ends with.
 const GOOD: &str = "VERDICT: ok";
 const BAD: &str = "VERDICT: problems";
@@ -22,7 +25,7 @@ const BAD: &str = "VERDICT: problems";
 /// right work.
 const STEPS: u32 = 10;
 /// For somebody who asked for a review, which can be of a whole branch.
-pub(crate) const STEPS_ON_REQUEST: u32 = 25;
+const STEPS_ON_REQUEST: u32 = 25;
 /// What a receipt has room for.
 const LONGEST_SUMMARY: usize = 300;
 
@@ -114,8 +117,20 @@ pub(crate) fn nothing_found() -> String {
     format!("Nothing found in {STEPS} steps")
 }
 
+/// It looks once and is done, so nobody goes on with it.
+pub(crate) fn is_reviewer(kind: &str) -> bool {
+    [REVIEW, SECURITY_REVIEW].contains(&kind)
+}
+
+/// The reviewer of ours that a person asks for by this name.
+pub(crate) fn on_request(name: Option<&str>, model: Option<String>) -> Option<AgentDefinition> {
+    let name = name.filter(|name| is_reviewer(name))?;
+    let prompt = if name == REVIEW { PROMPT } else { SECURITY_PROMPT };
+    Some(AgentDefinition { name: name.into(), prompt: prompt.into(), ..kind(model, STEPS_ON_REQUEST) })
+}
+
 /// The agent that reviews: it reads and checks, and changes nothing.
-pub(crate) fn kind(model: Option<String>, steps: u32) -> AgentDefinition {
+fn kind(model: Option<String>, steps: u32) -> AgentDefinition {
     AgentDefinition {
         name: REVIEW.into(),
         prompt: PROMPT.into(),

@@ -34,7 +34,7 @@ use crate::{
     place::Place,
     ports::SkillText,
     receipt::short,
-    review::{self, REVIEW},
+    review,
     toolbox::Toolbox,
 };
 
@@ -539,10 +539,7 @@ impl AgentHost {
         let kind = skill.fork.as_ref().and_then(Option::as_deref);
         let kind = match crew.definition(kind) {
             Ok(kind) => kind.clone(),
-            Err(_) if kind == Some(REVIEW) => {
-                review::kind(self.shared.reviewer.clone(), review::STEPS_ON_REQUEST)
-            }
-            Err(problem) => return Err(problem),
+            Err(problem) => review::on_request(kind, self.shared.reviewer.clone()).ok_or(problem)?,
         };
         Ok(Order {
             kind,
@@ -1003,7 +1000,7 @@ impl AgentHost {
         let at_rest = at_rest.filter(|(_, member)| is_ours(&member.host)).filter_map(|(id, member)| {
             // See `Order::task`.
             let mut lines = member.task.lines();
-            let kind = lines.next().filter(|kind| *kind != REVIEW)?;
+            let kind = lines.next().filter(|kind| !review::is_reviewer(kind))?;
             Some(line(id, kind, lines.next().unwrap_or_default()))
         });
         let mut all: Vec<String> = earlier.chain(at_rest).collect();

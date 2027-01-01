@@ -233,3 +233,48 @@ async fn a_review_that_failed_is_no_clean_review() {
     let ended = stage.run(&["review"]).await;
     assert_eq!(ended.code, Some(11), "{} {}", ended.stdout, ended.stderr);
 }
+
+/// CC-195: the changes that `/review` takes, for somebody who looks for ways in. It changes nothing, its words are the
+/// answer as they are, and it says nothing about whether the work is right.
+#[tokio::test]
+async fn a_security_review_looks_for_ways_in() {
+    const HOLE: &str = "`dates.py:2`: whoever sends the dates makes the price negative.\n\nVERDICT: theirs";
+    let stage = repository([Reply::text(HOLE), Reply::text("No findings.")]).await;
+    stage.write("dates.py", BUG);
+    let ended = stage.run(&["-p", "/security-review the borders", "--output-format", "json"]).await;
+    let result = ended.result();
+    assert_eq!(result["result"], HOLE, "{}", ended.stderr);
+    assert!(result["receipt"]["review"].is_null(), "{result}");
+    let asked = stage.asked().remove(0);
+    let (all, last) = (asked["messages"].to_string(), last_text(&asked));
+    assert!(all.contains("You look for ways to attack") && !all.contains("VERDICT: ok"), "{all}");
+    assert!(last.contains("+    return b - a") && last.contains("The person adds: the borders"), "{last}");
+    assert!(!tools(&asked).iter().any(|name| name == "Edit" || name == "Write"), "it can't change files");
+
+    let made = commit(&stage, "count the days");
+    let ended = stage.run(&["-p", &format!("/security-review {made}")]).await;
+    assert_eq!(ended.stdout.trim_end(), "No findings.", "{}", ended.stderr);
+    assert!(last_text(&stage.asked()[1]).contains("count the days"));
+    let ended = stage.run(&["-p", "/security-review"]).await;
+    let said = ended.stdout + &ended.stderr;
+    assert!(said.contains("No changes since the last commit. Use `/security-review main`"), "{said}");
+    assert_eq!(stage.asked().len(), 2, "that costs nothing");
+}
+
+/// The same list as behind `/review`, with the size of each before the yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_security_review_is_chosen_from_the_same_list() {
+    let stage = repository([Reply::text("No findings.")]).await;
+    stage.write("dates.py", BUG);
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_for("Ask first").unwrap();
+    terminal.type_text("/secu").unwrap();
+    terminal.wait_for("Check changes for security holes").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("1 file, +1 −1").unwrap();
+    assert!(stage.asked().is_empty(), "nothing is sent before the yes");
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("No findings.").unwrap();
+    assert!(last_text(&stage.asked()[0]).contains("+    return b - a"));
+    assert_eq!(leave(terminal), 0);
+}

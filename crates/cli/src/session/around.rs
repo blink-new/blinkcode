@@ -22,8 +22,11 @@ use super::{
     told_hooks, used_skills,
 };
 
-const REVIEW: &str = "review";
+/// Our reviewers and prompts. A skill of the person with such a name goes before each of them.
+const REVIEWERS: [&str; 2] = ["review", "security-review"];
 const INIT: &str = "init";
+const SIMPLIFY: &str = "simplify";
+const RECAP: &str = "recap";
 /// The moment that is over before somebody can say yes to a hook for it.
 pub const SESSION_START: &str = "SessionStart";
 
@@ -95,19 +98,26 @@ impl Around {
         line
     }
 
-    /// `/review` is a skill of our own, unless the person has one with this name.
-    fn review(&self, asked: &str) -> Result<SkillText, String> {
+    /// The reviewer of this name gets the change.
+    fn review(&self, name: &str, asked: &str) -> Result<SkillText, String> {
         let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
         // The engine asks on a thread that may wait.
-        let text = tokio::runtime::Handle::current().block_on(find)?;
-        Ok(SkillText { text, fork: Some(Some(REVIEW.into())), ..SkillText::default() })
+        let text = tokio::runtime::Handle::current().block_on(find);
+        let text = text.map_err(|why| why.replace("`/review ", &format!("`/{name} ")))?;
+        Ok(SkillText { text, fork: Some(Some(name.into())), ..SkillText::default() })
     }
 
-    /// `/init` is one of our own, too.
-    fn init(asked: &str) -> SkillText {
+    /// What a person asks the agent for with one of our names.
+    fn prompt(name: &str, asked: &str) -> Option<SkillText> {
+        let text = match name {
+            INIT => include_str!("init.md"),
+            SIMPLIFY => include_str!("simplify.md"),
+            RECAP => include_str!("recap.md"),
+            _ => return None,
+        };
         let more = if asked.is_empty() { String::new() } else { format!("\nThe person adds: {asked}\n") };
-        let text = format!("<skill name=\"{INIT}\">\n{}{more}</skill>", include_str!("init.md"));
-        SkillText { text, ..SkillText::default() }
+        let text = format!("<skill name=\"{name}\">\n{text}{more}</skill>");
+        Some(SkillText { text, without_tools: name == RECAP, ..SkillText::default() })
     }
 
     /// Whether the person hears this for the first time in this session.
@@ -185,6 +195,7 @@ impl Around {
             hooks,
             allow: filled.allow,
             deny: filled.deny,
+            without_tools: false,
             from: author_of(skill),
             approved: filled.approved,
             rights,
@@ -229,11 +240,11 @@ fn author_of(skill: &Skill) -> Author {
 impl Surroundings for Around {
     fn skill(&self, name: &str, arguments: &str, by_person: bool) -> Option<Result<SkillText, String>> {
         let Some(skill) = self.found.skill(name) else {
-            return match name {
-                REVIEW if by_person => Some(self.review(arguments)),
-                INIT if by_person => Some(Ok(Self::init(arguments))),
-                // What a person types after a slash may be a path, or anything else.
-                _ => None,
+            // What a person types after a slash may be a path, or anything else.
+            return match by_person {
+                true if REVIEWERS.contains(&name) => Some(self.review(name, arguments)),
+                true => Self::prompt(name, arguments).map(Ok),
+                false => None,
             };
         };
         let name = &skill.entry.name;

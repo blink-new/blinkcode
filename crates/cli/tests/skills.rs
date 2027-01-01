@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::Reply;
+use blinkcode_testkit::{Key, Reply};
 use serde_json::json;
 use support::{person::*, *};
 
@@ -492,4 +492,37 @@ async fn init_asks_for_an_agents_file() {
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     let asked = stage.asked()[1].to_string();
     assert!(asked.contains("Greet the heron.") && !asked.contains("wants an AGENTS.md"), "{asked}");
+}
+
+/// CC-196, CC-217: both are prompts of ours and stand in the list. A recap comes from the conversation, so nothing runs
+/// for it, whatever the model tries.
+#[tokio::test(flavor = "multi_thread")]
+async fn simplify_and_recap_ask_for_what_they_say() {
+    let stage = Stage::new([
+        Reply::tool_calls(&[("c1", "Write", json!({"file_path": "made.txt", "content": "x"}))]),
+        Reply::text("Nothing has happened yet."),
+        Reply::text("Nothing was worth it."),
+    ])
+    .await;
+    let terminal = open(&stage, &["--permission-mode", "acceptEdits"], &[]);
+    for (typed, about) in [("/simp", "Make the changes of this session simpler"), ("/rec", "what is open")] {
+        terminal.type_text(typed).unwrap();
+        terminal.wait_for(about).unwrap();
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_until("an empty line", |screen| !screen.contains(about)).unwrap();
+    }
+    say(&terminal, "/recap");
+    terminal.wait_for("Nothing has happened yet.").unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+    let asked = stage.asked();
+    assert!(last_text(&asked[0]).contains("At most ten lines"), "{}", asked[0]);
+    assert!(last_text(&asked[1]).contains("It was not run"), "{}", asked[1]);
+    assert!(!stage.project.path().join("made.txt").exists());
+
+    say(&terminal, "/simplify the loader");
+    terminal.wait_for("Nothing was worth it.").unwrap();
+    let asked = last_text(&stage.asked()[2]);
+    assert!(asked.contains("to be simpler and to do exactly the same"), "{asked}");
+    assert!(asked.contains("The person adds: the loader"), "{asked}");
+    assert_eq!(leave(terminal), 0);
 }

@@ -12,8 +12,8 @@ const SHORT_MS: u64 = 1_000;
 /// So much of a hook's command line says which one it is, and so much of its own words fits beside the clock.
 const NAME: usize = 32;
 const WORDS: usize = 48;
-/// The kind of agent that looks at a change when its turn is almost over.
-const REVIEW: &str = "review";
+/// The kinds of agents that look at a change: when its turn is almost over, or because the person asked.
+const REVIEWERS: [&str; 2] = ["review", "security-review"];
 
 #[derive(Debug, PartialEq)]
 enum What {
@@ -55,7 +55,7 @@ impl Waits {
                 begin(What::Hook { event: event.clone(), name: name.clone(), status: status.clone() });
             }
             EventBody::AgentStarted { id, kind, .. } => {
-                let is_review = kind.as_deref() == Some(REVIEW);
+                let is_review = kind.as_deref().is_some_and(|kind| REVIEWERS.contains(&kind));
                 begin(What::Agent { id: id.clone(), is_review });
             }
             EventBody::Compacted { .. } | EventBody::CompactionFailed { .. } => {
