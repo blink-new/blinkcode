@@ -7,3 +7,4 @@
 - A `curl` example from the documentation of a server is enough to connect it: paste it into the first page, or write `blinkcode connect` in front of it.
 - A key that stands in an address, such as `?api_key=…`, never gets into your settings.
 - A model of your own provider can have a `protocol` of its own, for a proxy with models of several makers. `blinkcode connect` tries the form of their maker for Claude and GPT, and goes back to the usual one where the server refuses it.
+- A server behind LiteLLM answers also when LiteLLM lets a model rest after a refusal.
