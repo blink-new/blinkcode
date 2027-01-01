@@ -1,9 +1,10 @@
 //! The screen of Blink Code.
 //!
 //! [`App`] is all of its state: give it [`Event`](blinkcode_protocol::Event)s, draw it on a
-//! [`Screen`], and turn that into bytes with a [`Theme`]. Nothing in it blocks or reads a
-//! clock, so every screen can be tested as text. [`run`] connects it to the real terminal:
-//! put events into an [`Inbox`], and get the person's commands back.
+//! [`Screen`], and turn that into bytes with a [`Theme`]. Nothing in it reads a clock or waits
+//! for anybody, so every screen can be tested as text. The one file it asks is that of an earlier
+//! session, when somebody looks at long words that are still there ([`Unread`]). [`run`] connects it to
+//! the real terminal: put events into an [`Inbox`], and get the person's commands back.
 
 mod agents;
 mod all_output;
@@ -66,6 +67,7 @@ mod theme;
 mod transcript;
 mod trust;
 mod undo;
+mod unread;
 pub mod usage;
 mod whole;
 mod words;
@@ -94,4 +96,5 @@ pub use text::{exact, prose};
 pub use theme::{Depth, Ground, Rgb, Theme};
 pub use transcript::View;
 pub use trust::{Held, HeldBack, HeldFile, Trusted};
+pub use unread::Unread;
 pub use words::Words;

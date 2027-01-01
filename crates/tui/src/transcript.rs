@@ -4,6 +4,7 @@
 //! Verbs share a column, results share the right edge, so a long turn reads like a table.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeSet, HashMap},
     ops::Range,
 };
@@ -29,6 +30,7 @@ use crate::{
     search,
     style::{BAD, GOOD, SOFT, Style, TEXT, WARN},
     text::{self, Line},
+    unread::{Rest, Unread},
     words::Words,
 };
 
@@ -86,6 +88,8 @@ pub struct Transcript {
     folder: String,
     /// The event that is being added.
     seq: u64,
+    /// Words of an earlier session that are still in its file.
+    unread: Option<Unread>,
     /// Bytes of output that are kept, and the item from which on none has been cut yet.
     output: (usize, usize),
     /// Where the view begins, or `None` to follow the newest text.
@@ -142,6 +146,8 @@ struct Item {
     /// The event it came from, so that a rewind knows what to take away.
     seq: u64,
     body: Body,
+    /// Only the beginning of its words is here.
+    rest: Option<Rest>,
     /// Rows, and the width they were made for.
     rows: Option<(usize, Vec<Line>)>,
     /// The view leaves it out.
@@ -509,8 +515,8 @@ impl Transcript {
     }
 
     /// What comes next belongs to this event.
-    pub fn at_event(&mut self, seq: u64) {
-        self.seq = seq;
+    pub fn at_event(&mut self, seq: u64, unread: Option<Unread>) {
+        (self.seq, self.unread) = (seq, unread);
     }
 
     /// The plan, as it is now. Within one turn it stays one list that changes.
@@ -764,13 +770,15 @@ impl Transcript {
     fn settle(&mut self, message: &Message, now: u64) {
         self.end_thinking(now);
         let (seq, hides_mark) = (self.seq, self.hides_mark);
+        let unread = self.unread.take();
+        let rest = |part| unread.as_ref().and_then(|unread| unread.rest(seq, part));
         let mut live = self.items.split_off(self.live_from);
         let mut take = |matches: &dyn Fn(&Body) -> bool| {
             let at = live.iter().position(|item| matches(&item.body))?;
             Some(live.remove(at))
         };
         let mut settled = Vec::new();
-        for part in &message.parts {
+        for (at, part) in message.parts.iter().enumerate() {
             match part {
                 Part::Text { text } if !text.trim().is_empty() => {
                     let (mark, words) = GoalMark::split(text);
@@ -786,7 +794,7 @@ impl Transcript {
                             document.finish();
                             Item { rows, ..Item::new(seq, Body::Answer(document)) }
                         }
-                        _ => Item::new(seq, Body::Answer(Document::new(text))),
+                        _ => Item { rest: rest(at), ..Item::new(seq, Body::Answer(Document::new(text))) },
                     });
                 }
                 Part::Reasoning { text, .. } if !text.trim().is_empty() => {
@@ -795,6 +803,7 @@ impl Transcript {
                         let (text, took) = (text.clone(), Some(0));
                         let mut item = Item::new(seq, Body::Thinking { text, since: now, took, open: None });
                         item.hide_thought(self.view);
+                        item.rest = rest(at);
                         item
                     }));
                 }
@@ -1568,8 +1577,7 @@ impl Transcript {
                 count(text) + told.iter().filter(|_| is_shown).map(|told| count(told)).sum::<usize>()
             }
             Body::Thinking { .. } if item.is_hidden && self.view == View::Normal => 0,
-            Body::Thinking { text, .. } | Body::Note { text, .. } => count(text),
-            Body::Answer(document) => count(document.source()),
+            Body::Thinking { .. } | Body::Note { .. } | Body::Answer(_) => count(&item.words()),
             Body::Tool(tool) => {
                 count(&tool.object)
                     + match &tool.detail {
@@ -1585,11 +1593,12 @@ impl Transcript {
 
     /// What an item is, in words, and its text as it was written.
     pub fn source(&self, item: usize) -> Option<(&'static str, String)> {
-        Some(match &self.items.get(item)?.body {
-            Body::Prompt { text, .. } => ("the prompt", text.clone()),
-            Body::Answer(document) => ("the answer", document.source().to_owned()),
-            Body::Thinking { text, .. } => ("the thought", text.clone()),
-            Body::Note { text, .. } => ("the line", text.clone()),
+        let item = self.items.get(item)?;
+        Some(match &item.body {
+            Body::Prompt { .. } => ("the prompt", item.words().into_owned()),
+            Body::Answer(_) => ("the answer", item.words().into_owned()),
+            Body::Thinking { .. } => ("the thought", item.words().into_owned()),
+            Body::Note { .. } => ("the line", item.words().into_owned()),
             Body::Tool(tool) => match &tool.detail {
                 Detail::None => ("the line", tool.object.clone()),
                 Detail::Output(printed) => ("the output", text::output(&printed.text).into_owned()),
@@ -1612,8 +1621,10 @@ impl Transcript {
     }
 
     /// The code in an answer, all blocks of it, exactly as written.
-    pub fn code(&self, item: usize) -> Option<String> {
-        match &self.items.get(item)?.body {
+    pub fn code(&mut self, item: usize) -> Option<String> {
+        let item = self.items.get_mut(item)?;
+        item.read();
+        match &item.body {
             Body::Answer(document) => document.code(),
             Body::Tool(tool) if tool.verb == "Run" => Some(tool.object.clone()),
             _ => None,
@@ -1621,8 +1632,10 @@ impl Transcript {
     }
 
     /// The first web address or file that an item names.
-    pub fn address(&self, item: usize) -> Option<String> {
-        match &self.items.get(item)?.body {
+    pub fn address(&mut self, item: usize) -> Option<String> {
+        self.items.get(item)?;
+        self.height(item);
+        match &self.items[item].body {
             Body::Tool(tool) if matches!(tool.verb.as_str(), "Read" | "Edit" | "Write" | "Fetch") => {
                 Some(tool.object.clone())
             }
@@ -1638,6 +1651,9 @@ impl Transcript {
     pub fn as_markdown(&self) -> String {
         let mut out = String::new();
         for (index, item) in self.items.iter().enumerate() {
+            if matches!(item.body, Body::Thinking { .. }) {
+                continue;
+            }
             let Some((_, text)) = self.source(index) else { continue };
             let text = text.trim_end();
             match &item.body {
@@ -1647,7 +1663,7 @@ impl Transcript {
                 Body::Answer(_) | Body::Note { .. } | Body::WentBack { .. } | Body::Todos(_) => {
                     out.push_str(text)
                 }
-                Body::Thinking { .. } => continue,
+                Body::Thinking { .. } => {}
                 Body::Tool(tool) => {
                     out.push_str(&format!("**{}** `{}`", tool.verb, tool.object));
                     if !matches!(tool.detail, Detail::None) {
@@ -1666,10 +1682,15 @@ impl Transcript {
 
     /// What it thinks right now, or thought last.
     pub fn last_thought(&self) -> Option<&str> {
-        self.items.iter().rev().find_map(|item| match &item.body {
-            Body::Thinking { text, .. } => Some(text.trim()).filter(|text| !text.is_empty()),
+        let last = self
+            .items
+            .iter()
+            .rfind(|item| matches!(&item.body, Body::Thinking { text, .. } if !text.trim().is_empty()))?;
+        // Its end is what counts, and of an earlier session only the beginning is here.
+        match &last.body {
+            Body::Thinking { text, .. } if last.rest.is_none() => Some(text.trim()),
             _ => None,
-        })
+        }
     }
 
     /// An agent has begun. The row of the call that asked for one with this name says who works on it. Of several with
@@ -1707,8 +1728,16 @@ impl Transcript {
     pub fn last_answer(&self) -> Option<(String, bool)> {
         self.items.iter().enumerate().rev().find_map(|(index, item)| match &item.body {
             Body::Answer(document) if !document.source().trim().is_empty() => {
-                Some((document.source().to_owned(), index < self.live_from))
+                Some((item.words().into_owned(), index < self.live_from))
             }
+            _ => None,
+        })
+    }
+
+    /// The same, as far as it is here. Asked for with every frame.
+    pub fn said_last(&self) -> Option<&str> {
+        self.items.iter().rev().find_map(|item| match &item.body {
+            Body::Answer(document) => Some(document.source()).filter(|said| !said.trim().is_empty()),
             _ => None,
         })
     }
@@ -1844,7 +1873,28 @@ impl Item {
 
     fn new(seq: u64, body: Body) -> Self {
         let (is_hidden, is_asked_for, is_unfolded) = (false, false, false);
-        Self { seq, body, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
+        Self { seq, body, rest: None, rows: None, is_hidden, is_asked_for, calls: None, is_unfolded }
+    }
+
+    /// Have all its words here: somebody looks at them now.
+    fn read(&mut self) {
+        let Some(rest) = self.rest.take() else { return };
+        match &mut self.body {
+            Body::Answer(document) => *document = Document::new(&rest.words(self.seq, document.source())),
+            Body::Thinking { text, .. } => *text = rest.words(self.seq, text),
+            _ => return,
+        }
+        self.rows = None;
+    }
+
+    /// The same words, for a look that keeps nothing.
+    fn words(&self) -> Cow<'_, str> {
+        let words = match &self.body {
+            Body::Answer(document) => document.source(),
+            Body::Prompt { text, .. } | Body::Thinking { text, .. } | Body::Note { text, .. } => text,
+            _ => "",
+        };
+        self.rest.as_ref().map_or(Cow::Borrowed(words), |rest| Cow::Owned(rest.words(self.seq, words)))
     }
 
     /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it.
@@ -1854,6 +1904,7 @@ impl Item {
 
     /// Lay out if needed, with `all` there is to see; returns the height.
     fn layout(&mut self, width: usize, all: bool) -> usize {
+        self.read();
         if let Body::Answer(document) = &mut self.body {
             return document.height(width);
         }

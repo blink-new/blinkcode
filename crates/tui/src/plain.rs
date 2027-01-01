@@ -655,6 +655,7 @@ pub fn run_plain(
     plain.say("Blink Code. Type what you want done and press enter. /help lists the commands.");
     let begun = Instant::now();
     let mut knows_of_notes = false;
+    let mut unread = None;
     let mut out = io::stdout();
     loop {
         let rows = match plain.wants.take() {
@@ -696,7 +697,16 @@ pub fn run_plain(
         let batch = inbox.take_plain(Duration::from_secs(3_600));
         plain.columns = columns();
         let now = begun.elapsed().as_millis() as u64 + TOO_SOON_MS;
-        for event in batch.events {
+        for message in &batch.system {
+            if let Arrived::Unread(all) = message {
+                unread = Some(all.clone());
+            }
+        }
+        for mut event in batch.events {
+            // Here everything is said, so there is nothing to wait for.
+            if let Some(unread) = &unread {
+                unread.fill(&mut event);
+            }
             plain.event(&event, now);
         }
         for together in batch.lines {

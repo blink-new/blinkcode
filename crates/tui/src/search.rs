@@ -68,14 +68,58 @@ pub fn word_at(text: &str, query: &str) -> Option<usize> {
 
 /// How often `query` stands in `text`, read as [`contains`] reads it.
 pub fn count(text: &str, query: &str) -> usize {
-    if query.is_empty() || !contains(text, query) {
+    if query.is_empty() {
         return 0;
     }
+    if text.is_ascii() && query.is_ascii() {
+        return count_ascii(text.as_bytes(), query.as_bytes());
+    }
+    count_folded(text, query)
+}
+
+fn count_folded(text: &str, query: &str) -> usize {
     let folded = fold(text).text;
     if query.contains(' ') {
         return folded.split_whitespace().collect::<Vec<_>>().join(" ").matches(query).count();
     }
     folded.matches(query).count()
+}
+
+/// The same in place. A search goes through a hundred MB of thoughts, and a copy of each costs more than the look.
+fn count_ascii(text: &[u8], query: &[u8]) -> usize {
+    let is_space = |byte: u8| matches!(byte, b'\t'..=b'\r' | b' ');
+    let end = text.iter().rposition(|byte| !is_space(*byte)).map_or(0, |at| at + 1);
+    let begin = text.iter().position(|byte| !is_space(*byte)).unwrap_or(0);
+    let Some(text) = text.get(begin..end) else { return 0 };
+    // Where the query ends when it stands at this place.
+    let ends = |from: usize| {
+        let mut at = from;
+        for wanted in query {
+            let byte = *text.get(at)?;
+            if *wanted != b' ' {
+                byte.eq_ignore_ascii_case(wanted).then_some(())?;
+                at += 1;
+                continue;
+            }
+            // One space stands for all there are, so it begins where they do.
+            let is_first = is_space(byte) && (at > from || at == 0 || !is_space(text[at - 1]));
+            is_first.then_some(())?;
+            at += text[at..].iter().take_while(|byte| is_space(**byte)).count();
+        }
+        Some(at)
+    };
+    let (small, large) = (query[0].to_ascii_lowercase(), query[0].to_ascii_uppercase());
+    let (mut at, mut count) = (0, 0);
+    while let Some(found) = text.get(at..).and_then(|rest| {
+        rest.iter().position(|byte| *byte == small || *byte == large || small == b' ' && is_space(*byte))
+    }) {
+        at += found;
+        match ends(at) {
+            Some(end) => (at, count) = (end, count + 1),
+            None => at += 1,
+        }
+    }
+    count
 }
 
 fn find_ascii(text: &[u8], query: &[u8]) -> bool {
@@ -111,9 +155,40 @@ mod tests {
             assert!(contains(text, &query(wanted)), "{wanted} in {text}");
         }
         assert!(!contains("nothing here", &query("word")));
+        for (text, wanted, times) in [
+            ("one\n  two one\ttwo\n", "one two", 2),
+            ("one\n  two one\ttwo\n", "two ", 1),
+            (" one one", " one", 1),
+            ("aaaa", "aa", 2),
+            ("a  b", "a  b", 0),
+            (" \n ", "a", 0),
+            ("", "a", 0),
+        ] {
+            assert_eq!(count(text, wanted), times, "{wanted:?} in {text:?}");
+        }
         let text = "x Café y";
         let ranges = fold(text).find(&query("cafe"));
         assert_eq!(&text[ranges[0].0..ranges[0].1], "Café");
         assert_eq!(fold("end").find("end"), [(0, usize::MAX)]);
+    }
+
+    /// Plain text is counted in place. It has to come to the same as a folded copy, whatever spaces there are.
+    #[test]
+    fn counting_in_place_comes_to_the_same() {
+        let mut seed = 7_u32;
+        let mut next = |most: usize| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as usize % most
+        };
+        let mut words = |most: usize, letters: &[u8]| -> String {
+            (0..next(most)).map(|_| char::from(letters[next(letters.len())])).collect()
+        };
+        for _ in 0..50_000 {
+            let text = words(24, b"abAB \n\t\x0b ");
+            let wanted = query(&words(5, b"abA "));
+            if !wanted.is_empty() {
+                assert_eq!(count(&text, &wanted), count_folded(&text, &wanted), "{wanted:?} in {text:?}");
+            }
+        }
     }
 }

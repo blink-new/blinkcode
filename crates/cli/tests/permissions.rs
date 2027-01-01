@@ -670,10 +670,10 @@ async fn a_command_that_leaves_the_sandbox_shows_why() {
     assert!(stage.home.path().join("made").exists());
 }
 
-/// 4S3: the question comes in the middle of a sentence. Once its keys stand there its number answers, and the words
-/// are in the prompt as they were.
+/// The question comes in the middle of a sentence. However long somebody thinks, what they type next goes on with it
+/// and is no yes. An arrow goes to the question, and the words are in the prompt as they were.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_number_answers_while_words_wait_in_the_prompt() {
+async fn only_an_arrow_leads_from_the_words_to_the_question() {
     let stage = Stage::apart().await;
     let gate = Arc::new(Barrier::new(2));
     let call = json!({"command": "touch ~/made", "unconfined_reason": "the test wants it"});
@@ -685,6 +685,14 @@ async fn a_number_answers_while_words_wait_in_the_prompt() {
     terminal.type_text("and a line in").unwrap();
     terminal.wait_for_marked("and a line in").unwrap();
     gate.wait().await;
+    terminal.wait_for("↑↓ answer    enter send after this").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("and a line in1").unwrap();
+    terminal.press(Key::Backspace).unwrap();
+    terminal.wait_until("the words as they were", |screen| !screen.contains("in1")).unwrap();
+    assert!(!stage.home.path().join("made").exists());
+    terminal.press(Key::Up).unwrap();
     wait_for_a_question(&terminal);
     terminal.type_text("1").unwrap();
     terminal.wait_for("Done.").unwrap();

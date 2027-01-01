@@ -63,7 +63,7 @@ use crate::{
     payer,
     plan::Plan,
     question::{self, Asker, Pending, Permission, Questions},
-    quiet::{Quiet, WRITING_MS},
+    quiet::Quiet,
     rules_page::RuleOrder,
     screen::Screen,
     servers::{OtherServer, Server, ServerOrder},
@@ -77,6 +77,7 @@ use crate::{
     transcript::{self, Back, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
+    unread::Unread,
     words::Words,
 };
 
@@ -271,6 +272,8 @@ const LOOKS_LONG_MS: u64 = 500;
 
 pub struct App {
     options: Options,
+    /// Long words of an earlier session that are still in its file.
+    unread: Option<Unread>,
     now: u64,
     /// Somebody tells us the time. Until then the events do, as when a file is drawn.
     has_clock: bool,
@@ -411,8 +414,10 @@ pub struct App {
     answered_one: Option<u64>,
     /// The rows of the question in the last frame that had one.
     last_asked: Vec<Line>,
-    /// The last key that went on with the prompt, or might have: it answered nothing.
-    wrote_at: u64,
+    /// When the last question was answered here.
+    answered_at: Option<u64>,
+    /// The session couldn't start, and this is what somebody hears who wants something from it.
+    no_session: Option<&'static str>,
     shortcuts: Shortcuts,
     /// The next key is a new one for this action.
     rekeying: Option<&'static str>,
@@ -673,6 +678,8 @@ struct Panel {
     number: u64,
     /// It stands in the last frame that was drawn. A question of the agent goes before it.
     in_frame: bool,
+    /// Somebody went to it from the words in the prompt.
+    is_lent: bool,
 }
 
 /// What stands in a frame for somebody to read before they answer. Two are equal only when nothing has
@@ -716,6 +723,7 @@ impl App {
             options,
             now: 0,
             has_clock: false,
+            unread: None,
             effort: None,
             mode: PermissionMode::Default,
             began_with_all: false,
@@ -792,7 +800,8 @@ impl App {
             to_keep: None,
             level_beside: None,
             typed_at: 0,
-            wrote_at: 0,
+            answered_at: None,
+            no_session: None,
             steady: steady::Steady::default(),
             answered_one: None,
             last_asked: Vec::new(),
@@ -847,6 +856,15 @@ impl App {
         }
     }
 
+    /// The session couldn't start: for want of a sign-in, or for another reason that stands on the screen.
+    pub fn has_no_session(&mut self, needs_sign_in: bool) {
+        self.no_session = Some(if needs_sign_in {
+            "Nobody is signed in    /login"
+        } else {
+            "This session couldn't start    /new tries again"
+        });
+    }
+
     /// Milliseconds since 1970, like the time of an event. Only for a moment in which no key is on its
     /// way to us: from then on a question can take an answer.
     pub fn set_time(&mut self, now: u64) {
@@ -862,9 +880,7 @@ impl App {
 
     /// Every key from before this time has been handled.
     pub fn settle(&mut self, at: u64) {
-        if at >= self.writes_until() {
-            self.questions.settle(at);
-        }
+        self.questions.settle(at);
         if let Some(panel) = &mut self.panel {
             panel.quiet.settle(at);
         }
@@ -884,16 +900,12 @@ impl App {
     pub fn arms_at(&self) -> Option<u64> {
         let panel = self.panel.as_ref().and_then(|panel| panel.quiet.arms_at());
         let page = self.page.as_ref().and_then(|page| page.quiet.arms_at());
-        let question = self.questions.arms_at().map(|at| at.max(self.writes_until()));
-        [question, panel, page].into_iter().flatten().min()
+        [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }
 
-    /// So long a key belongs to the sentence that stands in the prompt, and answers no question that came meanwhile.
-    /// Somebody who stopped to think goes on with it whenever they like, so the time counts from the last key and
-    /// from the moment the question could be read, whichever was later.
-    fn writes_until(&self) -> u64 {
-        let since = self.wrote_at.max(self.questions.quiet_since().unwrap_or_default());
-        if self.draft.is_empty() { 0 } else { since + WRITING_MS }
+    /// What the events of an earlier session have only the beginning of. Tell it before them.
+    pub fn set_unread(&mut self, unread: Unread) {
+        self.unread = Some(unread);
     }
 
     pub fn event(&mut self, event: Event) {
@@ -902,7 +914,8 @@ impl App {
             self.now = self.now.max(event.at);
         }
         let is_main = event.agent_id.is_none();
-        self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        let unread = self.unread.clone();
+        self.transcript_of(event.agent_id.as_deref()).at_event(event.seq, unread);
         self.waits.hear(&event, self.now);
         self.meter.hear(&event);
         match &event.body {

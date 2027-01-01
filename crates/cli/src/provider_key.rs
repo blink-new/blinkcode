@@ -72,6 +72,9 @@ pub struct Found {
     pub note: Option<String>,
 }
 
+/// The source of a key that nobody asks for.
+pub const NONE_NEEDED: &str = "none needed";
+
 impl Found {
     fn new(key: Secret, source: impl Into<String>) -> Self {
         Self { key: Some(key), source: source.into(), note: None }
@@ -89,7 +92,7 @@ impl Found {
 
 /// The key for a provider: a variable, else what was pasted or saved.
 pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint) -> Result<Found, Failure> {
-    let none_needed = || Ok(Found { key: None, source: "none needed".into(), note: None });
+    let none_needed = || Ok(Found { key: None, source: NONE_NEEDED.into(), note: None });
     let variables = match &endpoint.key {
         Key::Env(variables) => variables.as_slice(),
         // The client asks the command itself, whenever it needs the key.

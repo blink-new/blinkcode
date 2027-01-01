@@ -30,7 +30,8 @@ pub fn is_chosen(screen: &str, words: &str) -> bool {
 
 /// An open question or card takes answers: the row with its keys is there only then.
 pub fn takes_keys(screen: &str) -> bool {
-    screen.contains("enter choose") || screen.contains("enter send")
+    // With words in the prompt Enter sends those, and answers nothing.
+    !screen.contains("↑↓ answer") && (screen.contains("enter choose") || screen.contains("enter send"))
 }
 
 /// There is a choice that begins with these words, such as `1 Yes`, or `1 ` for any with that number.

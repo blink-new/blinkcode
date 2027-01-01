@@ -1030,3 +1030,29 @@ async fn attached_pictures_are_seen_and_taken_away() {
     terminal.wait_for_exit().unwrap();
     assert!(raw(&terminal).contains("a=d,d=A"), "nothing stays behind in the terminal");
 }
+
+/// 5A4: without a sign-in there is no session, and nobody who could answer. Every command that wants something from it
+/// says that, and what is written stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_sign_in_a_command_says_what_is_missing() {
+    let stage = Stage::new([]).await;
+    let terminal = open(&stage, &["--model", "openai:gpt-6.3-astra"], &[("BLINK_API_KEY", "")]);
+    terminal.wait_for("Use my own API key").unwrap();
+    terminal.wait_for("enter choose").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    for command in ["/agents", "/context", "/hooks", "/permissions", "/tasks", "/compact"] {
+        terminal.type_text(command).unwrap();
+        terminal.press(Key::Enter).unwrap();
+        let screen = terminal.wait_for("Nobody is signed in    /login").unwrap();
+        assert!(!screen.contains('…'), "{command} waits for nothing\n{screen}");
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.wait_until("the words to go", |screen| !screen.contains("Nobody is signed in")).unwrap();
+    }
+    terminal.type_text("fix the bug").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    let screen = terminal.wait_for("Nobody is signed in    /login").unwrap();
+    assert!(screen.marks("fix the bug"), "{screen}");
+    terminal.press(Key::Ctrl('u')).unwrap();
+    assert_eq!(leave(terminal), 3, "the code for a sign-in");
+}
