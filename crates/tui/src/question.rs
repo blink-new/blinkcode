@@ -618,9 +618,14 @@ impl Questions {
         let (armed, keyboard) = (self.is_armed(), self.keyboard());
         let esc = if self.esc_stops() { choices::STOP } else { "no answer" };
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
+        let more = self.len().saturating_sub(1);
         if let Some(ask) = self.asked() {
             ask.may_send = may_send;
-            let (panel, is_last_page) = (ask.rows(width, height, (armed, esc), keyboard), ask.is_last_page());
+            let (mut panel, is_last_page) =
+                (ask.rows(width, height, (armed, esc), keyboard), ask.is_last_page());
+            if let Some(first) = panel.rows.first_mut() {
+                says_who_waits(first, width, more);
+            }
             if !is_last_page {
                 (self.last_page_in_frame, self.last_page) = (None, None);
             } else if self.last_page_in_frame.is_none() {
@@ -973,17 +978,7 @@ impl Permission {
             what = format!("{}: {what}", text::exact_row(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
-        let waiting = match more {
-            0 => vec!["Waiting for you".to_owned()],
-            _ => {
-                vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")]
-            }
-        };
-        let room = width.saturating_sub(line.width() + 1);
-        if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
-            line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
-            line.push(&waiting, SOFT);
-        }
+        says_who_waits(&mut line, width, more);
         line
     }
 
@@ -1107,6 +1102,20 @@ impl Permission {
             }
             fact("Folder", &cwd.display().to_string());
         }
+    }
+}
+
+/// At the right end of a title, where there is room: that nothing goes on without an answer, or how many more questions
+/// there are.
+fn says_who_waits(title: &mut Line, width: usize, more: usize) {
+    let waiting = match more {
+        0 => vec!["Waiting for you".to_owned()],
+        _ => vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")],
+    };
+    let room = width.saturating_sub(title.width() + 1);
+    if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
+        title.push(&" ".repeat(width - title.width() - waiting.len()), TEXT);
+        title.push(&waiting, SOFT);
     }
 }
 

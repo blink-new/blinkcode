@@ -1106,7 +1106,11 @@ impl App {
                 }
             }
             EventBody::QuestionAsked { request_id, questions } if !questions.is_empty() => {
-                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", "not answered");
+                let now = self.now;
+                let transcript = self.transcript_of(event.agent_id.as_deref());
+                if transcript.waits_for_the_person("Ask", "not answered").is_none() {
+                    transcript.asks_for_a_call(true, now);
+                }
                 let agent = self.asker(event.agent_id);
                 self.notify("There is a question for you".to_owned());
                 self.questions.add(Pending::Ask(Ask::new(request_id, agent, questions)));
@@ -1151,7 +1155,10 @@ impl App {
                 // Empty ones are what somebody left open, or a turn that was ended.
                 let has_answer = answers.iter().any(|answer| !answer.trim().is_empty());
                 let how = if has_answer { "answered" } else { "not answered" };
-                self.transcript_of(event.agent_id.as_deref()).waits_for_the_person("Ask", how);
+                let now = self.now;
+                let transcript = self.transcript_of(event.agent_id.as_deref());
+                transcript.waits_for_the_person("Ask", how);
+                transcript.asks_for_a_call(false, now);
                 self.withdraw(&request_id);
             }
             EventBody::AgentStarted { id, name, model, task, kind, .. } => {

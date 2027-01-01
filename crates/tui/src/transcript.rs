@@ -293,6 +293,8 @@ pub struct Tool {
     pub is_declined: bool,
     /// It shows something to the person and waits. This is what came of that until now.
     pub answer: Option<&'static str>,
+    /// Since when the person is asked something on its behalf, such as whether its server may be used.
+    rests: Option<u64>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
     /// What is left of a change when its turn is over.
@@ -677,6 +679,18 @@ impl Transcript {
         Some(at)
     }
 
+    /// The person is asked something, or has answered. When the agent didn't ask by a call of its own, one of those that
+    /// run waits for it. Commands and agents go on by themselves.
+    pub fn asks_for_a_call(&mut self, is_open: bool, now: u64) {
+        for item in &mut self.items {
+            if let Body::Tool(tool) = &mut item.body
+                && tool.rest(is_open, now)
+            {
+                item.rows = None;
+            }
+        }
+    }
+
     /// The person said something to a plan, or nothing. The whole of it stays, above the call that showed it, also
     /// where only prompts and results are shown.
     pub fn plan_answered(&mut self, plan: &str, approved: bool) {
@@ -923,6 +937,7 @@ impl Transcript {
             refused: None,
             is_declined: false,
             answer: None,
+            rests: None,
             open: None,
             fold: Fold::Not,
             is_own: true,
@@ -2171,6 +2186,7 @@ impl Tool {
             refused: None,
             is_declined: false,
             answer: None,
+            rests: None,
             open: None,
             fold: Fold::Not,
             is_own: false,
@@ -2184,9 +2200,24 @@ impl Tool {
     /// Since when it has been working. While it waits for the person it isn't.
     pub fn clock(&self) -> Option<u64> {
         match self.state {
-            State::Running { since } if self.answer.is_none() => Some(since),
+            State::Running { since } if self.answer.is_none() && self.rests.is_none() => Some(since),
             _ => None,
         }
+    }
+
+    /// Its clock stands still until the answer, and goes on from there. Tells whether anything has changed.
+    fn rest(&mut self, is_open: bool, now: u64) -> bool {
+        let State::Running { since } = &mut self.state else { return false };
+        let may_ask = !self.is_own && !matches!(&*self.verb, "Run" | "Agent" | "Ask" | "Plan");
+        match self.rests {
+            None if is_open && may_ask => self.rests = Some(now),
+            Some(at) if !is_open => {
+                *since += now.saturating_sub(at);
+                self.rests = None;
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn is_running(&self) -> bool {
@@ -2366,6 +2397,7 @@ pub fn changes(files: Vec<Changed>) -> (String, Vec<Tool>) {
         refused: None,
         is_declined: false,
         answer: None,
+        rests: None,
         open: Some(is_open),
         fold: Fold::Not,
         is_own: false,
