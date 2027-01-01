@@ -174,3 +174,22 @@ async fn redo_asks_about_what_the_person_did() {
     assert_eq!(files(&stage)[0], "by hand\n", "it stays without a word about it");
     assert_eq!(leave(terminal), 0);
 }
+
+/// The model makes the same file again after an undo, in a project and in the home folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_undo_took_away_can_be_made_again() {
+    for is_home in [false, true] {
+        let stage = Stage::new([]).await;
+        let project = stage.project.path().to_str().unwrap().to_owned();
+        let home = [("HOME", project.as_str()), ("USERPROFILE", project.as_str())];
+        let terminal = open(&stage, &["--permission-mode", "acceptEdits"], if is_home { &home } else { &[] });
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        turn(&stage, &terminal, "alpha", &[("new.txt", "first\n")]);
+        undo(&terminal, "1");
+        assert_eq!(files(&stage)[1], "");
+        turn(&stage, &terminal, "beta", &[("new.txt", "second\n")]);
+        assert_eq!(files(&stage)[1], "second\n", "home: {is_home}");
+        assert_eq!(leave(terminal), 0);
+    }
+}

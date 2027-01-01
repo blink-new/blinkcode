@@ -50,6 +50,9 @@ type CallOfAgent = (Option<String>, String);
 
 pub(crate) struct Core {
     person: Person,
+    /// What the last step back made of each file: its content, or none when it went. Until somebody reads or writes
+    /// it, that is why it isn't what an agent knows.
+    put_back: Mutex<HashMap<PathBuf, Option<String>>>,
     /// Histories of other folders in which this session has changes too.
     elsewhere: Vec<PathBuf>,
     dir: PathBuf,
@@ -149,6 +152,7 @@ impl Core {
             dir,
             elsewhere,
             person: Person::default(),
+            put_back: Mutex::default(),
             session,
             limits,
             roots: RwLock::new(roots),
@@ -963,8 +967,9 @@ impl Core {
         }
         let done = locked(&self.db).db.execute("UPDATE changes SET done = 1 WHERE id = ?1", [change]);
         done.map_err(|e| ToolError::Failed(format!("The files were changed, but {}", StoreError::from(e))))?;
-        let mut seen = locked(seen);
+        let (mut seen, mut put_back) = (locked(seen), locked(&self.put_back));
         for step in steps {
+            put_back.remove(&step.path);
             match db::content_of(&step.after.state) {
                 Some(hash) => seen.insert(step.path, hash.to_owned()),
                 None => seen.remove(&step.path),
@@ -999,8 +1004,10 @@ impl Core {
                 Err(_) => None,
             };
             let known = locked(seen).get(&path).cloned();
+            let put_back = locked(&self.put_back).get(&path).cloned();
             let Some((old, stat, extra)) = now else {
-                if known.is_some() {
+                // A file that a step back took away is gone because of us, and may be made anew.
+                if known.is_some() && put_back != Some(None) {
                     locked(seen).remove(&path);
                     return Err(failed(
                         "the file was deleted after the last read, so check what happened before recreating it",
@@ -1030,6 +1037,12 @@ impl Core {
             match known {
                 None => return Err(failed("the file already exists, so read it first")),
                 Some(known) if known != db::hash(&old) => {
+                    if put_back == Some(Some(db::hash(&old))) {
+                        return Err(failed(
+                            "the person went back with /undo or /redo, and that put another version of the file \
+                             here, so read it again and reapply the change",
+                        ));
+                    }
                     return Err(failed(
                         "the file changed after the last read, so read it again and reapply the change",
                     ));
@@ -1446,6 +1459,11 @@ impl Core {
             // It may have brought back the project itself.
             belongs::belongs_to(&db.db, &Root::new(self.project.clone()))?;
         }
+        let made = targets.iter().map(|(path, to)| {
+            let content = db::content_of(&to.state).map(str::to_owned);
+            (path.clone(), content)
+        });
+        locked(&self.put_back).extend(made);
         let event = self.append_rewound(change, body)?;
         drop(alone);
         // Forcing 50,000 files to the disk takes longer than writing them. The person needn't
