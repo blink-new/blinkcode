@@ -154,6 +154,16 @@ pub(crate) struct Judged {
     pub pipe: (usize, usize, usize),
     /// Another command gets what it prints as words, as with `$(…)`.
     pub substitution: bool,
+    /// Git shows what is in files, out of the repository, and the sandbox hides none of that. The files and folders it is
+    /// about, and none when it is about all of them.
+    pub shows_history: Option<Vec<PathBuf>>,
+    /// Git takes another repository than the one around its folder: an option, a variable or `submodule foreach` says so,
+    /// or its folder is one itself.
+    pub takes_another_repository: bool,
+    /// A path among its words can be another file than the one of this name here.
+    names_mean_others: bool,
+    /// The settings let the whole line run outside the sandbox.
+    pub is_excluded: bool,
     /// Never done.
     pub refused: Option<String>,
     /// The command that starts it, and where its words begin in that one.
@@ -197,8 +207,103 @@ pub(crate) fn judge(facts: &[CommandFacts], places: &Places) -> Vec<Judged> {
         judge.whole(command, &mut all);
     }
     no_program_has_the_name_of_a_function(&mut all);
+    follow_new_links(&mut all);
+    find_other_repositories(&mut all);
     project::look(&mut all, places);
     all
+}
+
+/// A variable such as `GIT_DIR` has Git take another repository than the one around its folder, and so does `git submodule
+/// foreach` for what it starts. Others change which file a path means. A variable counts for everything behind it in the
+/// line, whether it is exported or not, and so does one whose name nobody knows before it runs.
+fn find_other_repositories(all: &mut [Judged]) {
+    const REPOSITORY: [&str; 5] = [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    ];
+    const FILES: [&str; 2] = ["GIT_WORK_TREE", "GIT_ICASE_PATHSPECS"];
+    const SET: [&str; 5] = ["export", "declare", "typeset", "local", "readonly"];
+    let sets_one = |part: &Judged, names: &[&str]| {
+        let is_one = |word: &Word| {
+            let (name, is_whole) = match word.start().split_once('=') {
+                Some((name, _)) => (name, true),
+                None => (word.start(), word.literal().is_some()),
+            };
+            names.contains(&name) || !is_whole && !name.starts_with('-')
+        };
+        let sets = part.words.first().and_then(Word::literal).is_some_and(|word| SET.contains(&word));
+        part.variables.iter().any(|(name, _)| names.contains(&&**name))
+            || sets && part.words[1..].iter().any(is_one)
+    };
+    let (mut another_repository, mut other_files) = (false, false);
+    for at in 0..all.len() {
+        another_repository |= sets_one(&all[at], &REPOSITORY);
+        other_files |= sets_one(&all[at], &FILES);
+        let is_inside = all[at].outer.is_some_and(|(outer, _)| {
+            all[outer].takes_another_repository
+                || all[outer].path.starts_with(&["git", "submodule", "foreach"].map(str::to_owned))
+        });
+        let part = &mut all[at];
+        part.takes_another_repository |= another_repository || is_inside;
+        if let Some(named) = part.shows_history.as_mut().filter(|_| other_files) {
+            named.clear();
+        }
+    }
+}
+
+/// Whether the options before a command of Git change which file a path means: another folder for the files, or capital
+/// letters that make no difference.
+fn means_other_files(given: &Given) -> bool {
+    let of_settings = given.options.iter().filter(|(name, _)| ["-c", "--config-env"].contains(&&**name));
+    let moves = |value: &Option<Word>| {
+        value
+            .as_ref()
+            .and_then(Word::literal)
+            .is_none_or(|text| text.to_lowercase().starts_with("core.worktree"))
+    };
+    given.has(&["--work-tree", "--icase-pathspecs"]) || of_settings.map(|(_, value)| value).any(moves)
+}
+
+/// In `ln -s lock/a.txt l; echo x > l` the second command changes `lock/a.txt`. The link isn't there yet when that is
+/// judged, so the line itself has to say where it leads.
+fn follow_new_links(all: &mut [Judged]) {
+    let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for part in all {
+        for file in &mut part.files {
+            let Where::At(spots) = &mut file.place else { continue };
+            let led = |spot: &Spot| {
+                let (link, target) = links.iter().rev().find(|(link, _)| spot.written.starts_with(link))?;
+                Some(Spot::new(&target.join(spot.written.strip_prefix(link).ok()?)))
+            };
+            let more: Vec<Spot> = spots.iter().filter_map(led).collect();
+            spots.extend(more);
+        }
+        if matches!(
+            part.words.first().and_then(Word::literal).and_then(program_name).as_deref(),
+            Some("ln" | "gln")
+        ) && let Some(cwds) = &part.cwds.0
+        {
+            let texts: Vec<&str> = part.words[1..].iter().filter_map(Word::literal).collect();
+            let is_soft = texts.iter().any(|text| {
+                *text == "--symbolic"
+                    || text.starts_with('-') && !text.starts_with("--") && text.contains('s')
+            });
+            let names: Vec<&str> = texts.into_iter().filter(|text| !text.starts_with('-')).collect();
+            let ([file], [place]) = (&names[..names.len().min(1)], &names[names.len().min(1)..]) else {
+                continue;
+            };
+            for cwd in cwds {
+                let place = cwd.join(place);
+                let name = Path::new(file).file_name().unwrap_or_default();
+                let link = paths::straight(&if place.is_dir() { place.join(name) } else { place });
+                let from = if is_soft { link.parent().unwrap_or(cwd).to_path_buf() } else { cwd.clone() };
+                links.push((link, from.join(file)));
+            }
+        }
+    }
 }
 
 /// Whoever allowed `mytool` meant the program. In a line that defines a function with that name,
@@ -481,6 +586,14 @@ fn is_on_another(word: &Word) -> bool {
     })
 }
 
+impl Judged {
+    /// The pieces of code that a language gets here, in its words or from a text behind `<<`.
+    pub(crate) fn code(&self) -> Option<impl Iterator<Item = String> + '_> {
+        let from = code::given_to_a_language(&self.words)?;
+        Some(self.words[from..].iter().chain(&self.inputs).map(Word::shown))
+    }
+}
+
 impl Judge<'_> {
     /// A command as it stands in the line, with its redirections and variables.
     fn whole(&self, command: &CommandFacts, all: &mut Vec<Judged>) {
@@ -559,6 +672,10 @@ impl Judge<'_> {
             critical: false,
             pipe: (self.script, command.pipe, command.stage),
             substitution: command.place.substitution,
+            shows_history: None,
+            takes_another_repository: false,
+            names_mean_others: false,
+            is_excluded: false,
             refused: None,
             outer: None,
             named_by: None,
@@ -665,6 +782,10 @@ impl Judge<'_> {
             }
             let given = read_options(entry, &words[at..], true);
             self.common(judged, &given, entry);
+            if name == "git" {
+                judged.takes_another_repository |= given.has(&["--git-dir", "--bare"]);
+                judged.names_mean_others |= means_other_files(&given);
+            }
             at += given.first;
             let Some(word) = words.get(at) else {
                 judged.path.clone_from(&path);
@@ -749,6 +870,26 @@ impl Judge<'_> {
         }
         self.starts_later(judged, &name, &words[at.min(words.len())..]);
         if name == "git" {
+            judged.shows_history = shows_history(&path, &given).then(|| {
+                let behind = own.iter().position(|word| word.literal() == Some("--"));
+                let named = behind.map_or(&*given.arguments, |at| &own[at + 1..]);
+                // `'*.rs'` and `:/` are patterns of Git, and what is unknown can be anything.
+                let is_pattern = |word: &Word| {
+                    word.literal().is_none_or(|text| text.contains(['*', '?', '[']) || text.starts_with(':'))
+                };
+                if judged.names_mean_others || named.iter().any(is_pattern) {
+                    return Vec::new();
+                }
+                let at = |cwd: &PathBuf| {
+                    let all = named.iter().filter_map(Word::literal).map(|name| cwd.join(name));
+                    // Without `--` a word can be a branch, too.
+                    all.filter(|path| behind.is_some() || path.exists())
+                        .map(|path| paths::real(&path))
+                        .collect::<Vec<_>>()
+                };
+                judged.cwds.0.iter().flatten().flat_map(at).collect()
+            });
+            self.brought_back(judged, &path, own, &given);
             self.git(judged, &given.arguments, entry.kind != Kind::Reads);
         }
         let spelled: Vec<&str> =
@@ -954,6 +1095,7 @@ impl Judge<'_> {
             unsure(judged, "it starts another program through an address with `::`", true);
         }
         let bare = judged.cwds.0.iter().flatten().any(|cwd| paths::holds_bare_repository(cwd));
+        judged.takes_another_repository |= bare;
         if bare {
             unsure(
                 judged,
@@ -961,6 +1103,40 @@ impl Judge<'_> {
                 true,
             );
         }
+    }
+
+    /// The files that Git puts in the place of others, or takes away: `git checkout HEAD~1 -- a.txt`. A rule that refuses
+    /// to change one counts. Nothing else does, because what is lost has a question of its own.
+    fn brought_back(&self, judged: &mut Judged, path: &[String], own: &[Word], given: &Given) {
+        let behind = own.iter().position(|word| word.literal() == Some("--")).map(|at| &own[at + 1..]);
+        let named = match path.get(1).map(String::as_str) {
+            Some("checkout") => match (behind, &*given.arguments) {
+                (Some(behind), _) => behind,
+                (None, _) if given.has(&["-b", "-B", "--orphan"]) => &[],
+                // One word is a branch, when there is one of that name.
+                (None, [one]) if self.is_branch(one, &judged.cwds) => &[],
+                (None, [one]) => std::slice::from_ref(one),
+                // Behind the first word only files can stand, and that one is mostly a commit.
+                (None, [first, files @ ..]) if self.is_branch(first, &judged.cwds) => files,
+                (None, all) => all,
+            },
+            Some("stash") if path.get(2).is_some_and(|word| word == "push") => {
+                behind.unwrap_or(&given.arguments)
+            }
+            Some("restore") if given.has(&["--staged", "-S"]) && !given.has(&["--worktree", "-W"]) => &[],
+            Some("rm") if given.has(&["--cached"]) => &[],
+            Some("restore" | "rm" | "mv") => behind.unwrap_or(&given.arguments),
+            _ => &[],
+        };
+        for word in named {
+            judged.files.extend(self.file(word, &judged.cwds, true, Via::Perhaps));
+        }
+    }
+
+    /// Whether the repository has a branch or a tag of this name.
+    fn is_branch(&self, word: &Word, cwds: &Cwds) -> bool {
+        let Some(name) = word.literal() else { return false };
+        cwds.0.iter().flatten().any(|cwd| project::has_branch(cwd, name))
     }
 
     /// The last word on a command from the table.
@@ -1601,12 +1777,15 @@ impl Judge<'_> {
         let from = rest.at + given.first;
         let inside = given.value(&["-a", "--arg-file"]).is_none()
             && command.input.is_some_and(|source| self.prints_files(source));
-        let handed_over = !inside && !command.input.is_some_and(|source| self.finds_some(source));
+        let handed = match command.input.filter(|_| given.value(&["-a", "--arg-file"]).is_none()) {
+            Some(source) => self.handed_over(source, inside),
+            None => Handed::Unknown,
+        };
         let filled = Part::Unknown(Unknown {
-            shown: "(what `xargs` reads)".into(),
+            shown: READ_BY_XARGS.into(),
             splits: !inside,
             listed: command.input.filter(|_| inside).and_then(|source| self.printed_files(source)),
-            handed_over,
+            handed_over: !matches!(handed, Handed::Some),
             ..Unknown::default()
         });
         let mark = match given.value(&["-I", "-J"]) {
@@ -1627,10 +1806,16 @@ impl Judge<'_> {
             let first = all.len();
             self.inner(command, &words, from, Vec::new(), rest, all);
             many_times(&mut all[first..]);
-            // In `xargs sh -c 'rm -rf "$0"'` it gets to the removal under another name.
-            let gets_it = |judged: &&mut Judged| judged.always.is_some() && removes_one(judged, is_given);
-            for judged in all[first..].iter_mut().filter(|judged| handed_over && gets_it(judged)) {
-                judged.critical = true;
+            // A script that it starts gets them as `$0` and `$1`.
+            let is_read = |unknown: &Unknown| unknown.shown == READ_BY_XARGS || is_given(unknown);
+            match handed {
+                Handed::All(why) => takes_it_all(&mut all[first..], is_read, &why),
+                Handed::Unknown => {
+                    let gets_it =
+                        |judged: &&mut Judged| judged.always.is_some() && removes_one(judged, is_given);
+                    all[first..].iter_mut().filter(gets_it).for_each(|judged| judged.critical = true);
+                }
+                Handed::Some => {}
             }
         }
     }
@@ -1663,8 +1848,6 @@ impl Judge<'_> {
         }
         let in_project = judged.files.iter().all(|file| self.is_in_project(file));
         let mut started = Vec::new();
-        // With one of these it finds some files only.
-        let mut narrow = false;
         while let Some(word) = words.get(at) {
             at += 1;
             let Some(text) = word.literal() else {
@@ -1682,12 +1865,6 @@ impl Judge<'_> {
                     }) {
                         unsure(judged, not_known(&words[at]), true);
                     }
-                    let all = matches!(text, "-type" | "-maxdepth" | "-mindepth" | "-printf" | "-regextype")
-                        || words
-                            .get(at)
-                            .and_then(Word::literal)
-                            .is_some_and(|value| value.trim_matches('*').is_empty());
-                    narrow |= !all;
                     at += 1;
                 }
                 "-exec" | "-execdir" | "-ok" | "-okdir" => {
@@ -1704,16 +1881,25 @@ impl Judge<'_> {
                 ),
             }
         }
-        if words.iter().any(|word| word.literal() == Some("-delete")) {
+        // `~/*` is the home folder, and no list of what is in it now.
+        let (as_written, cwds) = (judged.words[1..].to_vec(), judged.cwds.clone());
+        let comes_to_all = |tests: &[Word]| {
+            let limits = |needs_name| narrows(tests, false, needs_name) && !self.names_critical(tests, &cwds);
+            self.finds_everything(&as_written, &cwds, limits)
+        };
+        // What stands behind it says nothing about what it deletes.
+        if let Some(place) = words.iter().position(|word| word.literal() == Some("-delete")) {
             judged.destroys = Some("it deletes every file it finds".into());
-            if !narrow {
-                judged.always = roots.iter().find_map(|root| self.takes_everything(root, &judged.cwds));
-                judged.critical = judged.always.is_some();
+            // A rule that refuses to change what lies there refuses this.
+            for root in roots_of(&as_written) {
+                judged.files.extend(self.file(&root, &cwds, true, Via::Perhaps));
             }
+            let unknown = || roots.iter().find_map(|root| self.takes_everything(root, &cwds));
+            let tests = &words[..place];
+            judged.always =
+                comes_to_all(tests).or_else(|| unknown().filter(|_| !narrows(tests, false, false)));
+            judged.critical = judged.always.is_some();
         }
-        let critical = (!started.is_empty())
-            .then(|| roots.iter().find_map(|root| self.is_critical(root, &judged.cwds, Does::Removes)))
-            .flatten();
         self.settle(judged, table().command("find").unwrap_or_else(|| unreachable!()), &["find".to_owned()]);
         if started.is_empty() {
             self.only_names(judged, command);
@@ -1733,14 +1919,10 @@ impl Judge<'_> {
             let first = all.len();
             self.inner(command, &words, rest.at + range.start, Vec::new(), rest, all);
             many_times(&mut all[first..]);
-            let tests = &tests[..range.start - 1];
-            let limits = narrows(tests, false) && !self.names_critical(tests, &command.cwds);
-            let Some(why) = critical.as_ref().filter(|_| !limits) else { continue };
-            // A script that it starts gets the file as `$1`.
-            let is_found = |unknown: &Unknown| unknown.shown == "{}" || is_given(unknown);
-            for judged in all[first..].iter_mut().filter(|judged| removes_one(judged, is_found)) {
-                judged.critical = true;
-                judged.always.get_or_insert_with(|| why.clone());
+            if let Some(why) = comes_to_all(&tests[..range.start - 1]) {
+                // A script that it starts gets the file as `$1`.
+                let is_found = |unknown: &Unknown| unknown.shown == "{}" || is_given(unknown);
+                takes_it_all(&mut all[first..], is_found, &why);
             }
         }
     }
@@ -2015,25 +2197,69 @@ impl Judge<'_> {
         self.printed_files(source).is_some()
     }
 
-    /// Only a `find` prints there, and not every file that it comes to.
-    fn finds_some(&self, source: Source) -> bool {
-        let mut before =
-            self.facts.iter().filter(|fact| fact.pipe == source.pipe && fact.stage < source.before);
-        let (Some(only), None) = (before.next(), before.next()) else { return false };
-        let program = only.words.first().and_then(Word::literal).and_then(program_name);
-        matches!(program.as_deref(), Some("find" | "gfind"))
-            && prints_some(&only.words[1..])
-            && !self.names_critical(&only.words[1..], &only.cwds)
-    }
-
     /// Whether a `find` looks for a critical folder by its whole path.
     fn names_critical(&self, words: &[Word], cwds: &Cwds) -> bool {
-        let is_path =
-            |word: &Word| matches!(word.literal(), Some("-path" | "-wholename" | "-ipath" | "-iwholename"));
+        let is = |at: usize, names: &[&str]| {
+            words.get(at).and_then(Word::literal).is_some_and(|text| names.contains(&text))
+        };
         (1..words.len()).any(|at| {
-            let is_not = at > 1 && matches!(words[at - 2].literal(), Some("!" | "-not"));
-            is_path(&words[at - 1]) && !is_not && self.is_critical(&words[at], cwds, Does::Removes).is_some()
+            let is_path = is(at - 1, &["-path", "-wholename", "-ipath", "-iwholename"]);
+            let is_not = at > 1 && is(at - 2, &["!", "-not"]);
+            // `-path /proc -prune -o …`
+            let is_left_out = is(at + 1, &["-prune"]) && is(at + 2, &["-o", "-or"]);
+            is_path && !is_not && !is_left_out && self.is_critical(&words[at], cwds, Does::Removes).is_some()
         })
+    }
+
+    /// Why a `find` comes to everything in a folder that nobody should lose. `limits`: whether its tests let only some
+    /// files through, and with `true` whether they name them.
+    fn finds_everything(&self, words: &[Word], cwds: &Cwds, limits: impl Fn(bool) -> bool) -> Option<String> {
+        roots_of(words).iter().find_map(|root| {
+            let why = self.is_critical(root, cwds, Does::Removes)?;
+            (!limits(self.takes_everything(root, cwds).is_some())).then_some(why)
+        })
+    }
+
+    /// What the commands before `xargs` hand to it. `inside`: a list of files in the project.
+    fn handed_over(&self, source: Source, inside: bool) -> Handed {
+        let before = self.facts.iter().filter(|fact| fact.pipe == source.pipe && fact.stage < source.before);
+        let stages: Vec<&CommandFacts> = before.collect();
+        let otherwise = || if inside { Handed::Some } else { Handed::Unknown };
+        let [first, filters @ ..] = stages.as_slice() else { return otherwise() };
+        // `(ls a; ls b) | xargs`
+        if stages.iter().enumerate().any(|(at, fact)| fact.stage != at) {
+            return otherwise();
+        }
+        let only_filter = filters.iter().all(|filter| self.is_filter(filter));
+        let is_named = filters.iter().any(|filter| picks(&filter.words));
+        let program = first.words.first().and_then(Word::literal).and_then(program_name);
+        let words = first.words.get(1..).unwrap_or_default();
+        let all = match program.as_deref() {
+            Some("find" | "gfind") if prints_files_only(words) => {
+                let limits = |needs_name| {
+                    is_named || prints_some(words, needs_name) && !self.names_critical(words, &first.cwds)
+                };
+                match self.finds_everything(words, &first.cwds, limits) {
+                    Some(why) => return Handed::All(why),
+                    // `$DIR` could be any folder, unless the tests say which files are meant.
+                    None if only_filter
+                        && (roots_of(words).iter().all(|root| root.unknown().is_none()) || limits(true)) =>
+                    {
+                        return Handed::Some;
+                    }
+                    None => None,
+                }
+            }
+            Some("ls" | "gls") if !is_named => {
+                let is_option = |word: &&Word| word.start().starts_with('-');
+                let named: Vec<Word> = words.iter().filter(|word| !is_option(word)).cloned().collect();
+                let named = if named.is_empty() { vec![Word::text(".")] } else { named };
+                named.iter().find_map(|word| self.is_critical(word, &first.cwds, Does::Removes))
+            }
+            _ => None,
+        };
+        // A plain `rm` leaves the folders that are in such a list, so only one that takes them along is asked about.
+        if all.is_some() { Handed::Unknown } else { otherwise() }
     }
 
     fn printed_files(&self, source: Source) -> Option<Listing> {
@@ -2043,32 +2269,40 @@ impl Judge<'_> {
         {
             let is_next = command.stage == stages;
             stages += 1;
-            let reads_more = command.redirects.iter().any(|(kind, _)| *kind != RedirectKind::Write);
-            // Only its own words count here, so this can't go round in circles.
-            let depends =
-                command.words.iter().any(|word| word.unknown().is_some_and(|unknown| unknown.from.is_some()));
-            if !is_next || reads_more || depends {
-                return None;
-            }
-            let mut all = Vec::new();
-            self.whole(command, &mut all);
-            let [judged] = all.as_slice() else { return None };
-            if judged.effect != Effect::Harmless || !judged.files.iter().all(|file| self.is_in_project(file))
-            {
+            if !is_next || stages > 1 && !self.is_filter(command) {
                 return None;
             }
             if stages == 1 {
-                listing = Some(judged.lists.clone()?);
-                continue;
-            }
-            let filter = judged.words.first().and_then(Word::literal);
-            if !matches!(filter, Some("grep" | "egrep" | "fgrep" | "head" | "tail" | "sort" | "uniq"))
-                || !judged.files.is_empty()
-            {
-                return None;
+                let judged = self.only_reads(command)?;
+                if !judged.files.iter().all(|file| self.is_in_project(file)) {
+                    return None;
+                }
+                listing = Some(judged.lists?);
             }
         }
         listing.filter(|_| stages == source.before)
+    }
+
+    /// A command in a pipe that lets some of the lines through that it gets, and reads nothing else.
+    fn is_filter(&self, command: &CommandFacts) -> bool {
+        let name = command.words.first().and_then(Word::literal);
+        matches!(name, Some("grep" | "egrep" | "fgrep" | "head" | "tail" | "sort" | "uniq"))
+            && self.only_reads(command).is_some_and(|judged| judged.files.is_empty())
+    }
+
+    /// A command that changes nothing, and that can be judged by its own words.
+    fn only_reads(&self, command: &CommandFacts) -> Option<Judged> {
+        let reads_more = command.redirects.iter().any(|(kind, _)| *kind != RedirectKind::Write);
+        // Only its own words count here, so this can't go round in circles.
+        let depends =
+            command.words.iter().any(|word| word.unknown().is_some_and(|unknown| unknown.from.is_some()));
+        if reads_more || depends {
+            return None;
+        }
+        let mut all = Vec::new();
+        self.whole(command, &mut all);
+        let only = all.pop().filter(|_| all.is_empty())?;
+        (only.effect == Effect::Harmless).then_some(only)
     }
 
     // ---- Destruction
@@ -2170,9 +2404,14 @@ impl Judge<'_> {
             _ => Does::Moves,
         };
         let goes = targets.iter().take(if moves { last } else { targets.len() });
-        if let Some(why) = goes.copied().find_map(|word| self.is_critical(word, &judged.cwds, does)) {
+        let critical = |word: &Word| {
+            let why = self.is_critical(word, &judged.cwds, does)?;
+            Some(self.takes_everything(word, &judged.cwds).unwrap_or(why))
+        };
+        // The reason speaks about the worst word, and not about the first one.
+        if let Some(why) = goes.copied().find_map(critical) {
             judged.critical = true;
-            judged.always.get_or_insert(why);
+            judged.always = Some(why);
         }
         if judged.always.is_none()
             && matches!(path.first(), Some(&("rm" | "grm")))
@@ -2188,6 +2427,10 @@ impl Judge<'_> {
     fn is_critical(&self, word: &Word, cwds: &Cwds, does: Does) -> Option<String> {
         let (whole, is_all) = match word.parts.as_slice() {
             [start @ .., Part::Star] => (Word { parts: start.to_vec() }, true),
+            // `*/`
+            [start @ .., Part::Star, Part::Text(end)] if end.trim_matches('/').is_empty() => {
+                (Word { parts: start.to_vec() }, true)
+            }
             _ => (word.clone(), false),
         };
         if let [start @ .., last] = whole.parts.as_slice()
@@ -2321,7 +2564,7 @@ impl Judge<'_> {
                 };
                 let is_in_project = |path: &Path| {
                     let real = paths::real(path);
-                    self.places.in_project(&real) && !self.places.roots.contains(&real)
+                    self.places.is_for_commands(&real) && !self.places.roots.contains(&real)
                 };
                 let real = paths::real(&path);
                 let project = self.places.roots.iter().filter(|root| real.starts_with(root)).max();
@@ -2358,6 +2601,64 @@ impl Judge<'_> {
             }
             _ => false,
         }
+    }
+}
+
+/// Whether this command of Git prints, or puts somewhere, what is in files of its repository.
+fn shows_history(path: &[String], given: &Given) -> bool {
+    const PATCH: [&str; 15] = [
+        "-p",
+        "-u",
+        "-U",
+        "-L",
+        "-c",
+        "-W",
+        "--patch",
+        "--patch-with-stat",
+        "--patch-with-raw",
+        "--unified",
+        "--cc",
+        "--dd",
+        "--remerge-diff",
+        "--diff-merges",
+        "--binary",
+    ];
+    const NAMES: [&str; 13] = [
+        "-s",
+        "--no-patch",
+        "--stat",
+        "--numstat",
+        "--shortstat",
+        "--dirstat",
+        "--summary",
+        "--name-only",
+        "--name-status",
+        "--raw",
+        "--check",
+        "--quiet",
+        "--compact-summary",
+    ];
+    let shows_changes = given.has(&PATCH);
+    // `HEAD:src/a.rs` is that file.
+    let names_all =
+        !given.arguments.is_empty() && given.arguments.iter().all(|word| word.shown().contains(':'));
+    match path.get(1).map(String::as_str) {
+        Some("show" | "cat-file") if names_all => false,
+        Some("show" | "diff" | "diff-tree" | "diff-index" | "diff-files" | "range-diff" | "whatchanged") => {
+            shows_changes || !given.has(&NAMES)
+        }
+        Some("log" | "reflog" | "rev-list" | "stash") => shows_changes,
+        Some("grep") => {
+            let pattern = usize::from(!given.has(&["-e", "-f"]));
+            let only_names =
+                given.has(&["-l", "-L", "-c", "-q", "--files-with-matches", "--files-without-match"]);
+            !only_names && (given.has(&["--cached"]) || given.arguments.len() > pattern)
+        }
+        Some("cat-file") => !given.has(&["-t", "-s", "-e", "--batch-check"]),
+        // What is in the index and not in the last commit.
+        Some("status") => given.has(&["-v", "--verbose"]),
+        Some("archive" | "checkout-index" | "format-patch") => true,
+        _ => false,
     }
 }
 
@@ -2468,6 +2769,44 @@ fn is_given(unknown: &Unknown) -> bool {
     is_argument || !unknown.inherited && unknown.shown.starts_with('$')
 }
 
+/// Marks the removals of what `find` or `xargs` hands them, when that is everything.
+fn takes_it_all(all: &mut [Judged], is_handed: impl Fn(&Unknown) -> bool, why: &str) {
+    for judged in all.iter_mut().filter(|judged| removes_one(judged, &is_handed)) {
+        judged.critical = true;
+        judged.always.get_or_insert_with(|| why.to_owned());
+    }
+}
+
+/// A `grep` that lets only some lines through: not `grep -v x`, and not `grep .`.
+fn picks(words: &[Word]) -> bool {
+    let turns_round = |word: &Word| {
+        let text = word.start();
+        text == "--invert-match" || text.starts_with('-') && !text.starts_with("--") && text.contains('v')
+    };
+    let says_which =
+        |word: &Word| !word.start().starts_with('-') && !word.shown().trim_matches(EVERY_LETTER).is_empty();
+    let [name, words @ ..] = words else { return false };
+    matches!(name.literal(), Some("grep" | "egrep" | "fgrep"))
+        && !words.iter().any(turns_round)
+        && words.iter().any(says_which)
+}
+
+/// A pattern of only these says nothing about a name.
+const EVERY_LETTER: [char; 7] = ['.', '*', '?', '+', '/', '^', '$'];
+
+/// How what `xargs` fills in stands in a sentence.
+const READ_BY_XARGS: &str = "(what `xargs` reads)";
+
+/// What a pipe hands to `xargs`.
+enum Handed {
+    /// Files that lie in the project, or that somebody has named.
+    Some,
+    /// Everything in a folder that nobody should lose.
+    All(String),
+    /// Nothing says which files it can be.
+    Unknown,
+}
+
 /// The commands that remove a file whatever it is.
 fn removes(name: &str) -> bool {
     matches!(name, "rm" | "grm" | "srm")
@@ -2519,7 +2858,7 @@ fn has_value(test: &str) -> bool {
 }
 
 /// Whether only some of the files below these folders pass this test.
-fn passes_some(test: &str, value: &Word, roots: &[String]) -> bool {
+fn passes_some(test: &str, value: &Word, roots: &[String], needs_name: bool) -> bool {
     let pattern = || Pattern::read(&value.shown());
     match test {
         "-type" | "-maxdepth" | "-mindepth" | "-printf" | "-regextype" => false,
@@ -2531,45 +2870,63 @@ fn passes_some(test: &str, value: &Word, roots: &[String]) -> bool {
         "-path" | "-ipath" | "-wholename" | "-iwholename" => !roots.iter().any(|root| {
             pattern().matches(&format!("{}/\u{fffd}\u{fffd}", root.trim_end_matches('/')), false)
         }),
-        "-regex" | "-iregex" => !value.shown().trim_matches(['.', '*', '?', '+', '/', '^', '$']).is_empty(),
-        _ => !value.shown().trim_matches('*').is_empty(),
+        "-regex" | "-iregex" => !value.shown().trim_matches(EVERY_LETTER).is_empty(),
+        // Older than a day is most of what somebody has.
+        _ => !needs_name && !value.shown().trim_matches('*').is_empty(),
     }
 }
 
 /// The folders that a `find` starts from.
-fn roots_of(words: &[Word]) -> Vec<String> {
+fn roots_of(words: &[Word]) -> Vec<Word> {
     let is_root = |word: &&Word| {
         !word.start().starts_with('-') && !matches!(word.literal(), Some("(" | "!" | ")" | ","))
     };
     let options = words.iter().take_while(|word| matches!(word.literal(), Some("-H" | "-L" | "-P"))).count();
-    let roots: Vec<String> = words[options..].iter().take_while(is_root).map(Word::shown).collect();
-    if roots.is_empty() { vec![".".into()] } else { roots }
+    let roots: Vec<Word> = words[options..].iter().take_while(is_root).cloned().collect();
+    if roots.is_empty() { vec![Word::text(".")] } else { roots }
 }
 
-/// Whether a `find` prints only some of the files that it comes to, and nothing else. What stands behind a `-print` says
-/// nothing about what that one prints.
-fn prints_some(words: &[Word]) -> bool {
+/// Whether a `find` prints the files that it comes to, and nothing else.
+fn prints_files_only(words: &[Word]) -> bool {
+    const OTHERS: [&str; 12] = [
+        "-printf",
+        "-fprintf",
+        "-fprint",
+        "-fprint0",
+        "-ls",
+        "-fls",
+        "-delete",
+        "-exec",
+        "-execdir",
+        "-ok",
+        "-okdir",
+        "-files0-from",
+    ];
+    !words.iter().any(|word| word.literal().is_some_and(|text| OTHERS.contains(&text)))
+}
+
+/// Whether it prints only some of them. What stands behind a `-print` says nothing about what that one prints.
+fn prints_some(words: &[Word], needs_name: bool) -> bool {
     let (mut has_print, mut at) = (false, 0);
     while let Some(word) = words.get(at) {
         match word.literal().unwrap_or_default() {
-            "-print" | "-print0" if !narrows(&words[..at], false) => return false,
+            "-print" | "-print0" if !narrows(&words[..at], false, needs_name) => return false,
             "-print" | "-print0" => has_print = true,
-            "-printf" | "-fprintf" | "-fprint" | "-fprint0" | "-ls" | "-fls" | "-delete" | "-exec"
-            | "-execdir" | "-ok" | "-okdir" => return false,
             text if has_value(text) => at += 1,
             _ => {}
         }
         at += 1;
     }
-    has_print || narrows(words, true)
+    has_print || narrows(words, true, needs_name)
 }
 
 /// Whether only some files get through the words of a `find`. `ends`: those are all its words, and what counts is what it
 /// prints. Otherwise they end where it starts a command.
 ///
-/// A test behind `!` lets nearly everything through, and nobody looks at what stands in or behind `! (`.
-fn narrows(words: &[Word], ends: bool) -> bool {
-    let roots = roots_of(words);
+/// A test behind `!` lets nearly everything through, and nobody looks at what stands in or behind `! (`. In a folder that
+/// holds everything somebody has (`needs_name`) only a name says which files are meant, and no age or size.
+fn narrows(words: &[Word], ends: bool, needs_name: bool) -> bool {
+    let roots: Vec<String> = roots_of(words).iter().map(Word::shown).collect();
     // Of each bracket: whether all it has before the last `-o` is narrow, and whether what it has behind it is.
     let (mut here, mut around) = ((true, false), Vec::new());
     let (mut is_not, mut is_open, mut at) = (false, true, 0);
@@ -2595,7 +2952,8 @@ fn narrows(words: &[Word], ends: bool) -> bool {
             "-empty" => here.1 |= is_open && !is_not,
             "-exec" | "-execdir" | "-ok" | "-okdir" => at = end_of_command(words, at) + 1,
             _ if has_value(text) => {
-                let passes_some = words.get(at).is_some_and(|value| passes_some(text, value, &roots));
+                let passes_some =
+                    words.get(at).is_some_and(|value| passes_some(text, value, &roots, needs_name));
                 here.1 |= is_open && !is_not && passes_some;
                 at += 1;
             }

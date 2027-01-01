@@ -14,7 +14,8 @@ fn holds_one_of(folder: &Path, homes: impl Iterator<Item = PathBuf>) -> bool {
     let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let folder = real(folder);
     folder.parent().is_none()
-        || ["/home", "/Users"].iter().any(|all| folder == Path::new(all))
+        // On a Mac `/home` is a link.
+        || ["/home", "/Users"].iter().any(|all| folder == real(Path::new(all)))
         || homes.into_iter().any(|home| real(&home).starts_with(&folder))
 }
 

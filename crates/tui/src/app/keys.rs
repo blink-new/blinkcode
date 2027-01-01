@@ -1871,7 +1871,7 @@ impl App {
                 self.draft.take();
                 self.is_command = false;
                 self.uncover_draft();
-                self.effects.extend(self.effort.map(|stays| Effect::OwnLevel { stays }));
+                self.effects.push(Effect::OwnLevel { stays: self.effort });
             }
             Kind::Argument => {
                 let level = self.chosen_level(&item.label);

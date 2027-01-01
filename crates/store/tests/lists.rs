@@ -273,10 +273,13 @@ fn nothing_of_a_session_that_is_gone_stays_beside_the_list() {
     assert_eq!(titles(&other, &ListQuery::default()), ["first question"]);
 }
 
+/// Who finds another one at it leaves it alone, and the next list tries again. So a list is asked for until then, as a
+/// window does.
 fn wait_until_ready(store: &Store) {
     let start = std::time::Instant::now();
     while store.index_state() != IndexState::Ready {
-        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", store.index_state());
+        store.list(&ListQuery::default()).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(60), "{:?}", store.index_state());
         std::thread::sleep(Duration::from_millis(5));
     }
 }

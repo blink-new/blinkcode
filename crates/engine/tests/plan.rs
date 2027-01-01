@@ -293,6 +293,20 @@ async fn an_empty_plan_or_one_at_the_wrong_time_is_refused() {
     }
 }
 
+/// The setting can come while the session runs, and the model still has the tool then.
+#[tokio::test]
+async fn no_plan_waits_where_a_setting_refuses_questions() {
+    let mut stage = stage([propose("p"), say("The plan.")]);
+    std::sync::Arc::get_mut(&mut stage.rules).unwrap().refuses_questions = true;
+    let events = stage.play("go").await;
+    assert_eq!(count(&events, |body| matches!(body, EventBody::PlanProposed { .. })), 0);
+    let told = text_of(&results(&stage.requests()[1])[0]);
+    assert!(
+        told.starts_with("It can't be approved here, because a setting refuses it. Don't change"),
+        "{told}"
+    );
+}
+
 fn models(stage: &Stage) -> Vec<String> {
     stage.requests().iter().map(|request| request.model.clone()).collect()
 }

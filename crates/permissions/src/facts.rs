@@ -190,6 +190,8 @@ pub struct Place {
     pub repeated: bool,
     /// Whether it runs depends on something before it.
     pub conditional: bool,
+    /// In `( … )`, `{ … }`, a loop or a branch.
+    pub block: bool,
     pub function: bool,
     pub background: bool,
 }
@@ -202,6 +204,7 @@ impl Place {
         substitution: false,
         repeated: false,
         conditional: false,
+        block: false,
         function: false,
         background: false,
     };
@@ -583,6 +586,7 @@ impl Walk<'_> {
 
     fn compound(&mut self, compound: &Compound, cwds: &Cwds) -> Read<After> {
         let outer = self.place;
+        self.place.block = true;
         let result = self.inside(compound, cwds);
         self.place = outer;
         result

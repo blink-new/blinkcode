@@ -19,7 +19,7 @@ use super::{
     draft::Refuses,
     extensions,
     facts::{self, Beginning},
-    told_hooks, used_skills,
+    told, used_skills,
 };
 
 const REVIEW: &str = "review";
@@ -54,6 +54,8 @@ struct Around {
     day: Mutex<String>,
     /// What each agent was told. The main agent has no name.
     told: Mutex<HashMap<Option<String>, Instructions>>,
+    /// What `env` in the settings of the person or the company set at the start. Hooks have it until the end.
+    settings: extensions::Variables,
     /// What the person has heard about skills.
     said: Mutex<HashSet<String>>,
 }
@@ -72,6 +74,7 @@ impl Around {
             day: Mutex::new(beginning.opening.date.clone()),
             beginning,
             told: Mutex::new([(None, ground.instructions.clone())].into()),
+            settings: draft.tools.variables.own.clone(),
             said: Mutex::default(),
         }
     }
@@ -97,10 +100,12 @@ impl Around {
 
     /// `/review` is a skill of our own, unless the person has one with this name.
     fn review(&self, asked: &str) -> Result<SkillText, String> {
-        let find = changes::to_review(&self.cwd, asked, self.config().trust().trusted);
+        let (is_trusted, refuses) = (self.config().trust().trusted, &*self.refuses);
+        let find = changes::to_review(&self.cwd, asked, is_trusted, refuses);
         // The engine asks on a thread that may wait.
-        let text = tokio::runtime::Handle::current().block_on(find)?;
-        Ok(SkillText { text, fork: Some(Some(REVIEW.into())), ..SkillText::default() })
+        let (text, hidden) = tokio::runtime::Handle::current().block_on(find)?;
+        let says = hidden.into_iter().collect();
+        Ok(SkillText { text, fork: Some(Some(REVIEW.into())), says, ..SkillText::default() })
     }
 
     /// `/init` is one of our own, too.
@@ -125,7 +130,7 @@ impl Around {
         let (name, data) = (&skill.entry.name, &config.paths().data);
         // Two projects can each have one of this name.
         let file = &skill.entry.origin.file;
-        let is_news = !self.remembers || told_hooks::is_news(data, file, &config.version_of(skill));
+        let is_news = !self.remembers || told::is_news(data, told::HOOKS, file, &config.version_of(skill));
         is_news
             .then(|| format!("The skill {name} brings a hook that can answer permission questions · /hooks"))
     }
@@ -165,7 +170,7 @@ impl Around {
         // would look for it for an hour.
         let rights = rights.or_else(|| why_not(skill, plugin)).filter(|text| self.is_first(text));
         let (hooks, mut says) =
-            extensions::hooks_of_skill((&config, &self.live), &self.found, &self.cwd, skill);
+            extensions::hooks_of_skill((&config, &self.live), &self.found, &self.cwd, skill, &self.settings);
         says.extend(self.says_of_a_hook(skill, &config));
         let model = skill.model.clone().and_then(extensions::own_model);
         if let (Some(asked), None) = (&skill.model, &model) {
@@ -317,7 +322,7 @@ impl Surroundings for Around {
         let hooks = |config: &Config, notes: &Notes| {
             let net = Net::new(blinkcode_net::Settings::from_env());
             // Only the list counts from now on. The variables stay those of the start.
-            extensions::hooks(config, &self.found, &self.cwd, net, false, &Vec::new(), (notes, &self.live))
+            extensions::hooks(config, &self.found, &self.cwd, net, false, &self.settings, (notes, &self.live))
         };
         let said_before = Notes::new(true);
         let list_before = hooks(&before, &said_before).list;

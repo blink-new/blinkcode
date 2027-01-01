@@ -233,6 +233,8 @@ fn assert_nothing_left(stage: &Stage) {
 /// F-0519 for one agent: the card, one key, and the job goes on with everything that was said.
 async fn one_key_goes_on(leave_behind: impl Fn(&Stage) -> PathBuf, title: &str, on_the_card: &[&str]) {
     let stage = Stage::new([Reply::text("Refunds are paid once now.")]).await;
+    // Whoever answers here has the models of the other programs, too.
+    stage.has_models(&[MODEL, "gpt-test", "claude-test"].map(|model| (model, 200_000)));
     let theirs = leave_behind(&stage);
     let folder = theirs.parent().unwrap();
     let before = picture(folder);
@@ -251,7 +253,17 @@ async fn one_key_goes_on(leave_behind: impl Fn(&Stage) -> PathBuf, title: &str, 
     let (task, yes) = (place("Refunds are paid twice").unwrap(), place("Go on with this task").unwrap());
     assert!(task < yes && yes == sent.len() - 1, "{sent:#?}");
     assert!(sent[yes].starts_with("<environment>"), "it doesn't know where it is: {}", sent[yes]);
+    assert_eq!(asked[0]["model"], MODEL);
     assert_eq!(picture(folder), before, "the files of the other program were touched");
+    assert_eq!(leave(terminal), 0);
+
+    // Opened again it still isn't the model of the other program that answers.
+    stage.model.push(Reply::text("Only once, yes."));
+    let terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("Refunds are paid once now.").unwrap();
+    say(&terminal, "really?");
+    terminal.wait_for("Only once, yes.").unwrap();
+    assert_eq!(stage.asked().last().unwrap()["model"], MODEL);
     assert_eq!(leave(terminal), 0);
 }
 

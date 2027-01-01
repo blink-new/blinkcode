@@ -470,7 +470,7 @@ fn title_of(call: &ToolCall, access: &Access) -> String {
         Access::Read { paths: all } | Access::Write { paths: all } => paths(all),
         Access::Execute { command, .. } => command.clone(),
         Access::Network { url } => format!("{} {url}", call.name),
-        Access::Mcp { server, tool } => format!("{tool} of {server}"),
+        Access::Mcp(name) => format!("{} of {}", name.tool, name.server),
         Access::None => call.name.clone(),
     }
 }

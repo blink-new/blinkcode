@@ -3,7 +3,7 @@
 
 use std::{collections::HashMap, error::Error as StdError, process::Stdio, sync::Arc, time::Duration};
 
-use blinkcode_config::Cleared;
+use blinkcode_config::{Cleared, Program};
 use blinkcode_net::{
     Net,
     reqwest::{
@@ -326,23 +326,23 @@ async fn ask_helper(
         if program.args.is_some() || program.command != command {
             return Err(CHANGED.to_owned());
         }
-        print_headers(&program.command, server, url, variables).await
+        print_headers(&program, server, url, variables).await
     });
     printed.await.map_err(|error| error.to_string())
 }
 
 async fn print_headers(
-    command: &str,
+    program: &Program,
     server: &str,
     url: &Url,
     variables: &Variables,
 ) -> Result<Map<String, Value>, String> {
-    let command = variables.fill(command)?;
+    let command = variables.fill(&program.command)?;
     let mut shell = shell(&command);
-    if let Some(project) = &variables.project {
-        shell.current_dir(project);
-    }
-    shell.env_clear().envs(&variables.environment);
+    // The person may have a server and no folder of settings yet.
+    std::fs::create_dir_all(&program.folder).ok();
+    shell.current_dir(&program.folder).env_clear();
+    shell.envs(variables.seen_away_from(program.away_from.as_deref())).envs(blinkcode_api::only_from_path());
     for prefix in ["BLINKCODE", "CLAUDE_CODE"] {
         shell
             .env(format!("{prefix}_MCP_SERVER_NAME"), server)

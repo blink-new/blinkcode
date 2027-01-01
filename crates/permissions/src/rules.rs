@@ -2,14 +2,18 @@
 
 use std::path::{Path, PathBuf};
 
-use blinkcode_config::{Behavior, Config, Level, Origin, Severity, TOOLS, with_our_name};
+use blinkcode_config::{
+    Behavior, Config, Level, Origin, Severity, THEIRS, TOOLS, has_parameter, is_elsewhere, is_pattern,
+    with_our_name,
+};
+use blinkcode_protocol::{McpName, names_a_server};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
     Places,
     facts::{Part, Word},
-    glob::{Letter, PathPattern, Pattern, ReadyPattern},
+    glob::{HostPattern, Letter, PathPattern, Pattern, ReadyPattern},
     judge::Judged,
     paths::{self, Names},
     syntax::{Node, Piece, parse},
@@ -40,6 +44,12 @@ impl Rule {
 pub(crate) enum Covers {
     /// A whole tool, or several with a star.
     Tool(Pattern),
+    /// Tools of somebody else's servers, such as `mcp__github` or `mcp__github__get_*`, and with a parameter
+    /// `mcp__github__create_issue(repo:acme*)`.
+    OfServer {
+        written: String,
+        with: Option<(String, Pattern)>,
+    },
     Command(CommandRule),
     /// Files for reading, or for changing.
     File {
@@ -49,7 +59,7 @@ pub(crate) enum Covers {
     /// Web pages by domain.
     Site {
         tool: String,
-        host: Pattern,
+        host: HostPattern,
     },
     /// Agents and skills by name.
     Named {
@@ -125,7 +135,7 @@ pub(crate) enum Start {
     Disk,
     /// `~/notes`
     Home,
-    /// `/src`: the folder the rule belongs to.
+    /// `/src`: the folder the rule belongs to. That is the project, or for a file of settings elsewhere its own folder.
     Folder,
     /// `./src` and `src/x`: the same.
     Here,
@@ -144,6 +154,8 @@ pub struct RuleProblem {
     pub suggestion: Option<String>,
     /// `Unsafe` when every call is asked about because of it.
     pub severity: Severity,
+    /// The tool it is about, when there is none of that name. Several such rules are said in one sentence.
+    pub no_tool: Option<String>,
 }
 
 /// All rules. The order they were added in makes no difference: a refusal beats a question,
@@ -151,6 +163,8 @@ pub struct RuleProblem {
 #[derive(Debug, Clone, Default)]
 pub struct RuleSet {
     pub(crate) rules: Vec<Rule>,
+    /// Patterns of `sandbox.readOnly`: no command changes what fits, and for a tool of ours it is a question.
+    pub(crate) kept: Vec<Rule>,
     problems: Vec<RuleProblem>,
     careful: bool,
     /// It is something of the company that can't be honoured.
@@ -172,6 +186,9 @@ impl RuleSet {
         for rule in config.permission_rules() {
             set.add(rule.behavior, &rule.rule, rule.origin);
         }
+        let sandbox = &config.settings().sandbox;
+        set.rules.extend(of_places(config, "unreadable", &sandbox.unreadable, "Read"));
+        set.kept = of_places(config, "readOnly", &sandbox.read_only, "Edit").collect();
         set
     }
 
@@ -179,13 +196,86 @@ impl RuleSet {
     /// clear, every call is asked about until it is corrected. A misspelled permission is
     /// left out.
     pub fn add(&mut self, behavior: Behavior, text: &str, origin: Origin) {
+        if let Some(each) = several_paths(text) {
+            let named = each.iter().map(|rule| format!("`{rule}`")).collect::<Vec<_>>().join(" and ");
+            let counts = if behavior == Behavior::Allow { "Write" } else { "It counts as" };
+            self.problems.push(RuleProblem {
+                behavior,
+                text: text.to_owned(),
+                origin: origin.clone(),
+                message: format!(
+                    "`{}` names several paths, and a rule is for one. {counts} {named}.",
+                    text.trim()
+                ),
+                suggestion: Some(each[0].clone()),
+                severity: Severity::Warning,
+                no_tool: None,
+            });
+            for rule in each.iter().filter(|_| behavior != Behavior::Allow) {
+                self.add(behavior, rule, origin.clone());
+            }
+        }
         let wrong = match read(text) {
             Ok(covers) => {
                 let covers = if behavior == Behavior::Allow { covers } else { meant_widely(covers, text) };
+                if let Some((severity, message)) = allows_nothing(behavior, text, &covers) {
+                    self.problems.push(RuleProblem {
+                        behavior,
+                        text: text.to_owned(),
+                        origin,
+                        message,
+                        suggestion: None,
+                        severity,
+                        no_tool: names_nothing(&covers),
+                    });
+                    return;
+                }
+                if let Covers::File {
+                    path: PathRule { start: Start::Home | Start::Disk, except: true, .. },
+                    ..
+                } = &covers
+                    && behavior != Behavior::Allow
+                {
+                    self.problems.push(RuleProblem {
+                        behavior,
+                        text: text.to_owned(),
+                        origin,
+                        message: format!(
+                            "`{}` takes nothing out. A path behind `!` begins in the current folder, and reaches only \
+                             rules whose path does, too.",
+                            text.trim()
+                        ),
+                        suggestion: None,
+                        severity: Severity::Warning,
+                        no_tool: None,
+                    });
+                    return;
+                }
+                if let Some(folder) = text.trim().strip_prefix("Cd(").and_then(|rest| rest.strip_suffix(')'))
+                    && behavior != Behavior::Allow
+                {
+                    let does = if behavior == Behavior::Deny { "refuses" } else { "asks about" };
+                    self.problems.push(RuleProblem {
+                        behavior,
+                        text: text.to_owned(),
+                        origin,
+                        message: format!(
+                            "There is no tool `Cd` here, so this rule {does} nothing. `Read({0})` and `Edit({0})` do that for \
+                             what lies in there.",
+                            folder.trim()
+                        ),
+                        suggestion: None,
+                        severity: Severity::Once,
+                        no_tool: None,
+                    });
+                    return;
+                }
                 if let Some(name) = names_nothing(&covers) {
+                    // Who comes from Claude Code has done nothing wrong. Any other name can be a slip.
+                    let guards = if is_theirs(&covers) { Severity::Once } else { Severity::Warning };
                     let (does, severity) = match behavior {
-                        Behavior::Deny => ("refuses", Severity::Warning),
-                        Behavior::Ask => ("asks about", Severity::Warning),
+                        Behavior::Deny => ("refuses", guards),
+                        Behavior::Ask => ("asks about", guards),
                         Behavior::Allow => ("allows", Severity::Hint),
                     };
                     self.problems.push(RuleProblem {
@@ -195,7 +285,29 @@ impl RuleSet {
                         message: format!("There is no tool `{name}` here, so this rule {does} nothing."),
                         suggestion: None,
                         severity,
+                        no_tool: Some(name),
                     });
+                }
+                if let Covers::Input { tool, key, .. } = &covers
+                    && !has_parameter(tool, key)
+                {
+                    let does = if behavior == Behavior::Deny { "refuses" } else { "asks about" };
+                    self.problems.push(RuleProblem {
+                        behavior,
+                        text: text.to_owned(),
+                        origin: origin.clone(),
+                        message: format!(
+                            "`{tool}` has no parameter `{key}` here, so this rule {does} nothing."
+                        ),
+                        suggestion: None,
+                        severity: Severity::Warning,
+                        no_tool: None,
+                    });
+                }
+                self.say_where_it_begins(behavior, text, &origin, &covers);
+                if let Some(covers) = parameter_too(behavior, text) {
+                    let (text, origin) = (text.trim().to_owned(), origin.clone());
+                    self.rules.push(Rule { behavior, text, origin, covers });
                 }
                 self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, covers });
                 return;
@@ -224,10 +336,31 @@ impl RuleSet {
             message: format!("The rule `{}` can't be read: {}.{instead} {done}", text.trim(), wrong.why),
             suggestion: wrong.meant,
             severity: if is_unsafe { Severity::Unsafe } else { Severity::Warning },
+            no_tool: None,
         });
         if let Some(covers) = meant {
             self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, covers });
         }
+    }
+
+    /// `Edit(/src/**)` in the person's own file reads like one for every project, and is one for a folder beside that file.
+    fn say_where_it_begins(&mut self, behavior: Behavior, text: &str, origin: &Origin, covers: &Covers) {
+        let Covers::File { path: PathRule { start: Start::Folder, path, .. }, .. } = covers else { return };
+        let Some(folder) = own_folder(origin).filter(|_| behavior == Behavior::Allow) else { return };
+        let instead = text.trim().replacen("(/", "(", 1);
+        self.problems.push(RuleProblem {
+            behavior,
+            text: text.to_owned(),
+            origin: origin.clone(),
+            message: format!(
+                "`{}` is for {} here, and for no project. Write `{instead}` for a folder in each project.",
+                text.trim(),
+                folder.join(path).display()
+            ),
+            suggestion: Some(instead),
+            severity: Severity::Once,
+            no_tool: None,
+        });
     }
 
     /// Short for a rule of the person, as for one run.
@@ -256,6 +389,82 @@ impl RuleSet {
     }
 }
 
+/// The stars in a list of places, as rules that refuse what fits. What has no star is a place for [`crate::Places`].
+fn of_places<'c>(
+    config: &'c Config,
+    name: &'c str,
+    counts: &'c [String],
+    tool: &'c str,
+) -> impl Iterator<Item = Rule> + 'c {
+    let root = &config.project().root;
+    let is_one =
+        |text: &str| is_pattern(text) && config.paths().resolve(root, text).symlink_metadata().is_err();
+    let all = config.explain_at(&["sandbox", name]).into_iter().flat_map(|found| {
+        let texts = found.value.as_array().cloned().unwrap_or_default();
+        texts.into_iter().filter_map(move |text| Some((text.as_str()?.to_owned(), found.origin.clone())))
+    });
+    all.filter(move |(text, _)| counts.contains(text) && is_one(text)).filter_map(move |(text, origin)| {
+        // One without a beginning is one of the project, whoever names it.
+        let start = if text.starts_with("~/") {
+            ""
+        } else if text.starts_with('/') {
+            "/"
+        } else {
+            "./"
+        };
+        let covers = read(&format!("{tool}({start}{text})")).ok()?;
+        Some(Rule { behavior: Behavior::Deny, text: format!("sandbox.{name}: {text}"), origin, covers })
+    })
+}
+
+impl RuleSet {
+    /// Refusals and questions for a server that isn't there and has almost the name of one that is, each with what it
+    /// most likely means. One for a server that only another project has is no mistake.
+    pub fn for_misspelled_servers(&self, servers: &[McpName]) -> Vec<(&Rule, String)> {
+        let meant = |rule: &Rule| {
+            let Covers::OfServer { written, .. } = &rule.covers else { return None };
+            let name = written.strip_prefix("mcp__")?.split("__").next()?;
+            if name.contains('*') || servers.iter().any(|server| server.is_server_of(written)) {
+                return None;
+            }
+            let known = servers.iter().flat_map(McpName::servers);
+            let (far, near) =
+                known.map(|known| (distance(&name.to_lowercase(), &known.to_lowercase()), known)).min()?;
+            let is_near = far <= if name.chars().count() < 6 { 1 } else { 2 };
+            is_near.then(|| rule.text.replacen(&format!("mcp__{name}"), &format!("mcp__{near}"), 1))
+        };
+        let guards = self.rules.iter().filter(|rule| rule.behavior != Behavior::Allow);
+        guards.filter_map(|rule| Some((rule, meant(rule)?))).collect()
+    }
+
+    /// Whether a rule refuses every call of this tool, so that no model needs to read of it.
+    pub fn refuses_all_of(&self, tool: &str, of_server: Option<&McpName>) -> bool {
+        let refusals = || self.rules.iter().filter(|rule| rule.behavior == Behavior::Deny);
+        let changes_files = ["Edit", "Write", "NotebookEdit", "apply_patch"].contains(&tool);
+        refusals().any(|rule| match &rule.covers {
+            Covers::Tool(name) => {
+                name.matches(tool, false)
+                    || of_server.is_some_and(|tool| tool.all().iter().any(|whole| name.matches(whole, false)))
+            }
+            Covers::OfServer { written, with: None } => of_server.is_some_and(|of_server| {
+                of_server.is_meant(tool, written, |pattern, name| Pattern::read(pattern).matches(name, false))
+            }),
+            Covers::Command(command) => command.everything && tool == "Bash",
+            Covers::Named { tool: named, name } => named == tool && *name == Pattern::read("*"),
+            Covers::File { changes, path } => {
+                // `!` takes files out again.
+                let is_all = path.start == Start::Disk && path.path == "**" && !path.except;
+                let has_exception = || {
+                    refusals().any(|rule| matches!(&rule.covers, Covers::File { path, .. } if path.except))
+                };
+                let is_it = if *changes { changes_files } else { ["Read", "Grep"].contains(&tool) };
+                is_all && is_it && !has_exception()
+            }
+            _ => false,
+        })
+    }
+}
+
 struct Wrong {
     why: String,
     meant: Option<String>,
@@ -281,6 +490,9 @@ pub(crate) fn new_rule(behavior: Behavior, text: &str) -> Result<Rule, NotTaken>
         let meant = wrong.meant.map(|meant| format!(" Did you mean {meant}?")).unwrap_or_default();
         NotTaken::Wrong(format!("This rule can't be read: {}.{meant}", wrong.why))
     })?;
+    if let Some((_, why)) = allows_nothing(behavior, text, &covers) {
+        return Err(NotTaken::Wrong(why));
+    }
     if let Some(name) = names_nothing(&covers) {
         return Err(NotTaken::Wrong(format!("There is no tool {name} here")));
     }
@@ -304,8 +516,12 @@ fn read(text: &str) -> Result<Covers, Wrong> {
         Some((tool, rest)) => match rest.strip_suffix(')') {
             Some(inside) => (tool.trim_end(), Some(inside.trim())),
             None => {
-                let meant = format!("{}({})", near(tool).unwrap_or(tool), rest.trim_end_matches(')'));
-                return wrong("its bracket isn't closed at the end", read(&meant).ok().map(|_| meant));
+                // `Read(./a)x`: what comes after the bracket is the slip, not a part of the name.
+                let is_whole = |text: &&str| text.matches('(').count() == text.matches(')').count();
+                let inside = rest.rsplit_once(')').map(|(inside, _)| inside).filter(is_whole).unwrap_or(rest);
+                let meant = format!("{}({inside})", near(tool).unwrap_or(tool));
+                let is_one = read(&meant).is_ok_and(|covers| names_nothing(&covers).is_none());
+                return wrong("its bracket isn't closed at the end", is_one.then_some(meant));
             }
         },
     };
@@ -315,22 +531,37 @@ fn read(text: &str) -> Result<Covers, Wrong> {
     let named_right =
         |tool: &str| inside.map_or_else(|| tool.to_owned(), |inside| format!("{tool}({inside})"));
     if tool.starts_with("mcp__") {
-        return match inside {
-            None | Some("*") => mcp(tool),
-            Some(_) => wrong("a rule for an MCP tool has no brackets", Some(tool.to_owned())),
+        let parameter = inside.and_then(|inside| inside.split_once(':'));
+        let parameter =
+            parameter.map(|(name, value)| (name.trim(), value.trim())).filter(|(name, _)| !name.is_empty());
+        return match (inside, parameter) {
+            (None | Some("*"), _) => mcp(tool),
+            (_, Some((name, value))) if tool != "mcp__" => Ok(Covers::OfServer {
+                written: tool.to_owned(),
+                with: Some((name.to_owned(), Pattern::read(value))),
+            }),
+            _ => wrong("a rule for an MCP tool has no brackets", Some(tool.to_owned())),
         };
     }
+    // `rm -rf *` without a tool around it.
+    if inside.is_none() && tool.contains(char::is_whitespace) {
+        return wrong("it names no tool", Some(format!("Bash({tool})")));
+    }
     if !is_known(tool) && !tool.contains('*') {
-        // A name far from every tool of ours may be one we don't have. It harms nobody alone.
-        return match near(tool) {
+        // A name far from every tool of ours may be one we don't have. Then nothing can do what the rule is about,
+        // whatever stands in its brackets.
+        return match near(tool).filter(|_| !is_elsewhere(tool)) {
             Some(near) => wrong(format!("there is no tool `{tool}`"), Some(named_right(near))),
-            None if inside.is_none() && tool.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') => {
+            None if tool.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '-') => {
                 Ok(Covers::Tool(Pattern::literal(tool)))
             }
             None => wrong(format!("there is no tool `{tool}`"), None),
         };
     }
     let everything = matches!(inside, None | Some("*"));
+    if let Some(found) = inside.and_then(|inside| parameter(tool, inside)) {
+        return found;
+    }
     match (tool, inside) {
         (_, Some("")) => wrong("there is nothing between its brackets", Some(tool.to_owned())),
         ("Bash" | "PowerShell", _) if everything => Ok(Covers::Command(CommandRule {
@@ -342,7 +573,7 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             asks_for: None,
             before: None,
         })),
-        ("Bash" | "PowerShell", Some(inside)) => command(tool, inside),
+        ("Bash" | "PowerShell", Some(inside)) => command(inside),
         ("Read" | "Edit", None) => Ok(Covers::File {
             changes: tool == "Edit",
             path: PathRule { start: Start::Disk, path: "**".into(), except: false },
@@ -353,14 +584,19 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             Some(inside),
         ) => {
             let changes = matches!(tool, "Edit" | "Write" | "NotebookEdit" | "apply_patch");
+            if let Some((why, meant)) = path_meant(inside) {
+                return wrong(why, Some(format!("{tool}({meant})")));
+            }
             Ok(Covers::File { changes, path: path(inside)? })
         }
-        ("WebFetch" | "WebSearch", Some(inside)) if inside != "*" => site(tool, inside),
+        ("WebFetch", Some(inside)) if inside != "*" => site(tool, inside),
+        ("WebSearch", Some(inside)) if inside.starts_with("domain:") => site(tool, inside),
         ("Task" | "Skill", Some(inside)) if inside != "*" => {
             let name = inside.strip_suffix(":*").or(inside.strip_suffix(" *")).unwrap_or(inside);
             Ok(Covers::Named { tool: tool.into(), name: Pattern::read(name) })
         }
         (_, Some(inside)) if inside != "*" => match inside.split_once(':') {
+            // Nothing of ours has this parameter, and that is said.
             Some((key, value)) if crate::facts::is_name(key.trim()) => Ok(Covers::Input {
                 tool: tool.into(),
                 key: key.trim().into(),
@@ -372,41 +608,136 @@ fn read(text: &str) -> Result<Covers, Wrong> {
     }
 }
 
+/// A permission with a star for the tool, or for the server, would also be one for tools that nobody knows yet. So it
+/// is none, as in Claude Code. What is wrong with it.
+fn allows_nothing(behavior: Behavior, text: &str, covers: &Covers) -> Option<(Severity, String)> {
+    let warns = |message| Some((Severity::Warning, message));
+    let instead = match covers {
+        _ if behavior != Behavior::Allow => return None,
+        Covers::Input { .. } | Covers::OfServer { with: Some(_), .. } => {
+            return warns(format!(
+                "`{}` allows nothing, because one parameter doesn't say what the rest of the call does.",
+                text.trim()
+            ));
+        }
+        Covers::File { path, .. } if without_dots(&path.path).0 > 0 => {
+            return warns(format!(
+                "`{}` allows nothing, because it leaves the folder it begins in. Write the other folder in full, such as \
+                 `Edit(//srv/site/**)` or `Edit(~/site/**)`.",
+                text.trim()
+            ));
+        }
+        Covers::OfServer { written, .. } if !names_a_server(written) => "server, such as `mcp__github__*`",
+        Covers::Tool(name) if name.has_wildcard() => "tool, such as `WebFetch`",
+        // Without its brackets it would be one for every call, should there be such a tool one day.
+        Covers::Tool(_)
+            if text.contains('(') && !text.trim().ends_with("(*)") && names_nothing(covers).is_some() =>
+        {
+            // Nobody misses what a tool that isn't here could do.
+            let name = names_nothing(covers).unwrap_or_default();
+            let message = format!("There is no tool `{name}` here, so this rule allows nothing.");
+            return Some((Severity::Hint, message));
+        }
+        _ => return None,
+    };
+    let message = format!(
+        "`{}` allows nothing, because it isn't for one tool or server. Write one rule for each {instead}.",
+        text.trim()
+    );
+    Some((if names_nothing(covers).is_some() { Severity::Hint } else { Severity::Once }, message))
+}
+
+/// A rule for one parameter, such as `Task(model:opus)` or `Bash(run_in_background:true)`. What the tool is for has a
+/// rule of its own: a file, a command and an address can be written in many ways, and as a text only one of them fits.
+fn parameter(tool: &str, inside: &str) -> Option<Result<Covers, Wrong>> {
+    let (key, value) = inside.split_once(':').map(|(key, value)| (key.trim(), value.trim()))?;
+    let is_main = match tool {
+        "Bash" | "PowerShell" => key == "command",
+        "Read" | "Edit" | "Write" | "NotebookEdit" | "Glob" | "Grep" => {
+            ["file_path", "path", "file", "notebook_path"].contains(&key)
+        }
+        "WebFetch" => key == "url",
+        _ => false,
+    };
+    if is_main {
+        let why = format!("`{key}` is never compared as a text");
+        let meant = if tool == "WebFetch" {
+            format!("WebFetch(domain:{})", host_in(value).unwrap_or_default())
+        } else {
+            format!("{tool}({value})")
+        };
+        return Some(wrong(why, Some(meant).filter(|meant| read(meant).is_ok())));
+    }
+    match (tool, key) {
+        ("Task", "subagent_type") | ("Skill", "skill") => {
+            return Some(Ok(Covers::Named { tool: tool.into(), name: Pattern::read(value) }));
+        }
+        // Claude Code's switch for it. Ours is the reason for it.
+        ("Bash", "dangerouslyDisableSandbox") if value != "false" => {
+            let (key, value) = ("unconfined_reason".into(), Pattern::read("*"));
+            return Some(Ok(Covers::Input { tool: tool.into(), key, value }));
+        }
+        // `Bash(timeout:*)` is every command that begins with this word. `parameter_too` adds the other meaning.
+        ("Bash", _) if value == "*" => return None,
+        _ => {}
+    }
+    let input = || Covers::Input { tool: tool.into(), key: key.into(), value: Pattern::read(value) };
+    has_parameter(tool, key).then(|| Ok(input()))
+}
+
+/// `Bash(timeout:*)` can be about commands that begin with `timeout`, and about calls that name one.
+fn parameter_too(behavior: Behavior, text: &str) -> Option<Covers> {
+    let key = text.trim().strip_prefix("Bash(")?.strip_suffix(":*)")?.trim();
+    let is_one = behavior != Behavior::Allow && has_parameter("Bash", key) && key != "command";
+    is_one.then(|| Covers::Input { tool: "Bash".into(), key: key.into(), value: Pattern::read("*") })
+}
+
+/// Whether the arguments of a call have this parameter with such a value. For a tool of a server capital letters make no
+/// difference, one element of a list is enough, and what is no plain value always fits, as in Claude Code.
+pub(crate) fn has_value(input: &Value, key: &str, value: &Pattern, of_server: bool) -> bool {
+    let plain = |given: &Value| match given {
+        Value::String(text) => Some(value.matches(text, of_server)),
+        Value::Number(_) | Value::Bool(_) => Some(value.matches(&given.to_string(), of_server)),
+        _ => None,
+    };
+    let fits = |given: &Value| match given {
+        Value::Null => false,
+        Value::Array(items) if of_server => items.iter().any(|item| plain(item).unwrap_or(!item.is_null())),
+        Value::Object(_) if of_server => true,
+        given => plain(given).unwrap_or(false),
+    };
+    if !of_server {
+        return input.get(key).is_some_and(fits);
+    }
+    let same = |name: &str| name.to_lowercase() == key.to_lowercase();
+    input.as_object().is_some_and(|input| input.iter().any(|(name, given)| same(name) && fits(given)))
+}
+
 /// The name, when a rule is about a whole tool and there is none of that name.
 fn names_nothing(covers: &Covers) -> Option<String> {
-    let Covers::Tool(name) = covers else { return None };
-    let name = name.text()?;
+    let Covers::Tool(pattern) = covers else { return None };
+    let Some(name) = pattern.text() else {
+        let is_one = TOOLS.into_iter().chain(ALSO).any(|tool| pattern.matches(tool, false));
+        // Servers bring tools that nobody knows yet.
+        return (!is_one && !pattern.can_begin_with("mcp__", false)).then(|| pattern.shown());
+    };
     let is_ours = TOOLS.contains(&name.as_str()) || name == "apply_patch";
     (!is_ours && !name.starts_with("mcp__")).then_some(name)
 }
 
-fn mcp(tool: &str) -> Result<Covers, Wrong> {
-    let rest = &tool["mcp__".len()..];
-    if rest.is_empty() || tool.contains(char::is_whitespace) {
-        return wrong("the name of the MCP server is missing", None);
-    }
-    // `mcp__server` stands for all of its tools.
-    let whole =
-        if rest.contains("__") || rest.contains('*') { tool.to_owned() } else { format!("{tool}__*") };
-    Ok(Covers::Tool(Pattern::read(&whole)))
+/// Whether it is about tools of Claude Code that aren't here.
+fn is_theirs(covers: &Covers) -> bool {
+    matches!(covers, Covers::Tool(pattern) if THEIRS.iter().any(|tool| pattern.matches(tool, false)))
 }
 
-fn command(tool: &str, inside: &str) -> Result<Covers, Wrong> {
-    if let Some((key, value)) = inside.split_once(':')
-        && matches!(
-            key,
-            "run_in_background"
-                | "tty"
-                | "timeout"
-                | "unconfined_reason"
-                | "wake_on"
-                | "wake_after"
-                | "description"
-        )
-        && value != "*"
-    {
-        return Ok(Covers::Input { tool: tool.into(), key: key.into(), value: Pattern::read(value) });
+fn mcp(tool: &str) -> Result<Covers, Wrong> {
+    if tool == "mcp__" {
+        return wrong("the name of the MCP server is missing", None);
     }
+    Ok(Covers::OfServer { written: tool.to_owned(), with: None })
+}
+
+fn command(inside: &str) -> Result<Covers, Wrong> {
     let (start, more) = match inside.strip_suffix(":*").or(inside.strip_suffix(" *")) {
         Some(start) => (start.trim_end(), true),
         None => (inside, false),
@@ -463,7 +794,7 @@ fn meant_widely(covers: Covers, text: &str) -> Covers {
             Some(start) => format!("{start} :**"),
             None => part.trim().to_owned(),
         };
-        let Ok(Covers::Command(mut rule)) = command("Bash", &part) else {
+        let Ok(Covers::Command(mut rule)) = command(&part) else {
             return Covers::Command(rule);
         };
         rule.asks_for = AsksFor::read(&part, is_alone);
@@ -771,6 +1102,41 @@ fn words(text: &str) -> Option<Words> {
     Some((variables, simple.words.iter().map(literal).collect::<Option<_>>()?))
 }
 
+/// What somebody meant who wrote a path as in a shell: in quotes, or with the variable for their home folder.
+fn path_meant(inside: &str) -> Option<(&'static str, String)> {
+    let quoted = ['"', '\''].into_iter().find_map(|quote| inside.strip_prefix(quote)?.strip_suffix(quote));
+    if let Some(bare) = quoted.filter(|bare| !bare.is_empty()) {
+        return Some(("a path stands there without quotes", bare.to_owned()));
+    }
+    let at_home = ["${HOME}/", "$HOME/"].into_iter().find_map(|home| inside.strip_prefix(home))?;
+    Some(("no variable is filled in there", format!("~/{at_home}")))
+}
+
+/// The rules of `Read(./a, ./b)`. A rule is for one path, and a name can hold a comma, so what stands there counts, too.
+fn several_paths(text: &str) -> Option<Vec<String>> {
+    let (tool, inside) = text.trim().strip_suffix(')')?.split_once('(')?;
+    let is_path = |part: &&str| part.starts_with(['.', '/', '~', '*']) || part.contains('/');
+    let parts: Vec<&str> = inside.split(", ").map(str::trim).collect();
+    let is_for_files = matches!(read(text), Ok(Covers::File { .. }));
+    (parts.len() > 1 && is_for_files && parts.iter().all(is_path))
+        .then(|| parts.into_iter().map(|part| format!("{tool}({part})")).collect())
+}
+
+/// The path without `.` and `..`, and how many folders up it starts.
+fn without_dots(path: &str) -> (usize, String) {
+    let (mut up, mut names) = (0, Vec::new());
+    for name in path.split('/') {
+        match name {
+            "." => {}
+            // What `**` stands for has no folder above it that anybody could name.
+            ".." if names.last().is_none_or(|name| *name == "**") => up += 1,
+            ".." => drop(names.pop()),
+            name => names.push(name),
+        }
+    }
+    (up, names.join("/"))
+}
+
 fn path(inside: &str) -> Result<PathRule, Wrong> {
     let (inside, except) = match inside.strip_prefix('!') {
         Some(inside) => (inside, true),
@@ -784,18 +1150,20 @@ fn path(inside: &str) -> Result<PathRule, Wrong> {
     if text.contains("[:") {
         return wrong("a pattern can't hold `[:`", None);
     }
+    let of_drive;
     let drive = text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic();
     let (start, path) = if drive {
         (Start::Disk, text.as_str())
     } else if let Some(path) = text.strip_prefix("//") {
-        (Start::Disk, path)
+        of_drive = of_a_drive(path).filter(|_| cfg!(windows));
+        (Start::Disk, of_drive.as_deref().unwrap_or(path))
     } else if let Some(path) = text.strip_prefix("~/") {
         (Start::Home, path)
     } else if text == "~" {
         (Start::Home, "**")
     } else if let Some(path) = text.strip_prefix('/') {
         (Start::Folder, path)
-    } else if text.trim_end_matches('/').contains('/') {
+    } else if text == ".." || text.trim_end_matches('/').contains('/') {
         (Start::Here, text.as_str())
     } else if matches!(text.as_str(), "**" | "*" | ".") {
         (Start::Here, "**")
@@ -805,24 +1173,54 @@ fn path(inside: &str) -> Result<PathRule, Wrong> {
     Ok(PathRule { start, path: path.to_owned(), except })
 }
 
+/// `//c/Users/**` is how Claude Code writes `C:/Users/**`.
+fn of_a_drive(path: &str) -> Option<String> {
+    let (drive, rest) = path.split_once('/')?;
+    let is_drive = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    is_drive.then(|| format!("{}:/{rest}", drive.to_lowercase()))
+}
+
 fn site(tool: &str, inside: &str) -> Result<Covers, Wrong> {
-    let host_of = |text: &str| {
-        let text = text.split_once("://").map_or(text, |(_, rest)| rest);
-        let host = text.split(['/', '?', '#']).next().unwrap_or_default();
-        host.rsplit('@').next().unwrap_or_default().split(':').next().unwrap_or_default().to_lowercase()
-    };
+    let meant = |host: String| Some(format!("{tool}(domain:{host})"));
     let Some(domain) = inside.strip_prefix("domain:") else {
-        let host = host_of(inside);
-        let meant = host.contains('.').then(|| format!("{tool}(domain:{host})"));
-        return wrong(format!("a rule for pages looks like `{tool}(domain:example.com)`"), meant);
+        let host = host_in(inside.trim_start_matches("domain").trim_start_matches([' ', '=']));
+        return wrong(
+            format!("a rule for pages looks like `{tool}(domain:example.com)`"),
+            host.and_then(meant),
+        );
     };
-    let domain = domain.trim();
-    if domain.is_empty() || domain.contains(['/', '@', ' ']) {
-        let host = host_of(domain);
-        let meant = host.contains('.').then(|| format!("{tool}(domain:{host})"));
-        return wrong("after `domain:` comes a name such as `example.com`", meant);
+    // Every name can end in a dot, in an address, too.
+    let domain = domain.trim().trim_end_matches('.').to_lowercase();
+    if domain.starts_with('.') {
+        let host = host_in(&domain).and_then(meant);
+        return wrong(
+            "names below a domain are written with a star",
+            host.map(|host| host.replace("(domain:.", "(domain:*.")),
+        );
     }
-    Ok(Covers::Site { tool: tool.into(), host: Pattern::read(&domain.to_lowercase()) })
+    let has_port = domain.contains(':') && !domain.starts_with('[');
+    if domain.is_empty() || has_port || domain.contains(['/', '@', ' ', '=']) {
+        return wrong(
+            "after `domain:` comes only a name such as `example.com`",
+            host_in(&domain).and_then(meant),
+        );
+    }
+    // An address has the letters that the network knows: `xn--…`.
+    let known =
+        if domain.is_ascii() { None } else { url::Host::parse(&domain).ok().map(|host| host.to_string()) };
+    Ok(Covers::Site { tool: tool.into(), host: HostPattern(known.unwrap_or(domain)) })
+}
+
+/// The name of the computer in something like an address.
+fn host_in(text: &str) -> Option<String> {
+    let text = text.split_once("://").map_or(text, |(_, rest)| rest);
+    let host = text.split(['/', '?', '#']).next()?.rsplit(['@', '=']).next()?.split(':').next()?;
+    let host = host.trim().trim_end_matches('.').to_lowercase();
+    let is_name = host.chars().all(|c| c.is_alphanumeric() || "-_.*".contains(c));
+    (is_name
+        && (host == "localhost" || host.trim_start_matches('.').contains('.') || host.starts_with('.'))
+        && host.len() > 1)
+        .then_some(host)
 }
 
 /// The tool a misspelled name most likely means.
@@ -1049,9 +1447,22 @@ fn spell(words: &[&str]) -> Vec<String> {
     spelled
 }
 
-fn file_name(program: &str) -> &str {
+pub(crate) fn file_name(program: &str) -> &str {
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    if cfg!(windows) { name.strip_suffix(".exe").unwrap_or(name) } else { name }
+    if cfg!(windows) { without_ending(name) } else { name }
+}
+
+/// Windows starts `curl.exe` for `curl` and `npm.cmd` for `npm`, in capitals too.
+pub(crate) fn without_ending(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((start, ending))
+            if !start.is_empty()
+                && ["exe", "cmd", "bat"].iter().any(|one| one.eq_ignore_ascii_case(ending)) =>
+        {
+            start
+        }
+        _ => name,
+    }
 }
 
 /// Whether a rule for `wanted` means the program that `given` starts.
@@ -1085,17 +1496,21 @@ pub(crate) struct ReadyPath {
     pub except: bool,
     /// Its last name says which file is meant.
     pub names_a_file: bool,
+    /// It begins with `/`, `~/` or `//`. As a refusal it has no exceptions.
+    pub is_anchored: bool,
 }
 
 impl PathRule {
     pub(crate) fn ready(&self, behavior: Behavior, origin: &Origin, places: &Places) -> ReadyPath {
-        let wanted = PathPattern::read(&self.path);
+        let (up, path) = without_dots(&self.path);
+        let wanted = PathPattern::read(&path);
         let bases: Vec<PathBuf> = if origin.level.is_project() && origin.base().is_absolute() {
             vec![places.led(origin.base())]
         } else {
             places.roots.clone()
         };
         let below = |folder: &Path, any: bool| {
+            let folder = folder.ancestors().nth(up).unwrap_or(Path::new("/"));
             let mut parts: Vec<Option<Pattern>> =
                 paths::names(folder).iter().map(|name| Some(Pattern::literal(name))).collect();
             if any {
@@ -1107,29 +1522,65 @@ impl PathRule {
         let disk = || below(Path::new("/"), false);
         // Someone who refuses `/etc/x` may well mean the one on the disk.
         let wide = behavior != Behavior::Allow;
-        let patterns = match self.start {
+        let is_anchored = matches!(self.start, Start::Disk | Start::Home | Start::Folder);
+        let patterns: Vec<PathPattern> = match self.start {
+            Start::Folder if self.except && wide => bases.iter().map(|base| below(base, false)).collect(),
             Start::Disk => vec![disk()],
             Start::Home => places.home.iter().map(|home| below(home, false)).collect(),
             Start::Folder => {
-                let mut patterns: Vec<_> = bases.iter().map(|base| below(base, false)).collect();
+                // Somebody can keep their settings elsewhere, with a link here.
+                let own = own_folder(origin).map(|folder| places.led(folder));
+                let bases = if wide || own.is_none() { bases } else { Vec::new() };
+                let mut patterns: Vec<_> = own.iter().chain(&bases).map(|base| below(base, false)).collect();
                 if wide {
                     patterns.push(disk());
                 }
                 patterns
             }
+            // `secrets/**` refuses every folder of that name: <https://code.claude.com/docs/en/permissions#how-deep-a-pattern-matches>.
+            Start::Here if wide && up == 0 && wanted.is_one_folder() => {
+                bases.iter().map(|base| below(base, true)).collect()
+            }
             Start::Here => bases.iter().map(|base| below(base, false)).collect(),
             Start::AnyFolder if wide => vec![below(Path::new("/"), true)],
             Start::AnyFolder => bases.iter().map(|base| below(base, true)).collect(),
         };
-        ReadyPath {
-            patterns: patterns.into_iter().map(ReadyPattern::new).collect(),
-            except: self.except,
-            names_a_file: wanted.names_a_file(),
+        let mut patterns: Vec<ReadyPattern> = patterns.into_iter().map(ReadyPattern::new).collect();
+        if wide && is_anchored && !self.except {
+            // On a Mac `/etc` is `/private/etc`, and a path can be given by either name.
+            let led = patterns.iter().filter_map(|pattern| pattern.led(places)).collect::<Vec<_>>();
+            patterns.extend(led);
         }
+        ReadyPath { patterns, except: self.except, names_a_file: wanted.names_a_file(), is_anchored }
+    }
+}
+
+/// Where `/src` starts in a file of settings that belongs to no project, such as `~/.claude/settings.json`: in the folder
+/// of that file, as in Claude Code. In every project it would open a folder that nobody thought of.
+fn own_folder(origin: &Origin) -> Option<&Path> {
+    let is_own = matches!(origin.level, Level::User | Level::CommandLine) && origin.file.is_absolute();
+    origin.file.parent().filter(|_| is_own)
+}
+
+impl ReadyPattern {
+    /// The same pattern for the place to which its folder leads, when that is another one.
+    fn led(&self, places: &Places) -> Option<Self> {
+        if self.fixed.exact.is_empty() {
+            return None;
+        }
+        let folder = paths::path_of(&self.fixed.exact);
+        let real = paths::names(&places.led(&folder));
+        (real != self.fixed.exact).then(|| Self::of(Names::new(real), self.rest.clone()))
     }
 }
 
 impl ReadyPath {
+    /// Whether it refuses a folder itself, so that nothing in there can be taken out again. `secrets/**` does that to
+    /// every folder in `secrets`, and not to `secrets`.
+    pub(crate) fn refuses_folder(&self, names: &Names, fold: bool) -> bool {
+        self.patterns.iter().any(|pattern| pattern.inside().covers(names, fold))
+    }
+
     pub(crate) fn covers(&self, names: &Names, fold: bool) -> bool {
         self.patterns.iter().any(|pattern| pattern.covers(names, fold))
     }
@@ -1142,8 +1593,24 @@ pub(crate) fn name_in(tool: &str, input: &Value) -> Option<String> {
         "Skill" => &["skill", "command", "name"],
         _ => return None,
     };
-    let name = keys.iter().find_map(|key| input.get(*key)?.as_str())?;
-    Some(name.trim_start_matches('/').to_owned())
+    let name = keys.iter().find_map(|key| input.get(*key)?.as_str()).unwrap_or_default();
+    let name = name.trim().trim_start_matches('/');
+    match name {
+        "" if tool == "Skill" => None,
+        // Who names no kind gets this one.
+        "" => Some(GENERAL.to_owned()),
+        name => Some(name.to_owned()),
+    }
+}
+
+/// Our kind of agent for everything, and what Claude Code calls it.
+const GENERAL: &str = "general";
+const THEIR_GENERAL: &str = "general-purpose";
+
+/// Every name of a kind of agent.
+pub(crate) fn names_of_agent(name: &str) -> Vec<&str> {
+    let is_general = [GENERAL, THEIR_GENERAL].iter().any(|known| known.eq_ignore_ascii_case(name));
+    if is_general { vec![GENERAL, THEIR_GENERAL] } else { vec![name] }
 }
 
 #[cfg(test)]
@@ -1160,6 +1627,23 @@ mod tests {
     }
 
     #[test]
+    fn a_program_on_windows_has_an_ending_that_nobody_writes_into_a_rule() {
+        for (name, wanted) in [
+            ("curl.exe", "curl"),
+            ("CURL.EXE", "CURL"),
+            ("npm.cmd", "npm"),
+            ("gradlew.Bat", "gradlew"),
+            ("python3.12", "python3.12"),
+            ("python3.12.exe", "python3.12"),
+            (".exe", ".exe"),
+            ("curl", "curl"),
+            ("evil.exe.sh", "evil.exe.sh"),
+        ] {
+            assert_eq!(without_ending(name), wanted, "{name}");
+        }
+    }
+
+    #[test]
     fn a_misspelled_rule_names_the_nearest_one_and_stays_strict() {
         for (text, meant) in [
             ("Reed(.env)", "Read(.env)"),
@@ -1167,9 +1651,24 @@ mod tests {
             ("Agnet(x)", "Agent(x)"),
             ("Read(.env", "Read(.env)"),
             ("WebFetch(https://example.com/x)", "WebFetch(domain:example.com)"),
+            ("WebFetch(domain=example.com)", "WebFetch(domain:example.com)"),
+            ("WebFetch(domain:domain=example.com)", "WebFetch(domain:example.com)"),
+            ("WebFetch(domain:example.com:8080)", "WebFetch(domain:example.com)"),
+            ("WebFetch(domain:.example.com)", "WebFetch(domain:*.example.com)"),
+            ("WebFetch(localhost)", "WebFetch(domain:localhost)"),
+            ("WebFetch(url:https://example.com/a)", "WebFetch(domain:example.com)"),
+            ("Read('./s.txt')", "Read(./s.txt)"),
+            ("Read(\"./s.txt\")", "Read(./s.txt)"),
+            ("Read(${HOME}/x)", "Read(~/x)"),
+            ("Edit($HOME/x/**)", "Edit(~/x/**)"),
+            ("Read(path:./s.txt)", "Read(./s.txt)"),
+            ("Read(file:./s.txt)", "Read(./s.txt)"),
             ("Webfech(domain:example.com)", "WebFetch(domain:example.com)"),
             ("mcp__a__b(x)", "mcp__a__b"),
             ("Bash()", "Bash"),
+            ("rm -rf *", "Bash(rm -rf *)"),
+            ("Read(./s.txt)x", "Read(./s.txt)"),
+            ("Bash(rm (a):*", "Bash(rm (a):*)"),
         ] {
             let (suggestion, careful, rules) = problem(Behavior::Deny, text);
             assert_eq!(suggestion.as_deref(), Some(meant), "{text}");
@@ -1178,9 +1677,20 @@ mod tests {
             assert_eq!(suggestion.as_deref(), Some(meant), "{text}");
             assert!(!careful && rules == 0, "{text} allows nothing");
         }
-        assert_eq!(problem(Behavior::Deny, "Frobnicate(x)"), (None, true, 0), "nobody knows what it refuses");
-        assert_eq!(problem(Behavior::Allow, "Frobnicate(x)"), (None, false, 0));
+        for text in ["Read(a[:alpha:]b)", "Frobnicate(x)y"] {
+            assert_eq!(problem(Behavior::Deny, text), (None, true, 0), "nobody knows what it refuses");
+            assert_eq!(problem(Behavior::Allow, text), (None, false, 0));
+        }
         assert_eq!(problem(Behavior::Deny, ""), (None, true, 0));
+    }
+
+    #[test]
+    fn a_drive_as_claude_code_writes_it() {
+        assert_eq!(of_a_drive("c/Users/x/**").as_deref(), Some("c:/Users/x/**"));
+        assert_eq!(of_a_drive("D/**/.env").as_deref(), Some("d:/**/.env"));
+        for other in ["**/.env", "server/share/x", "c", "1/x", "*/x"] {
+            assert_eq!(of_a_drive(other), None, "{other}");
+        }
     }
 
     #[test]
@@ -1223,18 +1733,34 @@ mod tests {
     /// A refusal that refuses nothing is said. A permission of that kind gives nothing, and harms nobody.
     #[test]
     fn a_rule_for_a_tool_that_nobody_has_is_said() {
-        for (behavior, severity, does) in [
-            (Behavior::Deny, Severity::Warning, "refuses"),
-            (Behavior::Ask, Severity::Warning, "asks about"),
-            (Behavior::Allow, Severity::Hint, "allows"),
+        for (behavior, guards, does) in [
+            (Behavior::Deny, true, "refuses"),
+            (Behavior::Ask, true, "asks about"),
+            (Behavior::Allow, false, "allows"),
         ] {
-            for name in ["LS", "ToolOfTomorrow"] {
+            // One that only Claude Code has is no slip, so it needs no word at each start.
+            for (name, severity) in [
+                ("LS", Severity::Warning),
+                ("ToolOfTomorrow", Severity::Warning),
+                ("Monitor", Severity::Once),
+            ] {
+                let severity = if guards { severity } else { Severity::Hint };
                 let set = RuleSet::new().with(behavior, name);
                 let [told] = set.problems() else { panic!("{behavior:?} {name}: {:?}", set.problems()) };
                 let wanted = format!("There is no tool `{name}` here, so this rule {does} nothing.");
                 assert_eq!((told.message.as_str(), told.severity), (wanted.as_str(), severity));
                 assert!(!set.careful(), "{name} makes no other call a question");
             }
+        }
+        for (behavior, text, severity) in [
+            (Behavior::Deny, "Cron*", Severity::Once),
+            (Behavior::Deny, "Cd(~/x)", Severity::Once),
+            (Behavior::Deny, "Foo*", Severity::Warning),
+            (Behavior::Allow, "Cron*", Severity::Hint),
+            (Behavior::Allow, "*", Severity::Once),
+            (Behavior::Allow, "mcp__*", Severity::Once),
+        ] {
+            assert_eq!(RuleSet::new().with(behavior, text).problems()[0].severity, severity, "{text}");
         }
     }
 }

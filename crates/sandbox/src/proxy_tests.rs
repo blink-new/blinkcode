@@ -50,6 +50,7 @@ impl Session {
             unreadable: vec![],
             read_only: vec![],
             readable: vec![],
+            without_variables: Vec::new(),
             unix_sockets: vec![],
             network,
             only_hosts: None,

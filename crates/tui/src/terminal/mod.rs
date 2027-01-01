@@ -511,7 +511,9 @@ impl Window<'_> {
                                 Ok(Some(others)) => others,
                                 Err(why) => why,
                             };
-                            let said = format!("{said}. This one stays at {}", effort_name(stays));
+                            let here =
+                                stays.map(|level| format!(". This one stays at {}", effort_name(level)));
+                            let said = format!("{said}{}", here.unwrap_or_default());
                             inbox.system(Message::Saved { said, wish });
                         });
                     }

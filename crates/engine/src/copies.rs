@@ -64,6 +64,10 @@ impl Permissions for InCopy {
         self.rules.rule_fits(rule, request)
     }
 
+    fn refuses_questions(&self) -> Option<String> {
+        self.rules.refuses_questions()
+    }
+
     /// As they are in the copy, because those are the ones that run.
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
         self.rules.scripts(request)
@@ -80,6 +84,15 @@ impl Permissions for InCopy {
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         self.rules.remember(rule, scope)
+    }
+
+    /// The copy is its own from the start, whatever is made there.
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, mode: PermissionMode) -> Option<String> {
+        self.rules.advice(mode)
     }
 }
 
@@ -153,6 +166,7 @@ impl InCopy {
                 read_only: Vec::new(),
                 unreadable: Vec::new(),
                 readable: Vec::new(),
+                without_variables: Vec::new(),
                 unix_sockets: Vec::new(),
                 network: false,
                 only_hosts: None,
@@ -243,6 +257,7 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
             mut read_only,
             mut unreadable,
             readable,
+            without_variables,
             unix_sockets: _,
             network,
             only_hosts,
@@ -266,6 +281,7 @@ fn held_to_copy(confinement: Confinement, copy: &Copy, project: &Path, ours: &Pa
                 read_only,
                 unreadable,
                 readable,
+                without_variables,
                 unix_sockets: Vec::new(),
                 network,
                 // It takes hosts away for this one command, here as in the project.
@@ -294,6 +310,7 @@ mod tests {
             read_only,
             unreadable,
             readable,
+            without_variables: vec![],
             unix_sockets,
             network: false,
             only_hosts: None,
@@ -429,6 +446,14 @@ mod tests {
         fn lend(&self, agent_id: Option<&str>, wish: &Lending<'_>) -> Option<Loan> {
             Some(Loan::new((), vec![format!("{agent_id:?} without {}", wish.deny.join(", "))]))
         }
+        fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+            None
+        }
+
+        fn advice(&self, _: PermissionMode) -> Option<String> {
+            None
+        }
+
         fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
             Ok(())
         }

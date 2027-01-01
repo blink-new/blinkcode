@@ -222,6 +222,14 @@ impl Permissions for NothingYet {
         Err("The rules of this session are missing.".into())
     }
 
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, _: PermissionMode) -> Option<String> {
+        None
+    }
+
     fn remember(&self, _: &str, _: RuleScope) -> Result<(), String> {
         Err("the rules of this session are missing".into())
     }

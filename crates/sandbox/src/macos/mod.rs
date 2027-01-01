@@ -1,5 +1,6 @@
 //! macOS: Seatbelt, the sandbox of the system, through `sandbox-exec`.
 
+mod patterns;
 mod servers;
 
 use std::{
@@ -13,12 +14,14 @@ use std::{
     time::Duration,
 };
 
+use patterns::{exactly, itself};
 use tokio::net::TcpSocket;
 
 use crate::{
     doors::{self, Note},
     guard::Ticket,
-    plan::{Lookup, Plan, Rule, Wanted},
+    plan::{Lookup, Plan, Rule, Wanted, real},
+    private::homes,
     proxy::{Policy as Hosts, Proxy},
     runner::Confined,
     spawn::{Launch, STATUS, entrance},
@@ -152,7 +155,7 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         lookup: &Lookup::default(),
     })?;
     let mut policy = Policy::default();
-    policy.folders(&plan);
+    policy.folders(&plan, &homes().iter().map(|home| real(home)).collect());
     policy.sockets(confined);
     if let Some(terminal) = confined.terminal {
         let name = crate::spawn::name_of_terminal(terminal).map_err(|error| error.to_string())?;
@@ -216,7 +219,7 @@ impl Policy {
         format!("(param \"{name}\")")
     }
 
-    fn folders(&mut self, plan: &Plan) {
+    fn folders(&mut self, plan: &Plan, homes: &BTreeSet<PathBuf>) {
         let mut hidden = Vec::new();
         for (path, rule) in &plan.rules {
             if *rule == Rule::Hidden {
@@ -224,7 +227,7 @@ impl Policy {
                 continue;
             }
             // Before what lies inside.
-            self.hide(&std::mem::take(&mut hidden));
+            self.hide(&std::mem::take(&mut hidden), homes);
             // From a hidden folder down to here each one can be looked at, and not read: `mkdir -p`
             // and `realpath` ask all of them.
             let way = path.ancestors().skip(1).take_while(|folder| plan.rule(folder) == Some(Rule::Hidden));
@@ -248,7 +251,7 @@ impl Policy {
                 ),
             };
         }
-        self.hide(&hidden);
+        self.hide(&hidden, homes);
         for (path, _) in &plan.missing {
             let _ = writeln!(self.rules, "(deny file-write* (regex #\"^{}(/|$)\"))", spelled_any_way(path));
         }
@@ -266,28 +269,21 @@ impl Policy {
     }
 
     /// A hundred paths in a few patterns take a tenth of the time of a hundred rules.
-    fn hide(&mut self, paths: &[&Path]) {
-        let mut patterns: Vec<String> = Vec::new();
-        for path in paths {
-            let path = exactly(path);
-            match patterns.last_mut() {
-                Some(last) if last.len() + path.len() < LONGEST_PATTERN => {
-                    last.push('|');
-                    last.push_str(&path);
-                }
-                _ => patterns.push(path),
-            }
-        }
-        if patterns.is_empty() {
-            return;
-        }
-        let all = |end: &str| -> String {
-            patterns.iter().map(|pattern| format!(" (regex #\"^({pattern}){end}\")")).collect()
+    fn hide(&mut self, paths: &[&Path], homes: &BTreeSet<PathBuf>) {
+        let all = |paths: &[&Path], end: &str| -> String {
+            let patterns = patterns::of(paths, homes).into_iter();
+            patterns.map(|pattern| format!(" (regex #\"^{pattern}{end}\")")).collect()
         };
-        // That it is there may be seen, or `ls` in the folder above fails.
-        let (below, itself) = (all("(/|$)"), all("$"));
-        let _ =
-            writeln!(self.rules, "(deny file-read* file-write*{below})\n(allow file-read-metadata{itself})");
+        if !paths.is_empty() {
+            let _ = writeln!(self.rules, "(deny file-read* file-write*{})", all(paths, "(/|$)"));
+        }
+        // That one is there may be seen, or `ls` in the folder above fails. Most of them aren't there, and then the
+        // system says so before it comes to a rule.
+        let there: Vec<&Path> =
+            paths.iter().copied().filter(|path| path.symlink_metadata().is_ok()).collect();
+        if !there.is_empty() {
+            let _ = writeln!(self.rules, "(allow file-read-metadata{})", all(&there, "$"));
+        }
     }
 
     /// Any program that listens on a Unix socket somewhere else belongs to the computer outside.
@@ -340,20 +336,10 @@ impl Policy {
     }
 }
 
-/// The system reads no longer text in a policy than about a thousand letters.
-const LONGEST_PATTERN: usize = 700;
-
-/// A pattern for this path only.
-fn exactly(path: &Path) -> String {
-    let mut pattern = String::new();
-    path.to_string_lossy().chars().for_each(|letter| itself(&mut pattern, letter));
-    pattern
-}
-
 /// A pattern for the path however its last part is written. A disk that ignores case takes
 /// `.Claude` for `.claude`, and two letters outside ASCII for `k` and `s`.
 fn spelled_any_way(path: &Path) -> String {
-    let mut pattern = exactly(path.parent().unwrap_or(path));
+    let mut pattern = exactly(&path.parent().unwrap_or(path).to_string_lossy());
     if !pattern.ends_with('/') {
         pattern.push('/');
     }
@@ -368,18 +354,6 @@ fn spelled_any_way(path: &Path) -> String {
         }
     }
     pattern
-}
-
-/// Any letter that could mean something in a pattern, or end it, stands for itself.
-fn itself(pattern: &mut String, letter: char) {
-    match letter {
-        '"' | '\\' | '^' | '[' | ']' | '\u{fffd}' => pattern.push('.'),
-        '!'..='~' if !letter.is_ascii_alphanumeric() && !matches!(letter, '/' | '-' | '_') => {
-            // One letter in brackets is only itself.
-            let _ = write!(pattern, "[{letter}]");
-        }
-        _ => pattern.push(letter),
-    }
 }
 
 pub fn explain(said: &str) -> String {
@@ -397,10 +371,83 @@ pub fn explain(said: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::private::private_places;
 
     #[test]
     fn a_path_in_a_pattern_is_only_itself() {
         assert_eq!(spelled_any_way(Path::new("/a.b/c (d)/.mcp")), "/a[.]b/c [(]d[)]/[.][mM][cC][pP]");
-        assert_eq!(exactly(Path::new("/q\"\\ü|/$x")), "/q..ü[|]/[$]x");
+        assert_eq!(exactly("/q\"\\ü|/$x"), "/q..ü[|]/[$]x");
+    }
+
+    /// Every place of ours and three near each, as real files in two home folders: exactly the places are closed, and
+    /// what lies in them.
+    #[test]
+    fn exactly_the_hidden_places_are_closed() {
+        let top = tempfile::tempdir().unwrap();
+        let top = top.path().canonicalize().unwrap();
+        let homes: BTreeSet<PathBuf> = ["me", "me too (2)"].iter().map(|name| top.join(name)).collect();
+        let own = crate::private::homes().into_iter().next().unwrap();
+        let mut names: BTreeSet<PathBuf> = private_places()
+            .iter()
+            .filter_map(|place| Some(place.strip_prefix(&own).ok()?.to_owned()))
+            .collect();
+        names.extend(["q\"x", "[a]^.b", "gr\u{fc}n", "a b/c"].map(PathBuf::from));
+        assert!(names.len() > 150, "{}", names.len());
+        let mut hidden = Vec::new();
+        for (index, name) in homes
+            .iter()
+            .flat_map(|home| names.iter().enumerate().map(move |(at, name)| (at, home.join(name))))
+        {
+            // One of them lies in the first home only.
+            if index > 0 || name.starts_with(top.join("me")) {
+                hidden.push((name, Rule::Hidden));
+            }
+        }
+        let is_hidden = |path: &Path| hidden.iter().any(|(place, _)| path.starts_with(place));
+        let mut files = Vec::new();
+        for home in &homes {
+            for name in &names {
+                let text = home.join(name).to_str().unwrap().to_owned();
+                for path in [
+                    text.clone(),
+                    format!("{text}/in"),
+                    format!("{text}x"),
+                    format!("{text}.old"),
+                    text[..text.len() - 1].into(),
+                ] {
+                    let path = PathBuf::from(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).ok();
+                    if std::fs::write(&path, "open\n").is_ok() {
+                        files.push(path);
+                    }
+                }
+            }
+        }
+        let mut policy = Policy::default();
+        let mut plan = Plan { rules: hidden.clone(), ..Plan::default() };
+        plan.rules.sort();
+        policy.folders(&plan, &homes);
+        let done = std::process::Command::new(SANDBOX_EXEC)
+            .args(["-p".into(), format!("(version 1)\n(allow default)\n{}", policy.rules)])
+            .args(policy.values)
+            .args([
+                "/bin/bash",
+                "-c",
+                r#"for f in "$@"; do { read -r x < "$f"; } 2>/dev/null && printf '%s\0' "$f"; done"#,
+                "-",
+            ])
+            .args(&files)
+            .output()
+            .unwrap();
+        let open: BTreeSet<PathBuf> =
+            String::from_utf8(done.stdout).unwrap().split_terminator('\0').map(PathBuf::from).collect();
+        let wanted: BTreeSet<PathBuf> = files.iter().filter(|path| !is_hidden(path)).cloned().collect();
+        assert!(
+            wanted.len() > 300 && files.len() > wanted.len() + 300,
+            "{} of {}",
+            wanted.len(),
+            files.len()
+        );
+        assert_eq!(open, wanted, "{}", String::from_utf8_lossy(&done.stderr));
     }
 }
