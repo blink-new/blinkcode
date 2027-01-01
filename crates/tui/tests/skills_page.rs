@@ -70,6 +70,7 @@ fn a_page_that_was_opened_early_gets_its_skills() {
         name: name.into(),
         argument: String::new(),
         description: "Does it".into(),
+        finds: false,
     };
     person.app.set_commands(vec![skill("one"), skill("two")]);
     let page = person.screen();

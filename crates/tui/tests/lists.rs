@@ -199,6 +199,7 @@ fn a_list_opens_where_there_is_room() {
         name: format!("mine-{n:02}"),
         argument: String::new(),
         description: "x".into(),
+        finds: false,
     };
     for height in 20..50 {
         for typed in ["/", "/mode ", "/mine"] {
