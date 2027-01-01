@@ -129,6 +129,7 @@ async fn nothing_blinks_while_an_answer_grows() {
         terminal.wait_for("row 80 of it").unwrap();
         wait_for_the_end(&terminal);
         let blinks = terminal.blinks(40, 100).unwrap();
+        // One is written over from its left, and for a moment the indent covers a short one.
         assert!(blinks <= 1, "{what}: {blinks} rows were blank for a moment");
     }
 }
