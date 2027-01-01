@@ -21,6 +21,8 @@ pub struct Own {
     pub protocol: Option<Protocol>,
     /// Only for one that wants its key in an unusual header.
     pub key_header: Option<String>,
+    /// Of a `curl` example.
+    pub headers: BTreeMap<String, String>,
     /// What stood behind the address, such as `api-version`.
     pub query: BTreeMap<String, String>,
     /// The variable with the key, for whoever keeps it there.
@@ -44,13 +46,15 @@ impl Chosen {
 }
 
 impl Own {
-    /// What a look at the address brought: where exactly it is, and what is unusual about it.
-    pub fn learn(&mut self, seen: &Seen, has_key: bool) {
+    /// What a look at the address brought: where exactly it is, and what is unusual about it. `said` is the form of an
+    /// example.
+    pub fn learn(&mut self, seen: &Seen, has_key: bool, said: Option<Format>) {
         let endpoint = &seen.endpoint;
         let speaks =
             |format: &Format| endpoint.formats.contains(format) || endpoint.urls.contains_key(format);
         self.query.clone_from(&endpoint.query);
-        let format = [Format::Chat, Format::Responses, Format::Messages].into_iter().find(speaks);
+        let all = said.into_iter().chain([Format::Chat, Format::Responses, Format::Messages]);
+        let format = all.into_iter().find(speaks);
         let format = format.unwrap_or(Format::Chat);
         self.address = endpoint
             .urls
@@ -82,6 +86,7 @@ impl Own {
         put("baseUrl", Some(json!(self.address)));
         put("protocol", self.protocol.map(|protocol| json!(protocol)));
         put("keyHeader", self.key_header.as_ref().map(|header| json!(header)));
+        put("headers", (!self.headers.is_empty()).then(|| json!(self.headers)));
         put("query", (!self.query.is_empty()).then(|| json!(self.query)));
         put("apiKeyEnv", self.key_env.as_ref().map(|variable| json!(variable)));
         let models = self.models.iter().map(|model| (model.id.clone(), model.known()));
@@ -181,15 +186,15 @@ mod tests {
             models: Vec::new(),
             notes: Vec::new(),
         };
-        own.learn(&seen, true);
+        own.learn(&seen, true, None);
         assert_eq!(Value::Object(own.entry()), usual);
         seen.endpoint.key_header = Some("x-api-key".into());
-        own.learn(&seen, true);
+        own.learn(&seen, true, None);
         assert_eq!(own.entry()["keyHeader"], "x-api-key");
         // One that speaks Messages alone, in the place where several makers keep it.
         seen.endpoint = Endpoint { formats: Vec::new(), ..seen.endpoint };
         seen.endpoint.urls.insert(Format::Messages, "https://llm.example.com/anthropic/v1/messages".into());
-        own.learn(&seen, true);
+        own.learn(&seen, true, None);
         let entry = own.entry();
         assert_eq!(
             (&entry["baseUrl"], &entry["protocol"]),
@@ -198,9 +203,13 @@ mod tests {
         assert!(!entry.contains_key("keyHeader"), "it is the usual one there");
         seen.endpoint.query.insert("api-version".into(), "3".into());
         seen.endpoint.key_header = None;
-        own.learn(&seen, true);
+        own.learn(&seen, true, None);
         assert_eq!(own.entry()["keyHeader"], "Authorization: Bearer");
         assert_eq!(own.entry()["query"], json!({"api-version": "3"}));
+        // One that speaks several is asked as in the example.
+        seen.endpoint.formats = vec![Format::Chat, Format::Responses];
+        own.learn(&seen, true, Some(Format::Responses));
+        assert_eq!(own.entry()["protocol"], "responses");
     }
 
     #[test]

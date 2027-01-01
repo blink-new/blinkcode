@@ -50,10 +50,13 @@ They hold for this model and no other. An effort chosen with `--effort` or `/eff
 
 `blinkcode connect` adds a server of your own, such as vLLM, LiteLLM, SGLang or llama.cpp: it asks where the server is, for its key if it needs one, which of its models you want and what to call it. `/connect` does the same in a session and goes on with the new model at once. With a server connected already, both show your servers first: use one, or change its models, its key or its address, or remove it. A key is saved in your keychain and goes only to the address it was given for. When you move a server to another host, its old key is forgotten and a new one is asked for. A key in the address, as in `?api_key=…`, is taken out and asked for, because the settings are plain text. A server that takes its key only there gets it from a variable: `"query": { "api_key": "${LLM_KEY}" }`.
 
+Or paste a `curl` example from the documentation of your server into the first page: its address, key, headers and model answer most of the questions. In a shell, write `blinkcode connect` in front of it. Nothing in an example is run, its key is shown nowhere, and what may hold another secret is left out with a word.
+
 A script says all of it in one line, and nothing is asked:
 
 ```bash
 printenv LLM_KEY | blinkcode connect https://llm.example.com/v1 --name llm --model qwen3 --context 32k --with-key
+blinkcode connect - --name llm < example.txt
 blinkcode connect --remove llm
 ```
 

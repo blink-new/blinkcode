@@ -25,6 +25,7 @@ use serde_json::json;
 use crate::{
     account::{self, Failure, Here},
     blink_key,
+    connect::curl::Example,
     exit::Exit,
     headless::args::RunArgs,
     login, out,
@@ -101,6 +102,15 @@ pub async fn connect_server(
     address: Option<String>,
 ) -> Result<Went, Failure> {
     Asking::new(here, entrance).await?.servers(address).await
+}
+
+/// The same with a `curl` example, which answers most of the questions.
+pub async fn connect_example(
+    here: &Here,
+    entrance: &Entrance,
+    example: Result<Example, String>,
+) -> Result<Went, Failure> {
+    Asking::new(here, entrance).await?.with_example(example).await
 }
 
 /// What came of the pages for servers of one's own.

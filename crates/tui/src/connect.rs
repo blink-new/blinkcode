@@ -10,6 +10,7 @@ use crate::{
     areas::{Area, Hit},
     choices,
     field::Field,
+    format,
     input::{Code, Input, Key, MouseKind},
     look::{
         frame::{Place, put_row, put_rows},
@@ -79,6 +80,8 @@ pub struct LineHere {
     pub hint: String,
     /// What stands there from the start, with the cursor behind it.
     pub starts_with: String,
+    /// A whole `curl` example can be pasted, too. It often has a key in it, so it is not shown.
+    pub takes_curl: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -98,6 +101,8 @@ pub enum Picked {
     Key(Secret),
     /// What was typed, without the spaces around it.
     Line(String),
+    /// A `curl` example with all of its lines.
+    Curl(Secret),
     /// Of a list, by their values.
     Several(Vec<String>),
     /// None of a list, with those that were ticked and what was typed to look for it.
@@ -138,6 +143,8 @@ pub struct Connect {
     /// The key or the line that is typed.
     key: Option<Field>,
     list: Option<Pick>,
+    /// A `curl` example that waits for Enter in place of the line.
+    curl: Option<Secret>,
     /// The line is as the page brought it.
     is_untouched: bool,
     /// It is said and not drawn, and the answer to a list is typed in words.
@@ -201,7 +208,7 @@ impl Connect {
         self.marked = (!page.starts_unmarked).then_some(0);
         (self.is_lost, self.said) = (false, None);
         self.key = page.line.as_ref().map(|line| Field::with(&line.starts_with));
-        self.is_untouched = true;
+        (self.is_untouched, self.curl) = (true, None);
         self.list = page.list.as_ref().map(|list| {
             let (takes_several, other) = (list.takes_several, list.other.clone());
             let mut pick = Pick::new(takes_several, other);
@@ -278,9 +285,23 @@ impl Connect {
         self.said.take()
     }
 
+    pub fn has_curl(&self) -> bool {
+        self.curl.is_some()
+    }
+
     fn type_into(&mut self, input: Input, now: u64) -> Option<Picked> {
+        if self.curl.is_some()
+            && let Input::Key(Key { code: Code::Escape | Code::Backspace, .. }) = input
+        {
+            self.curl = None;
+            return None;
+        }
+        let takes_curl = self.page.line.as_ref().is_some_and(|line| line.takes_curl);
         let field = self.key.get_or_insert_default();
         match input {
+            Input::Paste(text) | Input::Burst(text) if takes_curl && is_curl(&text) => {
+                (self.curl, self.is_lost) = (Some(Secret::new(text)), false);
+            }
             // The line break behind it is no Enter, and what comes in further lines no part of an address.
             Input::Paste(text) | Input::Burst(text) => {
                 let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
@@ -299,6 +320,10 @@ impl Connect {
                 if burst || repeat || self.taken_at.is_some_and(|at| now < at + ENTER_OF_KEY_MS) {
                     return None;
                 }
+                if let Some(curl) = self.curl.take() {
+                    self.taken_at = Some(now);
+                    return Some(Picked::Curl(curl));
+                }
                 let typed = field.text().trim().to_owned();
                 if !typed.is_empty() && self.page.line.is_some() {
                     self.taken_at = Some(now);
@@ -307,6 +332,7 @@ impl Connect {
                 return self.answer_in_words(&typed);
             }
             Input::Key(key) => {
+                self.curl = None;
                 self.is_untouched &= !field.key(key);
                 self.is_lost &= field.is_empty();
             }
@@ -716,6 +742,12 @@ impl Connect {
     }
 
     fn line_row(&self, width: usize) -> Row {
+        if let Some(curl) = &self.curl {
+            let count = curl.expose().lines().filter(|line| !line.trim().is_empty()).count();
+            let lines = format::plural(count, "line", "lines");
+            let line = Line::new(&text::shorten(&format!("A curl example, {lines}, not shown"), width), TEXT);
+            return Row::new(line.with_fill(TEXT.on(Paper::Field)).with_sign(signs::PROMPT));
+        }
         let hint = self.page.line.as_ref().map_or("", |line| &line.hint);
         let (line, cursor) = self.key.as_ref().map_or_else(Default::default, |field| field.row(width, hint));
         let line = match self.way_out() {
@@ -745,6 +777,8 @@ impl Connect {
         let leave = if self.page.has_a_page_before { "back" } else { "quit" };
         let mut line = if self.has_key() {
             choices::keys_of(&[("enter", "use this key"), ("esc", "drop it")], width)
+        } else if self.curl.is_some() {
+            choices::keys_of(&[("enter", "next"), ("esc", "drop it")], width)
         } else if self.page.line.is_some() {
             choices::keys_of(&[("enter", "next"), ("esc", leave)], width)
         } else if let Some(list) = &self.list {
@@ -790,7 +824,7 @@ impl Connect {
         );
         out.extend(page.hints.iter().map(|hint| text::spoken(hint)));
         out.extend(self.list.iter().map(Pick::words));
-        if let Some(LineHere { hint, starts_with }) = &page.line {
+        if let Some(LineHere { hint, starts_with, .. }) = &page.line {
             if !hint.is_empty() {
                 out.push(format!("For example {}", text::exact(hint)));
             }
@@ -812,6 +846,9 @@ impl Connect {
         });
         out.join("\n")
     }
+
+    /// Said when a `curl` example was pasted.
+    pub const CURL: &str = "A curl example is pasted. Enter takes it, esc drops it.";
 
     /// Said when somebody begins to type a key.
     pub const TYPING: &str = "What you type is not shown. Enter takes it as your key, esc drops it.";
@@ -850,6 +887,12 @@ fn list_rows(list: &Pick, width: usize, height: usize) -> Vec<Row> {
     }
     rows.insert(0, Row::new(Line::default()));
     rows
+}
+
+/// An example from a documentation, and not an address.
+fn is_curl(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    words.any(|word| ["curl", "curl.exe"].contains(&word)) && words.next().is_some()
 }
 
 /// For a key of somebody whose keys we don't know.
@@ -1204,7 +1247,7 @@ mod tests {
         let (hint, starts_with) = ("http://localhost:8000/v1".to_owned(), starts_with.to_owned());
         Page {
             question: "Where is your server?".into(),
-            line: Some(LineHere { hint, starts_with }),
+            line: Some(LineHere { hint, starts_with, takes_curl: true }),
             in_short: "Type the address of your server first".into(),
             has_a_page_before: true,
             ..Page::default()
@@ -1275,6 +1318,26 @@ mod tests {
         typed(&mut one, "/");
         one.input(Input::Paste("v1".into()), 0);
         assert_eq!(takes(&mut one), Some(Picked::Line("https://llm.example.com/v1".into())));
+    }
+
+    /// It often has a key in it, and all of its lines belong to it.
+    #[test]
+    fn a_curl_example_is_taken_whole_and_shown_nowhere() {
+        let curl =
+            "curl https://llm.example.com/v1/chat/completions \\\n  -H 'Authorization: Bearer sk-1234'\n";
+        let mut one = connect(asks_a_line("https://wrong.example"));
+        assert_eq!(one.input(Input::Paste(curl.into()), 0), None);
+        let all = format!("{one:?}{}", drawn(&one, 80, 24).join("\n"));
+        assert!(all.contains("A curl example, 2 lines, not shown") && !all.contains("sk-1234"), "{all}");
+        assert!(all.contains("esc drop it"), "{all}");
+        press(&mut one, Code::Escape, 0);
+        assert!(drawn(&one, 80, 24).join("").contains("https://wrong.example"), "what stood there is back");
+        one.input(Input::Paste(curl.into()), 0);
+        assert_eq!(press(&mut one, Code::Enter, 1), Some(Picked::Curl(Secret::new(curl))));
+        // An address with that word in it is one.
+        let mut one = connect(asks_a_line(""));
+        one.input(Input::Paste("https://curl.example.com/v1".into()), 0);
+        assert_eq!(press(&mut one, Code::Enter, 1), Some(Picked::Line("https://curl.example.com/v1".into())));
     }
 
     #[test]

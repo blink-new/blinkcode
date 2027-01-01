@@ -48,7 +48,8 @@ impl Page {
     /// The answer is typed. `missing` is said to somebody who has typed nothing.
     fn that_takes_a_line(question: impl Into<String>, hint: &str, starts_with: &str, missing: &str) -> Self {
         let mut page = Self::new(question, []).after_another([]);
-        page.shown.line = Some(LineHere { hint: hint.into(), starts_with: starts_with.into() });
+        page.shown.line =
+            Some(LineHere { hint: hint.into(), starts_with: starts_with.into(), takes_curl: false });
         page.shown.in_short = missing.into();
         page
     }
@@ -263,6 +264,20 @@ pub fn server_address(typed: &str) -> Page {
     let what =
         "Any server that speaks like OpenAI or Anthropic: vLLM, LiteLLM, SGLang, llama.cpp and others.";
     page.shown.hints = vec![what.into()];
+    page
+}
+
+/// Or an example of its documentation, which answers most of the other questions.
+pub fn new_server(typed: &str) -> Page {
+    let mut page = server_address(typed);
+    page.shown.hints = vec![
+        "Or paste a curl example from its documentation.".into(),
+        "Any server that speaks like OpenAI or Anthropic: vLLM, LiteLLM, SGLang, llama.cpp and others."
+            .into(),
+    ];
+    if let Some(line) = &mut page.shown.line {
+        line.takes_curl = true;
+    }
     page
 }
 

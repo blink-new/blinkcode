@@ -129,7 +129,7 @@ impl Asking<'_> {
             all.push(ModelInfo { id: id.clone(), ..ModelInfo::default() });
         }
         let before: Vec<String> = own.models.keys().cloned().collect();
-        let Some(chosen) = self.models(&all, before).await? else { return Ok(Changed::Not(None)) };
+        let Some(chosen) = self.models(&all, before, None).await? else { return Ok(Changed::Not(None)) };
         let path = |id: &str| vec!["providers".into(), name.to_owned(), "models".into(), id.to_owned()];
         let is_chosen = |id: &String| chosen.iter().any(|model| model.id == *id);
         let gone = own.models.keys().filter(|id| !is_chosen(id)).map(|id| Edit::Remove(path(id)));
@@ -249,7 +249,7 @@ impl Asking<'_> {
             provider_key::drop_kept(self.here, name).await?;
         }
         let mut moved = Own::default();
-        moved.learn(seen, key.is_some() || is_same);
+        moved.learn(seen, key.is_some() || is_same, None);
         let entry = moved.entry();
         for field in ["baseUrl", "protocol", "keyHeader", "query"] {
             let path = vec!["providers".to_owned(), name.to_owned(), field.to_owned()];

@@ -444,3 +444,84 @@ async fn a_key_in_the_address_is_taken_out_and_asked_for() {
     let asked = server.requests();
     assert!(asked.iter().all(|request| !request.path.contains(KEY_OF_SERVER)));
 }
+
+fn curl(server: &FakeModel, key: &str) -> String {
+    format!(
+        "curl {}/v1/chat/completions \\\n  -H 'Content-Type: application/json' \\\n  -H \"Authorization: Bearer {key}\" \\\n  \
+         -H 'X-Team: blue' -d '{{\"model\": \"large\", \"messages\": []}}'\n",
+        server.url()
+    )
+}
+
+/// An example of the documentation is pasted, and only what it doesn't say is asked. Its key is shown nowhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pasted_curl_example_answers_most_questions() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "large"]).await);
+    let terminal = open(&stage, &["connect"], &ALONE);
+    terminal.wait_for("Or paste a curl example from its documentation.").unwrap();
+    terminal.paste(&curl(&server, KEY_OF_SERVER)).unwrap();
+    terminal.wait_for("A curl example, 4 lines, not shown").unwrap();
+    is_looked_at(&server);
+    enter_until(&terminal, "Which models do you want to use?");
+    terminal.wait_for("✓ large").unwrap();
+    enter_until(&terminal, "What should it be called?");
+    enter_until(&terminal, "New sessions use local:large.");
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    assert!(!raw.contains(KEY_OF_SERVER), "a key is never shown");
+    let asked = server.requests().into_iter().find(|one| one.path == "/v1/models").unwrap();
+    assert_eq!(asked.header("authorization"), Some(&*format!("Bearer {KEY_OF_SERVER}")));
+    assert_eq!(asked.header("x-team"), Some("blue"));
+    let entry = json!({"name": "local", "baseUrl": format!("{}/v1", server.url()), "headers": {"X-Team": "blue"},
+        "models": {"large": {}}});
+    assert_eq!(saved(&stage)["providers"]["local"], entry);
+
+    // What is no conversation with a model is said, and the line is there for another try.
+    let terminal = open(&stage, &["connect", "http://127.0.0.1:9"], &ALONE);
+    terminal.wait_for("Or paste a curl example").unwrap();
+    terminal.paste("curl https://llm.example.com/v1/embeddings -d '{}'").unwrap();
+    enter_until(&terminal, "/v1/embeddings. Copy the one");
+    assert!(terminal.screen().contains("Where is your server?"));
+}
+
+/// The same with `blinkcode connect` in front of it, and through a pipe. A key in a variable stays there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_curl_example_connects_a_server_without_a_question() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "large"]).await);
+    let (route, bearer) =
+        (format!("{}/v1/chat/completions", server.url()), format!("Authorization: Bearer {KEY_OF_SERVER}"));
+    let body = r#"{"model": "large", "messages": []}"#;
+    let words = [
+        "connect",
+        "--name",
+        "llm",
+        "--save-in-file",
+        "curl",
+        "-X",
+        "POST",
+        &route,
+        "-H",
+        &bearer,
+        "-d",
+        body,
+    ];
+    is_looked_at(&server);
+    let done = stage.run(&words).await;
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+    assert!(done.stdout.contains("blinkcode --model llm:large"), "{}", done.stdout);
+    assert!(!format!("{}{}{}", done.stdout, done.stderr, saved(&stage)).contains(KEY_OF_SERVER));
+    assert!(keys(&stage).contains(KEY_OF_SERVER));
+
+    let mut piped = stage.command(&["connect", "-", "--name", "other"]);
+    piped.env("MINE", KEY_OF_SERVER);
+    is_looked_at(&server);
+    let done = stage.end(piped, Some(&curl(&server, "$MINE"))).await;
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+    let other = &saved(&stage)["providers"]["other"];
+    assert_eq!((&other["apiKeyEnv"], &other["models"]), (&json!("MINE"), &json!({"large": {}})));
+    assert!(!keys(&stage).contains("other"), "{}", keys(&stage));
+    server.push(Reply::text("From the variable."));
+    let mut answer = stage.command(&["-p", "hi", "--model", "other:large"]);
+    answer.env("MINE", KEY_OF_SERVER);
+    let answer = stage.end(answer, None).await;
+    assert_eq!(answer.stdout.trim(), "From the variable.", "{}", answer.stderr);
+}

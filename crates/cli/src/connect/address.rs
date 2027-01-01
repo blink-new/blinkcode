@@ -40,7 +40,33 @@ pub enum Wrong {
 
 /// Nothing is sent.
 pub fn read(text: &str) -> Result<Url, Wrong> {
+    let (url, key) = taken_apart(text)?;
+    match key {
+        None => Ok(url),
+        Some((place, _)) => Err(Wrong::HasKey { rest: as_typed(&url), place }),
+    }
+}
+
+/// For an example, whose key is taken where it stands: the address without it, and where it stood.
+pub fn split(text: &str) -> Result<(Url, Option<(String, String)>), String> {
+    taken_apart(text).map_err(|wrong| match wrong {
+        Wrong::NoAddress(words) => words,
+        Wrong::HasKey { place, .. } => {
+            format!(
+                "The address has a key in {place}, and your settings are plain text. Ask for one without it."
+            )
+        }
+    })
+}
+
+/// The address without a key behind its `?`, and that key with its place.
+fn taken_apart(text: &str) -> Result<(Url, Option<(String, String)>), Wrong> {
     let url = read_address(text).map_err(|trouble| Wrong::NoAddress(trouble.message))?;
+    let mut url = url;
+    if url.host_str() == Some("0.0.0.0") {
+        // Where a server listens, and no place to go to.
+        let _ = url.set_host(Some("127.0.0.1"));
+    }
     let mut rest = url.clone();
     if url.path_segments().is_some_and(|mut parts| parts.any(is_a_key)) {
         rest.set_path("");
@@ -49,26 +75,32 @@ pub fn read(text: &str) -> Result<Url, Wrong> {
     }
     let (keys, others): (Vec<_>, Vec<_>) =
         url.query_pairs().into_owned().partition(|(name, value)| is_name_of_a_key(name) || is_a_key(value));
-    let Some((name, _)) = keys.first() else { return Ok(url) };
+    let Some((name, value)) = keys.into_iter().next() else { return Ok((url, None)) };
     rest.set_query(None);
     if !others.is_empty() {
         rest.query_pairs_mut().extend_pairs(others);
     }
     // A name can be a key, too: `?sk-1234`.
-    let place = if is_a_key(name) { "what stands behind the `?`".into() } else { format!("`{name}`") };
-    Err(Wrong::HasKey { rest: as_typed(&rest), place })
+    Ok((
+        rest,
+        Some(if is_a_key(&name) {
+            ("what stands behind the `?`".into(), name)
+        } else {
+            (format!("`{name}`"), value)
+        }),
+    ))
 }
 
 fn as_typed(url: &Url) -> String {
     url.as_str().trim_end_matches('/').to_owned()
 }
 
-fn is_name_of_a_key(name: &str) -> bool {
+pub fn is_name_of_a_key(name: &str) -> bool {
     let small = name.to_lowercase();
     NAMES.contains(&small.as_str()) || IN_NAMES.iter().any(|part| small.contains(part)) || is_a_key(name)
 }
 
-fn is_a_key(text: &str) -> bool {
+pub fn is_a_key(text: &str) -> bool {
     let is_mixed = |run: &str| {
         run.len() >= LONGEST_WORD
             && run.bytes().any(|byte| byte.is_ascii_digit())

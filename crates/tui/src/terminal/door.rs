@@ -234,6 +234,7 @@ impl Hall {
     fn input(&mut self, input: Input, now: u64) -> io::Result<()> {
         let (had_key, was_lost) = (self.connect.has_key(), self.connect.way_out().is_some());
         let before = self.connect.typed().map(str::to_owned);
+        let had_curl = self.connect.has_curl();
         let picked = match input {
             Input::Mouse(mouse) => {
                 let area = self.screen.areas.iter().find(|area| area.covers(mouse.col, mouse.row));
@@ -258,6 +259,11 @@ impl Hall {
         } else if self.kind == Kind::Bare {
             if let (Some(before), Some(after)) = (&before, self.connect.typed()) {
                 system::write_all(echoed(before, after).as_bytes())?;
+            }
+            match (had_curl, self.connect.has_curl()) {
+                (false, true) => return self.say(&format!("\n{}", Connect::CURL)),
+                (true, false) => return self.say("It is dropped."),
+                _ => {}
             }
             if let Some(words) = self.connect.take_said() {
                 return self.say(&format!("\n{words}"));

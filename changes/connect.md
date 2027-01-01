@@ -4,3 +4,5 @@
 - "Use my own server" is a way on the first page, and where a session gets no answer any more.
 - A server you have connected can be changed or removed in the same place: its models, its key, its address. When it moves to another host, its old key is forgotten and never sent there.
 - `keyHeader` takes a word before the key, such as `Authorization: Bearer`.
+- A `curl` example from the documentation of a server is enough to connect it: paste it into the first page, or write `blinkcode connect` in front of it.
+- A key that stands in an address, such as `?api_key=…`, never gets into your settings.

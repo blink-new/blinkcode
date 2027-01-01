@@ -19,16 +19,27 @@ use crate::{
     connect::{
         self, Keep,
         address::{self, Wrong},
+        curl::{Example, Key},
         own::{Chosen, Own, name_for, read_tokens},
     },
     out, provider_key,
 };
 
+/// What is known about the server before anybody has asked it.
+struct Place {
+    /// Stands in the line when the person comes back to it.
+    typed: String,
+    example: Example,
+    key: Option<Secret>,
+    /// The variable it came from, which then stands in the settings.
+    variable: Option<String>,
+}
+
 /// Where somebody is. Esc leads to the page before.
 enum Step {
     Address { typed: String, trouble: Option<String> },
-    Look { address: Url, typed: String, key: Option<Secret> },
-    Key { address: Url, typed: String, trouble: Option<String> },
+    Look(Place),
+    Key(Place, Option<String>),
     Models(Box<Found>),
     Name(Box<Found>, Vec<Chosen>),
 }
@@ -41,48 +52,92 @@ pub struct Refused {
 
 /// A server that answers as one.
 struct Found {
-    typed: String,
-    address: Url,
-    key: Option<Secret>,
+    place: Place,
     seen: Seen,
 }
 
 impl Asking<'_> {
     /// `given` is an address that is known already.
     pub async fn new_server(&mut self, given: Option<String>) -> Result<Went, Failure> {
-        let typed = given.clone().unwrap_or_default();
-        let mut step = match given.map(|text| self.allowed(&text)) {
-            Some(Ok(address)) => Step::Look { address, typed, key: None },
-            Some(Err(Refused { typed, words })) => Step::Address { typed, trouble: Some(words) },
-            None => Step::Address { typed, trouble: None },
+        let step = match given {
+            Some(text) => self.at(&text),
+            None => Step::Address { typed: String::new(), trouble: None },
         };
+        self.go_on(step).await
+    }
+
+    /// An example answers what it can, and the rest is asked.
+    pub async fn with_example(&mut self, example: Result<Example, String>) -> Result<Went, Failure> {
+        let step = self.of(example);
+        self.go_on(step).await
+    }
+
+    fn at(&self, text: &str) -> Step {
+        match self.allowed(text) {
+            Ok(address) => Step::Look(Place {
+                typed: text.to_owned(),
+                example: Example::at(address),
+                key: None,
+                variable: None,
+            }),
+            Err(Refused { typed, words }) => Step::Address { typed, trouble: Some(words) },
+        }
+    }
+
+    fn of(&self, example: Result<Example, String>) -> Step {
+        let refused = |words: String| Step::Address { typed: String::new(), trouble: Some(words) };
+        let example = match example {
+            Ok(example) => example,
+            Err(words) => return refused(words),
+        };
+        let typed = example.address.to_string();
+        if let Err(Refused { words, .. }) = self.allowed(&typed) {
+            return refused(words);
+        }
+        let (key, variable) = match &example.key {
+            Key::Unknown => (None, None),
+            Key::Given(key) => (Some(key.clone()), None),
+            // One that isn't set is asked for like any other.
+            Key::Variable(name) => match self.here.environment.get(name).map(Secret::new) {
+                Some(key) => (Some(key), Some(name.clone())),
+                None => (None, None),
+            },
+        };
+        match key.as_ref().map(|key| checked(&host_of(&example.address), key)) {
+            Some(Err(words)) => refused(words),
+            _ => Step::Look(Place { typed, example, key, variable }),
+        }
+    }
+
+    async fn go_on(&mut self, mut step: Step) -> Result<Went, Failure> {
         loop {
             step = match step {
                 Step::Address { typed, trouble } => {
-                    match self.ask(&page::server_address(&typed).with_trouble(trouble)).await? {
-                        Did::Typed(typed) => match self.allowed(&typed) {
-                            Ok(address) => Step::Look { address, typed, key: None },
-                            Err(Refused { typed, words }) => Step::Address { typed, trouble: Some(words) },
-                        },
+                    match self.ask(&page::new_server(&typed).with_trouble(trouble)).await? {
+                        Did::Typed(typed) => self.at(&typed),
+                        Did::Curl(text) => self.of(Example::read(text.expose(), &self.here.environment)),
                         _ => return Ok(Went::Nowhere),
                     }
                 }
-                Step::Look { address, typed, key } => self.look(address, typed, key).await?,
-                Step::Key { address, typed, trouble } => {
-                    let host = host_of(&address);
+                Step::Look(place) => self.look(place).await?,
+                Step::Key(place, trouble) => {
+                    let host = host_of(&place.example.address);
                     match self.ask(&page::server_key(&host).with_trouble(trouble)).await? {
                         Did::Pasted(key) => match checked(&host, &key) {
-                            Ok(key) => Step::Look { address, typed, key: Some(key) },
-                            Err(words) => Step::Key { address, typed, trouble: Some(words) },
+                            Ok(key) => Step::Look(Place { key: Some(key), variable: None, ..place }),
+                            Err(words) => Step::Key(place, Some(words)),
                         },
-                        _ => Step::Address { typed, trouble: None },
+                        _ => Step::Address { typed: place.typed, trouble: None },
                     }
                 }
-                Step::Models(found) => match self.models(&found.seen.models, Vec::new()).await? {
-                    Some(chosen) => Step::Name(found, chosen),
-                    None => Step::Address { typed: found.typed, trouble: None },
-                },
-                Step::Name(found, chosen) => match self.name(&found.address).await? {
+                Step::Models(found) => {
+                    let wanted = found.place.example.model.clone();
+                    match self.models(&found.seen.models, Vec::new(), wanted).await? {
+                        Some(chosen) => Step::Name(found, chosen),
+                        None => Step::Address { typed: found.place.typed, trouble: None },
+                    }
+                }
+                Step::Name(found, chosen) => match self.name(&found.place.example.address).await? {
                     Some(name) => return self.save(*found, name, chosen).await.map(Went::To),
                     None => Step::Models(found),
                 },
@@ -128,25 +183,15 @@ impl Asking<'_> {
         }
     }
 
-    async fn look(&mut self, address: Url, typed: String, key: Option<Secret>) -> Result<Step, Failure> {
-        let asked = Asked {
-            base_url: address.clone(),
-            key: key.clone(),
-            key_header: None,
-            headers: Default::default(),
-            query: address.query_pairs().into_owned().collect(),
-            format: None,
-        };
-        let Some(seen) = self.seen_at(&asked).await? else {
-            return Ok(Step::Address { typed, trouble: None });
+    async fn look(&mut self, place: Place) -> Result<Step, Failure> {
+        let Some(seen) = self.seen_at(&place.example.asked(place.key.clone())).await? else {
+            return Ok(Step::Address { typed: place.typed, trouble: None });
         };
         Ok(match seen {
-            Ok(seen) => Step::Models(Box::new(Found { typed, address, key, seen })),
-            Err(Trouble { kind: Kind::NeedsKey, .. }) => Step::Key { address, typed, trouble: None },
-            Err(Trouble { kind: Kind::WrongKey, message }) => {
-                Step::Key { address, typed, trouble: Some(message) }
-            }
-            Err(trouble) => Step::Address { typed, trouble: Some(trouble.message) },
+            Ok(seen) => Step::Models(Box::new(Found { place, seen })),
+            Err(Trouble { kind: Kind::NeedsKey, .. }) => Step::Key(place, None),
+            Err(Trouble { kind: Kind::WrongKey, message }) => Step::Key(place, Some(message)),
+            Err(trouble) => Step::Address { typed: place.typed, trouble: Some(trouble.message) },
         })
     }
 
@@ -161,11 +206,12 @@ impl Asking<'_> {
         })
     }
 
-    /// Those the person wants, with some ticked already. `None` when they went back.
+    /// Those the person wants, with some ticked already. `wanted` is the one of an example. `None` when they went back.
     pub async fn models(
         &mut self,
         all: &[ModelInfo],
         mut ticked: Vec<String>,
+        wanted: Option<String>,
     ) -> Result<Option<Vec<Chosen>>, Failure> {
         // One whose name can't be read as it is stays out of the settings.
         let is_plain = |id: &str| blinkcode_tui::exact(id) == id && !id.contains(char::is_whitespace);
@@ -173,7 +219,10 @@ impl Asking<'_> {
             |model: &&ModelInfo| model.tools != Some(false) && !model.decides && is_plain(&model.id);
         let all: Vec<&ModelInfo> = all.iter().filter(can_work).collect();
         let named = |id: String| Chosen { id, window: None };
-        let mut looked_for = String::new();
+        if let Some(id) = wanted.iter().find(|id| all.iter().any(|model| model.id == **id)) {
+            ticked.push(id.clone());
+        }
+        let mut looked_for = wanted.filter(|_| all.is_empty()).unwrap_or_default();
         loop {
             if !all.is_empty() {
                 match self.ask(&page::server_models(&all, &ticked)).await? {
@@ -239,12 +288,15 @@ impl Asking<'_> {
     }
 
     async fn save(&mut self, found: Found, name: String, models: Vec<Chosen>) -> Result<String, Failure> {
-        let Found { key, seen, .. } = found;
-        let mut own = Own { name, models, ..Own::default() };
-        own.learn(&seen, key.is_some());
+        let Found { place: Place { example, key, variable, .. }, seen } = found;
+        let mut own =
+            Own { name, models, headers: example.headers, key_env: variable.clone(), ..Own::default() };
+        own.learn(&seen, key.is_some(), example.format);
+        let key = key.filter(|_| variable.is_none());
         let kept = connect::save(self.here, &own, key, Keep::OrTell).await?;
         self.window = None;
         out::note(&connect::connected(&own, kept));
+        example.notes.iter().for_each(|note| out::note(note));
         let first = own.models.first().map_or("", |model| &model.id);
         Ok(format!("{}:{first}", own.name))
     }
