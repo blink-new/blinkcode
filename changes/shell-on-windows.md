@@ -7,3 +7,4 @@
 - On Windows, `"shell": "bash"` at a hook takes the Bash of Git, never that of WSL, and `"shell": "powershell"` takes PowerShell 7 where it is installed.
 - On Windows, `CLAUDE_CODE_GIT_BASH_PATH` names the Bash for the agent's commands, for hooks and for the status line, if yours isn't where Git puts it.
 - A hook for PowerShell can name its script with `${CLAUDE_PROJECT_DIR}`, and `/trust` shows that script and asks again when it changes.
+- A hook in PowerShell that ends with 2 stops the call. Before, its no was taken for a mistake in the hook, and the call went on.

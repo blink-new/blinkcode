@@ -103,7 +103,8 @@ impl ScriptShell {
 }
 
 /// `${CLAUDE_PROJECT_DIR}` is how a line names its folders in every shell, and in PowerShell a variable of the
-/// environment has another form.
+/// environment has another form. And PowerShell ends with 1 whatever the last program of a line ended with, so the 2
+/// that says no has to be handed on.
 fn for_powershell(line: &str) -> String {
     let mut line = line.to_owned();
     for maker in ["CLAUDE", "BLINKCODE"] {
@@ -112,7 +113,7 @@ fn for_powershell(line: &str) -> String {
             line = line.replace(&format!("${{{name}}}"), &format!("${{env:{name}}}"));
         }
     }
-    line
+    line + "\nif (-not $?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"
 }
 
 /// Where to get it stands with it.
@@ -226,7 +227,7 @@ mod tests {
         let line =
             r#"& "${CLAUDE_PROJECT_DIR}/a.ps1" "${BLINKCODE_PLUGIN_ROOT}" ${HOME} $CLAUDE_PROJECT_DIR"#;
         let there = r#"& "${env:CLAUDE_PROJECT_DIR}/a.ps1" "${env:BLINKCODE_PLUGIN_ROOT}" ${HOME} $CLAUDE_PROJECT_DIR"#;
-        assert_eq!(for_powershell(line), there);
+        assert_eq!(for_powershell(line).lines().next(), Some(there));
     }
 
     #[test]

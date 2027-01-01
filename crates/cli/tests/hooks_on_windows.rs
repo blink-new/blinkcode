@@ -95,3 +95,20 @@ async fn a_script_for_powershell_is_found_by_its_folder() {
         assert!(heard_it.contains("not this one") && !heard_it.contains("the content"), "{heard_it}");
     }
 }
+
+/// F-0294: a 2 says no in PowerShell too, from a script and from a program, and the line goes on to count as it ends.
+#[tokio::test]
+async fn an_exit_code_says_no_in_powershell() {
+    let script = "[Console]::Error.WriteLine('not this one'); exit 2\r\n";
+    let call = "& \"${CLAUDE_PROJECT_DIR}/.claude/hooks/check.ps1\"";
+    for (line, is_refused) in [
+        (call.to_owned(), true),
+        ("cmd /c \"echo not this one>&2& exit 2\"".to_owned(), true),
+        (format!("{call}; Write-Output fine"), false),
+        ("Write-Output fine".to_owned(), false),
+    ] {
+        let heard_it = guarded_by(script, &line).await;
+        assert_eq!(heard_it.contains("not this one"), is_refused, "{line}: {heard_it}");
+        assert_eq!(heard_it.contains("the content"), !is_refused, "{line}: {heard_it}");
+    }
+}
