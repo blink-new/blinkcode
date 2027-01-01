@@ -100,7 +100,7 @@ enum Command {
     },
     /// Serve file and web tools over stdin and stdout
     Serve {
-        /// Choose default, acceptEdits, plan or bypass independently of your settings.
+        /// Choose ask-first, accept-edits, plan or full-access independently of your settings.
         /// The server rejects actions that require approval.
         #[arg(long, value_parser = permission_mode, value_name = "MODE")]
         permission_mode: Option<PermissionMode>,

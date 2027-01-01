@@ -135,7 +135,8 @@ enum Command {
 /// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
     mistakes::end_cleanly();
-    let given: Vec<_> = std::env::args_os().skip(1).collect();
+    let words = typos::with_continue(std::env::args_os().collect());
+    let given = words.get(1..).unwrap_or_default().to_vec();
     let is_plain = given.first().is_some_and(|first| !first.to_string_lossy().starts_with('-'));
     if is_plain
         && let command = Arguments::command()
@@ -148,13 +149,14 @@ fn main() -> Exit {
                 .chain(["help"]),
         )
     {
+        let last = if meant == "--resume" { ", `blinkcode --continue` for the last session," } else { "" };
         out::error(&format!(
-            "Unknown command {typed}. Try `blinkcode {meant}` or send the word to the agent with \
+            "Unknown command {typed}. Try `blinkcode {meant}`{last} or send the word to the agent with \
              `blinkcode -- {typed}`."
         ));
         return Exit::Usage;
     }
-    let words = servers::command::with_dashes(std::env::args_os().collect());
+    let words = servers::command::with_dashes(words);
     let typed = words.get(1..).unwrap_or_default();
     let matches = help::with(Arguments::command(), typed).get_matches_from(&words);
     let mut arguments = Arguments::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());

@@ -92,11 +92,11 @@ pub struct RunArgs {
     #[arg(long, value_parser = effort, value_name = "LEVEL")]
     pub effort: Option<Effort>,
 
-    /// Choose a permission mode from default, acceptEdits, plan, auto, dontAsk or bypass
+    /// Choose a permission mode: ask-first, accept-edits, plan, auto, allowed-only or full-access
     #[arg(long, value_parser = permission_mode, value_name = "MODE")]
     pub permission_mode: Option<PermissionMode>,
 
-    /// Use --permission-mode bypass. Commands can leave the sandbox without asking if settings allow.
+    /// Use --permission-mode full-access. Commands can leave the sandbox without asking if settings allow.
     #[arg(long, conflicts_with = "permission_mode")]
     pub dangerously_skip_permissions: bool,
 
@@ -291,16 +291,16 @@ fn effort(text: &str) -> Result<Effort, String> {
     word(text).ok_or_else(|| "use off, minimal, low, medium, high, xhigh or max".into())
 }
 
-/// Takes our names and the ones scripts for other tools use.
+/// Takes the names on the screen and the ones that settings and scripts for other tools use.
 pub fn permission_mode(text: &str) -> Result<PermissionMode, String> {
     match text.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
-        "default" | "manual" => Ok(PermissionMode::Default),
+        "default" | "manual" | "askfirst" => Ok(PermissionMode::Default),
         "acceptedits" => Ok(PermissionMode::AcceptEdits),
         "plan" => Ok(PermissionMode::Plan),
         "auto" => Ok(PermissionMode::Auto),
-        "dontask" => Ok(PermissionMode::DontAsk),
-        "bypass" | "bypasspermissions" => Ok(PermissionMode::Bypass),
-        _ => Err("use default, acceptEdits, plan, auto, dontAsk or bypass".into()),
+        "dontask" | "allowedonly" => Ok(PermissionMode::DontAsk),
+        "bypass" | "bypasspermissions" | "fullaccess" => Ok(PermissionMode::Bypass),
+        _ => Err("use ask-first, accept-edits, plan, auto, allowed-only or full-access".into()),
     }
 }
 
