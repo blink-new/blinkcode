@@ -10,7 +10,7 @@ use blinkcode_protocol::Secret;
 use url::Url;
 
 use super::{
-    Asking,
+    Asking, Went,
     page::{self, Answer, Size},
     window::Did,
 };
@@ -41,8 +41,8 @@ struct Found {
 }
 
 impl Asking<'_> {
-    /// `given` is an address that is known already. Gives `name:model`, and `None` when the person went back.
-    pub async fn server(&mut self, given: Option<String>) -> Result<Option<String>, Failure> {
+    /// `given` is an address that is known already.
+    pub async fn new_server(&mut self, given: Option<String>) -> Result<Went, Failure> {
         let typed = given.clone().unwrap_or_default();
         let mut step = match given.map(|text| self.allowed(&text)) {
             Some(Ok(address)) => Step::Look { address, typed, key: None },
@@ -57,7 +57,7 @@ impl Asking<'_> {
                             Ok(address) => Step::Look { address, typed, key: None },
                             Err(words) => Step::Address { typed, trouble: Some(words) },
                         },
-                        _ => return Ok(None),
+                        _ => return Ok(Went::Nowhere),
                     }
                 }
                 Step::Look { address, typed, key } => self.look(address, typed, key).await?,
@@ -71,12 +71,12 @@ impl Asking<'_> {
                         _ => Step::Address { typed, trouble: None },
                     }
                 }
-                Step::Models(found) => match self.models(&found.seen.models).await? {
+                Step::Models(found) => match self.models(&found.seen.models, Vec::new()).await? {
                     Some(chosen) => Step::Name(found, chosen),
                     None => Step::Address { typed: found.typed, trouble: None },
                 },
                 Step::Name(found, chosen) => match self.name(&found.address).await? {
-                    Some(name) => return self.save(*found, name, chosen).await.map(Some),
+                    Some(name) => return self.save(*found, name, chosen).await.map(Went::To),
                     None => Step::Models(found),
                 },
             };
@@ -84,7 +84,7 @@ impl Asking<'_> {
     }
 
     /// What may be asked at all. Nothing has been sent yet.
-    fn allowed(&self, typed: &str) -> Result<Url, String> {
+    pub fn allowed(&self, typed: &str) -> Result<Url, String> {
         if super::is_a_key(typed.trim()) {
             return Err("That looks like a key. First comes the address of your server.".into());
         }
@@ -106,7 +106,6 @@ impl Asking<'_> {
     }
 
     async fn look(&mut self, address: Url, typed: String, key: Option<Secret>) -> Result<Step, Failure> {
-        let waiting = page::waiting(format!("Looking at {} …", host_of(&address)), &[]);
         let asked = Asked {
             base_url: address.clone(),
             key: key.clone(),
@@ -115,11 +114,8 @@ impl Asking<'_> {
             query: address.query_pairs().into_owned().collect(),
             format: None,
         };
-        let net = Net::new(blinkcode_net::Settings::from_env());
-        let window = Self::opened(&mut self.window, self.entrance)?;
-        let seen = tokio::select! {
-            seen = look_at(&asked, &net) => seen,
-            _ = window.ask(&waiting) => return Ok(Step::Address { typed, trouble: None }),
+        let Some(seen) = self.seen_at(&asked).await? else {
+            return Ok(Step::Address { typed, trouble: None });
         };
         Ok(match seen {
             Ok(seen) => Step::Models(Box::new(Found { typed, address, key, seen })),
@@ -131,12 +127,26 @@ impl Asking<'_> {
         })
     }
 
-    /// Those the person wants. `None` when they went back.
-    async fn models(&mut self, all: &[ModelInfo]) -> Result<Option<Vec<Chosen>>, Failure> {
+    /// `None` when the person went back meanwhile.
+    pub async fn seen_at(&mut self, asked: &Asked) -> Result<Option<Result<Seen, Trouble>>, Failure> {
+        let waiting = page::waiting(format!("Looking at {} …", host_of(&asked.base_url)), &[]);
+        let net = Net::new(blinkcode_net::Settings::from_env());
+        let window = Self::opened(&mut self.window, self.entrance)?;
+        Ok(tokio::select! {
+            seen = look_at(asked, &net) => Some(seen),
+            _ = window.ask(&waiting) => None,
+        })
+    }
+
+    /// Those the person wants, with some ticked already. `None` when they went back.
+    pub async fn models(
+        &mut self,
+        all: &[ModelInfo],
+        mut ticked: Vec<String>,
+    ) -> Result<Option<Vec<Chosen>>, Failure> {
         let can_work = |model: &&ModelInfo| model.tools != Some(false) && !model.decides;
         let all: Vec<&ModelInfo> = all.iter().filter(can_work).collect();
         let named = |id: String| Chosen { id, window: None };
-        let mut ticked: Vec<String> = Vec::new();
         let mut looked_for = String::new();
         loop {
             if !all.is_empty() {
@@ -214,13 +224,13 @@ impl Asking<'_> {
     }
 }
 
-fn host_of(address: &Url) -> String {
+pub fn host_of(address: &Url) -> String {
     let host = address.host_str().unwrap_or_default();
     address.port().map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"))
 }
 
 /// A key of Blink opens a whole workspace, and goes nowhere else.
-fn checked(host: &str, key: &Secret) -> Result<Secret, String> {
+pub fn checked(host: &str, key: &Secret) -> Result<Secret, String> {
     let key = provider_key::one_word(key.expose()).ok_or(provider_key::NOT_A_KEY)?;
     if key.expose().starts_with("blnk_") {
         return Err(ProviderKeyError::BlinkKey(host.to_owned()).to_string());

@@ -159,7 +159,7 @@ settings! {
         api_key_helper "apiKeyHelper": Option<String> = Replace, Person;
         /// Milliseconds until `apiKeyHelper` runs again.
         api_key_helper_ttl_ms "apiKeyHelperTtlMs": Option<u64> = Replace, Person;
-        /// The header for the key, when it isn't the usual one.
+        /// The header for the key, when it isn't the usual one. With a word before the key: `Authorization: Bearer`.
         key_header "keyHeader": Option<String> = Replace, Person;
         /// Headers sent with each request. `${NAME}` is filled in from the environment.
         headers "headers": BTreeMap<String, String> = Join, Person;

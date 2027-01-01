@@ -45,6 +45,16 @@ pub enum OtherWay {
     Server(Option<String>),
 }
 
+/// What came of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OtherModel {
+    /// The session has to begin again with it.
+    Chosen,
+    /// Something else was changed, in these words.
+    Said(String),
+    Nothing,
+}
+
 /// What a choice means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {

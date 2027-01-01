@@ -74,6 +74,18 @@ pub enum Answer {
     OtherProvider,
     Model(String),
     Size(Size),
+    /// One that is connected, by its name.
+    OneServer(String),
+    Change(Change),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Change {
+    Use,
+    Models,
+    Key,
+    Address,
+    Remove,
 }
 
 /// How much a model can read at once.
@@ -211,6 +223,38 @@ pub fn which_model(title: &str, models: &[String]) -> Page {
 // ---- A server of one's own ----
 
 pub const NO_NUMBER: &str = "That is no number of tokens. Write it like 32k, 1M or 32768.";
+
+pub fn own_servers(all: &[(String, String)]) -> Page {
+    let one = |(name, address): &(String, String)| way(name, address, Answer::OneServer(name.clone()));
+    let another = way("Another server", "", Answer::Server);
+    Page::new("Your servers", all.iter().map(one).chain([another])).after_another([])
+}
+
+pub fn one_server(name: &str, address: &str) -> Page {
+    let ways = [
+        ("Use it", Change::Use),
+        ("Change its models", Change::Models),
+        ("Change its key", Change::Key),
+        ("Change its address", Change::Address),
+        ("Remove it", Change::Remove),
+    ];
+    let ways = ways.map(|(name, change)| way(name, "", Answer::Change(change)));
+    Page::new(name, ways).after_another([format!("It is at {address}.")])
+}
+
+pub fn remove(name: &str) -> Page {
+    let keep = way("Keep it", "", Answer::Change(Change::Use));
+    let gone = way("Remove it, and its key from this computer", "", Answer::Change(Change::Remove));
+    Page::new(format!("Remove {name}?"), [keep, gone]).after_another([])
+}
+
+pub fn model_of_server(name: &str, models: &[String]) -> Page {
+    let entry = |id: &String| Entry { label: id.clone(), value: id.clone(), ..Entry::default() };
+    let mut page = Page::new(format!("Which model of {name}?"), []).after_another([]);
+    let entries = models.iter().map(entry).collect();
+    page.shown.list = Some(ListHere { entries, takes_several: false, other: None });
+    page
+}
 
 pub fn server_address(typed: &str) -> Page {
     let missing = "Type the address of your server first";

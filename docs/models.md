@@ -48,7 +48,16 @@ They hold for this model and no other. An effort chosen with `--effort` or `/eff
 
 ## Models of other providers
 
-Any address that speaks Chat Completions, Responses or Anthropic's Messages works from your own settings. A project's file can't add one.
+`blinkcode connect` adds a server of your own, such as vLLM, LiteLLM, SGLang or llama.cpp: it asks where the server is, for its key if it needs one, which of its models you want and what to call it. `/connect` does the same in a session and goes on with the new model at once. With a server connected already, both show your servers first: use one, or change its models, its key or its address, or remove it. A key is saved in your keychain and goes only to the address it was given for. When you move a server to another host, its old key is forgotten and a new one is asked for.
+
+A script says all of it in one line, and nothing is asked:
+
+```bash
+printenv LLM_KEY | blinkcode connect https://llm.example.com/v1 --name llm --model qwen3 --context 32k --with-key
+blinkcode connect --remove llm
+```
+
+Both write your own settings, which you can also edit by hand. Any address that speaks Chat Completions, Responses or Anthropic's Messages works there. A project's file can't add one.
 
 ```json
 {
@@ -68,7 +77,7 @@ Any address that speaks Chat Completions, Responses or Anthropic's Messages work
 }
 ```
 
-`--model work:quick` uses it. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
+`--model work:quick` uses it. `protocol` is `chat`, `responses` or `messages`; without it requests go as `chat`. Where there is no more to say, `models` is a list of names, `["quick", "big"]`, and without `models` the address is asked which it has. Never write a key into this file: name its variable, or a command that prints it with `apiKeyHelper`, such as `op read op://work/llm/key`. The command runs again when the key is older than `apiKeyHelperTtlMs` (five minutes when nothing is said; the one of the provider counts before the one at the top) and when the provider refuses the key. It is asked with every start and for the list of `/model`. `docs/settings.schema.json` has every field.
 
 `apiKeyHelper` at the top of the settings prints the key for Blink. `BLINK_API_KEY` counts before it, and a saved sign-in after it. When the command gives no key, nothing is sent: the saved sign-in may belong to another workspace. `/logout` ends it until you start Blink Code again, and `/login` passes it over for as long as the program runs, unless your company has set it.
 

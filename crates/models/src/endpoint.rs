@@ -405,6 +405,16 @@ impl Endpoint {
         self
     }
 
+    /// The header that carries the key, and its value. A word behind a colon goes before the key:
+    /// `Authorization: Bearer`.
+    pub(crate) fn key_in<'a>(header: &'a str, key: &Secret) -> (&'a str, String) {
+        let key = key.expose().trim();
+        match header.split_once(':') {
+            Some((name, word)) => (name.trim(), format!("{} {key}", word.trim())),
+            None => (header, key.to_owned()),
+        }
+    }
+
     /// The name for messages to a person.
     pub fn title(&self) -> &str {
         if self.name.is_empty() { &self.id } else { &self.name }

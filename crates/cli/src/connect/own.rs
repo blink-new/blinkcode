@@ -6,6 +6,9 @@ use blinkcode_models::{Endpoint, Format, look::Seen};
 use serde_json::{Map, Value, json};
 use url::{Host, Url};
 
+/// For a server that speaks Messages and wants its key like all others.
+const BEARER: &str = "Authorization: Bearer";
+
 /// What is known about it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Own {
@@ -27,6 +30,13 @@ pub struct Chosen {
     pub id: String,
     /// Said by the person, where the server doesn't say it.
     pub window: Option<u64>,
+}
+
+impl Chosen {
+    /// Its object under `models`.
+    pub fn known(&self) -> Value {
+        self.window.map_or_else(|| json!({}), |window| json!({ "contextWindow": window }))
+    }
 }
 
 impl Own {
@@ -53,7 +63,7 @@ impl Own {
         self.key_header = match (&endpoint.key_header, format) {
             // The header of its maker is the usual one for Messages.
             (Some(header), Format::Messages) if header == "x-api-key" => None,
-            (None, Format::Messages) if has_key => Some("Authorization".into()),
+            (None, Format::Messages) if has_key => Some(BEARER.into()),
             (header, _) => header.clone(),
         };
     }
@@ -68,10 +78,7 @@ impl Own {
         put("protocol", self.protocol.map(|protocol| json!(protocol)));
         put("keyHeader", self.key_header.as_ref().map(|header| json!(header)));
         put("apiKeyEnv", self.key_env.as_ref().map(|variable| json!(variable)));
-        let models = self.models.iter().map(|Chosen { id, window }| {
-            let known = window.map_or_else(|| json!({}), |window| json!({ "contextWindow": window }));
-            (id.clone(), known)
-        });
+        let models = self.models.iter().map(|model| (model.id.clone(), model.known()));
         put("models", (!self.models.is_empty()).then(|| Value::Object(models.collect())));
         entry
     }
@@ -185,7 +192,7 @@ mod tests {
         assert!(!entry.contains_key("keyHeader"), "it is the usual one there");
         seen.endpoint.key_header = None;
         own.learn(&seen, true);
-        assert_eq!(own.entry()["keyHeader"], "Authorization");
+        assert_eq!(own.entry()["keyHeader"], "Authorization: Bearer");
     }
 
     #[test]

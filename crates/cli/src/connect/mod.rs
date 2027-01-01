@@ -17,7 +17,8 @@ use serde_json::json;
 use crate::{
     account::{self, Failure, Here},
     exit::Exit,
-    first, interactive, out, provider_key,
+    first::{self, Went},
+    interactive, out, provider_key,
 };
 use own::{Chosen, Own, name_for, read_tokens};
 
@@ -30,7 +31,7 @@ const EXAMPLES: &str = "Examples:
 #[derive(clap::Args)]
 #[command(after_help = EXAMPLES)]
 pub struct Arguments {
-    /// The address of your server, such as `https://llm.example.com/v1`
+    /// The address of your server, such as `https://llm.example.com/v1`, or the name of one you have connected
     #[arg(value_name = "ADDRESS")]
     address: Option<String>,
     /// What to call it, for `--model NAME:MODEL`
@@ -82,11 +83,14 @@ pub fn run(arguments: Arguments) -> Exit {
 
 async fn on_pages(here: &Here, address: Option<String>) -> Result<Exit, Failure> {
     let folder = std::env::current_dir()?;
-    let Some(model) = first::connect_server(here, &interactive::entrance(&folder), address).await? else {
-        out::note("Nothing was changed.");
-        return Ok(Exit::Failed);
-    };
-    begin_with(here, &model)?;
+    match first::connect_server(here, &interactive::entrance(&folder), address).await? {
+        Went::To(model) => begin_with(here, &model)?,
+        Went::Said(words) => out::line(&words),
+        Went::Nowhere => {
+            out::note("Nothing was changed.");
+            return Ok(Exit::Failed);
+        }
+    }
     Ok(Exit::Done)
 }
 
@@ -202,8 +206,12 @@ pub async fn save(
 
 /// What is said once it is saved.
 pub fn connected(own: &Own, kept: Kept) -> String {
-    let name = &own.name;
-    let key = match kept {
+    format!("{} is connected. It is saved in your settings{}", own.name, place_of(kept, &own.name))
+}
+
+/// The end of a sentence that says where its key is now.
+pub fn place_of(kept: Kept, name: &str) -> String {
+    match kept {
         Kept::NoKey => ".".into(),
         Kept::Keychain => ", its key in your keychain.".into(),
         Kept::File => ", its key in a file only you can read.".into(),
@@ -211,8 +219,7 @@ pub fn connected(own: &Own, kept: Kept) -> String {
             ". This computer has no keychain, so its key counts until you leave. To keep it: blinkcode login {name} \
              --save-in-file"
         ),
-    };
-    format!("{name} is connected. It is saved in your settings{key}")
+    }
 }
 
 pub fn may_be_called(here: &Here, name: &str) -> Result<(), String> {
@@ -228,6 +235,14 @@ pub fn may_be_called(here: &Here, name: &str) -> Result<(), String> {
 }
 
 async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
+    for line in take_out(here, name).await? {
+        out::line(&line);
+    }
+    Ok(Exit::Done)
+}
+
+/// Out of the settings, and its key out of this computer. Gives what to say.
+pub async fn take_out(here: &Here, name: &str) -> Result<Vec<String>, Failure> {
     let Some(own) = here.config.settings().providers.get(name) else {
         let names: Vec<&str> = here.config.settings().providers.keys().map(String::as_str).collect();
         let words = match &names[..] {
@@ -252,12 +267,12 @@ async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
     // Without a keychain there was no key either.
     let is_gone = provider_key::drop_kept(here, name).await.is_ok();
     let key = if has_variable || !is_gone { "" } else { ", and its key from this computer" };
-    out::line(&format!("Removed {name} from your settings{key}."));
+    let mut said = vec![format!("Removed {name} from your settings{key}.")];
     if !has_variable && here.environment.get(&usual_variable(name)).is_some() {
-        out::note(&format!("{} is still set.", usual_variable(name)));
+        said.push(format!("{} is still set.", usual_variable(name)));
     }
     if was_usual {
-        out::note("New sessions started with a model of it. They start with our choice again.");
+        said.push("New sessions started with a model of it. They start with our choice again.".into());
     }
-    Ok(Exit::Done)
+    Ok(said)
 }

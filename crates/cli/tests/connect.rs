@@ -93,7 +93,7 @@ async fn the_pages_lead_to_an_answer_of_the_server() {
     terminal.wait_for("2 chosen").unwrap();
     enter_until(&terminal, "What should it be called?");
     terminal.wait_for("local").unwrap();
-    enter_until(&terminal, "local is connected.");
+    enter_until(&terminal, "Try \"");
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     server.push(Reply::text("Hello."));
     say(&terminal, "hi");
@@ -103,6 +103,7 @@ async fn the_pages_lead_to_an_answer_of_the_server() {
     assert_eq!(asked.body["model"], "gpt-middle");
     let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
     assert!(!raw.contains(KEY_OF_SERVER), "a key is never shown");
+    assert!(raw.contains("local is connected."), "it is said");
     assert_eq!(leave(terminal), 0);
     let entry = json!({
         "name": "local", "baseUrl": format!("{}/v1", server.url()), "models": {"gpt-middle": {}, "small": {}},
@@ -225,4 +226,78 @@ async fn what_the_company_does_not_allow_is_asked_nothing() {
     assert_eq!(refused.code, Some(2), "{}", refused.stderr);
     assert!(refused.stderr.contains("the provider llm is refused by your company"), "{}", refused.stderr);
     assert_eq!((server.requests().len(), saved(&stage)), (0, Value::Null));
+}
+
+/// The settings of a server that is connected, with its key in the file.
+fn is_connected(stage: &Stage, server: &FakeModel, models: &Value) {
+    let home = stage.home.path().join("blinkcode");
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    let llm = json!({"name": "llm", "baseUrl": format!("{}/v1", server.url()), "models": models});
+    std::fs::write(home.join("settings.json"), json!({"providers": {"llm": llm}}).to_string()).unwrap();
+    std::fs::write(home.join("data/provider-keys.json"), json!({"llm": KEY_OF_SERVER}).to_string()).unwrap();
+}
+
+fn keys(stage: &Stage) -> String {
+    std::fs::read_to_string(stage.home.path().join("blinkcode/data/provider-keys.json")).unwrap()
+}
+
+/// Its models are ticked as they are, and what somebody wrote about one of them stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_models_of_a_server_can_be_changed() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "large"]).await);
+    is_connected(&stage, &server, &json!({"small": {"contextWindow": 9000}, "old": {}}));
+    is_looked_at(&server);
+    let terminal = open(&stage, &["connect"], &ALONE);
+    let screen = terminal.wait_for("Your servers").unwrap();
+    assert!(screen.contains("1   llm") && screen.contains("2   Another server"), "{screen}");
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("Change its models").unwrap();
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("2 chosen").unwrap();
+    terminal.type_text("old ").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.type_text("large ").unwrap();
+    terminal.wait_for("Filter  large").unwrap();
+    enter_until(&terminal, "llm has 2 models now.");
+    let models = json!({"small": {"contextWindow": 9000}, "large": {}});
+    assert_eq!(saved(&stage)["providers"]["llm"]["models"], models);
+}
+
+/// At another address the old key is not sent, not even to ask, and it is gone from this computer.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_does_not_move_to_another_address() {
+    let (stage, old, new) = (Stage::new([]).await, server(&["small"]).await, server(&["small"]).await);
+    is_connected(&stage, &old, &json!({"small": {}}));
+    is_looked_at(&new);
+    let terminal = open(&stage, &["connect", "llm"], &ALONE);
+    terminal.wait_for("Change its address").unwrap();
+    terminal.type_text("4").unwrap();
+    terminal.wait_for("Where is your server?").unwrap();
+    terminal.paste(new.url()).unwrap();
+    enter_until(&terminal, &format!("llm is at {}/v1 now.", new.url()));
+    assert!(!new.requests().is_empty());
+    assert!(new.requests().iter().all(|request| request.header("authorization").is_none()));
+    assert!(!keys(&stage).contains(KEY_OF_SERVER), "{}", keys(&stage));
+    assert_eq!(saved(&stage)["providers"]["llm"]["baseUrl"], json!(format!("{}/v1", new.url())));
+}
+
+/// Nothing goes without a yes, and then the key goes too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_is_removed_after_a_yes() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    is_connected(&stage, &server, &json!({"small": {}}));
+    let terminal = open(&stage, &["connect", "llm"], &ALONE);
+    terminal.wait_for("Remove it").unwrap();
+    terminal.type_text("5").unwrap();
+    terminal.wait_for("Remove llm?").unwrap();
+    // What is marked keeps it.
+    enter_until(&terminal, "Change its key");
+    assert!(keys(&stage).contains(KEY_OF_SERVER));
+    terminal.type_text("5").unwrap();
+    terminal.wait_for("Remove llm?").unwrap();
+    terminal.type_text("2").unwrap();
+    terminal.wait_for("Removed llm from your settings").unwrap();
+    assert!(!keys(&stage).contains(KEY_OF_SERVER));
+    assert_eq!(saved(&stage)["providers"].get("llm"), None);
+    assert_eq!(server.requests().len(), 0);
 }

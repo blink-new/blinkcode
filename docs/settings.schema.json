@@ -171,7 +171,7 @@
           },
           "keyHeader": {
             "type": "string",
-            "description": "The header for the key, when it isn't the usual one. Ignored in a project's file."
+            "description": "The header for the key, when it isn't the usual one. With a word before the key: `Authorization: Bearer`. Ignored in a project's file."
           },
           "headers": {
             "type": "object",

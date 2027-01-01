@@ -1,6 +1,7 @@
 //! Three ways to a model: with Blink, with a key of one's own, or on this computer. The first start
 //! asks for one of them, and so does a session that gets no answer any more.
 
+mod own_servers;
 mod page;
 mod server;
 mod whose;
@@ -76,29 +77,39 @@ pub fn at_the_start(args: &mut RunArgs, config: &Config, entrance: &Entrance) ->
 
 /// The same from inside a session that gives its terminal back meanwhile. `None` when the person
 /// went back.
-pub fn other_model(way: &OtherWay, entrance: &Entrance) -> Result<Option<String>, String> {
+pub fn other_model(way: &OtherWay, entrance: &Entrance) -> Result<Went, String> {
     let here = Here::find().map_err(|failure| failure.words)?;
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build();
     let runtime = runtime.map_err(|error| error.to_string())?;
     let result = runtime.block_on(async {
         let mut asking = Asking::new(&here, entrance).await?;
-        match way {
+        let model = match way {
             OtherWay::OwnKey => asking.own_key(None).await,
             OtherWay::Local => asking.local().await,
-            OtherWay::Server(address) => asking.server(address.clone()).await,
-        }
+            OtherWay::Server(address) => return asking.servers(address.clone()).await,
+        };
+        model.map(|model| model.map_or(Went::Nowhere, Went::To))
     });
     runtime.shutdown_background();
     result.map_err(|failure| failure.words)
 }
 
-/// The pages for a server of one's own, in a shell. `None` when the person went back.
+/// The pages for a server of one's own, in a shell.
 pub async fn connect_server(
     here: &Here,
     entrance: &Entrance,
     address: Option<String>,
-) -> Result<Option<String>, Failure> {
-    Asking::new(here, entrance).await?.server(address).await
+) -> Result<Went, Failure> {
+    Asking::new(here, entrance).await?.servers(address).await
+}
+
+/// What came of the pages for servers of one's own.
+pub enum Went {
+    /// `name:model`, to go on with.
+    To(String),
+    /// Something was changed, in these words.
+    Said(String),
+    Nowhere,
 }
 
 /// The three ways in words, for a run that nobody can be asked in.
@@ -169,12 +180,14 @@ struct Asking<'a> {
     found: Found,
     /// Closed while somebody else has the terminal.
     window: Option<Window>,
+    /// The first of the models that were chosen last.
+    named_first: Option<String>,
 }
 
 impl<'a> Asking<'a> {
     async fn new(here: &'a Here, entrance: &'a Entrance) -> Result<Self, Failure> {
         let found = look_around(&here.environment, &here.config).await;
-        Ok(Self { here, entrance, found, window: None })
+        Ok(Self { here, entrance, found, window: None, named_first: None })
     }
 
     async fn ask(&mut self, page: &Page) -> Result<Did, Failure> {
@@ -221,10 +234,17 @@ impl<'a> Asking<'a> {
                     _ => continue,
                 },
                 Did::Chose(Answer::Local) => self.local().await,
-                Did::Chose(Answer::Server) => match self.server(None).await {
+                Did::Chose(Answer::Server) => match self.servers(None).await {
                     // Nobody has chosen another one before, or this page wasn't there.
-                    Ok(Some(model)) if is_open => self.remember_whole(&model).map(Some),
-                    other => other,
+                    Ok(Went::To(model)) if is_open => self.remember_whole(&model).map(Some),
+                    Ok(Went::To(model)) => Ok(Some(model)),
+                    Ok(Went::Said(words)) => {
+                        // What was read at the start is old now.
+                        out::note(&words);
+                        return Ok(None);
+                    }
+                    Ok(Went::Nowhere) => Ok(None),
+                    Err(failure) => Err(failure),
                 },
                 Did::Chose(Answer::OwnKey) => self.own_key(None).await,
                 Did::Pasted(key) if whose(key.expose().trim()) == Whose::Blink => {

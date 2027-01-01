@@ -545,9 +545,7 @@ impl Visitor<'_> {
             let (name, value) = match key_in {
                 KeyIn::Bearer => ("authorization", format!("Bearer {}", key.expose().trim())),
                 KeyIn::Header => ("x-api-key", key.expose().trim().to_owned()),
-                KeyIn::Named => {
-                    (self.asked.key_header.as_deref().unwrap_or_default(), key.expose().trim().to_owned())
-                }
+                KeyIn::Named => Endpoint::key_in(self.asked.key_header.as_deref().unwrap_or_default(), key),
             };
             let mut value = HeaderValue::try_from(value).map_err(|_| {
                 Trouble::new(Kind::WrongKey, "The key contains invalid characters. Copy it again.")

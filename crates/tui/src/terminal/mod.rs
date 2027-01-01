@@ -54,7 +54,9 @@ use crate::{
     attach, drafts, history,
     input::Input,
     look::foot::effort_name,
-    own, shortcuts, small,
+    own,
+    payer::OtherModel,
+    shortcuts, small,
     theme::Wish,
     words::Words,
 };
@@ -686,8 +688,9 @@ impl Window<'_> {
                     }
                     Effect::OtherModel(way) => {
                         match self.with_the_terminal(app, |host| host.other_model(&way))? {
-                            Ok(true) => return Ok(elsewhere(app)),
-                            Ok(false) => app.say("Nothing was changed"),
+                            Ok(OtherModel::Chosen) => return Ok(elsewhere(app)),
+                            Ok(OtherModel::Said(words)) => app.say(&words),
+                            Ok(OtherModel::Nothing) => app.say("Nothing was changed"),
                             Err(why) => app.say(&why),
                         }
                     }

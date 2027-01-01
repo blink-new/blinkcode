@@ -826,7 +826,7 @@ impl Client {
         }
         if let Some(key) = key {
             let (name, value) = match &endpoint.key_header {
-                Some(name) => (name.as_str(), key.expose().to_owned()),
+                Some(header) => Endpoint::key_in(header, key),
                 None => ("authorization", format!("Bearer {}", key.expose())),
             };
             let header = HeaderName::try_from(name).map_err(|_| wrong(name))?;
