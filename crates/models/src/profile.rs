@@ -71,6 +71,10 @@ pub struct Profile {
     /// maker's own way. Only a server that hands it on gets them so.
     #[serde(default)]
     pub late_tools: Option<Format>,
+    /// The small models of this maker that were measured for something short beside the work, the best first.
+    /// Nothing is said about a family where none was good enough, or nobody has looked.
+    #[serde(default)]
+    pub small: Vec<String>,
     /// With more pictures than this in a request, none may be larger than 3,000 pixels.
     #[serde(default)]
     pub large_pictures: Option<usize>,
@@ -285,6 +289,7 @@ impl Profile {
             think_tags: true,
             chat_cache_marks: false,
             late_tools: None,
+            small: Vec::new(),
             large_pictures: None,
         }
     }

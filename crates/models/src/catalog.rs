@@ -181,6 +181,16 @@ impl ModelInfo {
     }
 }
 
+/// What is left of a name when nobody cares who writes it: `claude-opus-5-6` of `anthropic/claude-opus-5.6`.
+pub(crate) fn plain_name(id: &str) -> String {
+    let name = id.rsplit('/').next().unwrap_or(id).to_lowercase().replace('.', "-");
+    // The day of a snapshot, as Anthropic writes it.
+    match name.rsplit_once('-') {
+        Some((front, day)) if day.len() == 8 && day.chars().all(|c| c.is_ascii_digit()) => front.to_owned(),
+        _ => name,
+    }
+}
+
 fn efforts(row: &Value) -> Option<Vec<String>> {
     let options = row.list("reasoning_options")?;
     let words = options.iter().find(|option| option.text("type") == Some("effort"))?.list("values")?;

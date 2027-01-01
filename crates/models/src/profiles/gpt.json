@@ -17,6 +17,7 @@
   "compact_at": 400000,
   "system_midway": true,
   "review": false,
+  "small": ["gpt-6-luna"],
   "think_tags": false,
   "variants": [
     { "match": ["gpt-6"], "late_tools": "responses" },

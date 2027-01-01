@@ -20,6 +20,7 @@
   "system_midway": true,
   "review": false,
   "tool_call_marks": ["<invoke name=", "<function_calls>"],
+  "small": ["claude-haiku-5.5"],
   "think_tags": false,
   "large_pictures": 20,
   "late_tools": "messages",

@@ -1367,3 +1367,46 @@ async fn yes_or_no_questions_are_answered_with_probabilities() {
     assert!(matches!(client.decide(&request, patience).await, Err(ModelError::BadRequest { .. })));
     assert!(other.requests().is_empty());
 }
+
+/// Nobody who works with Claude expects OpenAI to hear the end of it.
+#[tokio::test]
+async fn the_small_model_beside_the_work_is_of_the_same_maker() {
+    let client =
+        |endpoint: Endpoint| Client::new(endpoint, Net::new(Settings::default()), ClientOptions::default());
+    let blink = client(Endpoint::blink());
+    let ids = [
+        "anthropic/claude-opus-5.6",
+        "anthropic/claude-haiku-5.5",
+        "openai/gpt-6-luna",
+        "google/gemini-3.5-flash-lite",
+        "deepseek/deepseek-v4.1-flash-1214",
+        "zai/glm-5.3-flash",
+        "moonshotai/kimi-k3.2-flash",
+        "alibaba/qwen3.8-flash",
+        "spacexai/grok-4.7",
+    ];
+    let asked = blink.catalog().ask();
+    let list = json!({"data": ids.map(|id| json!({"id": id, "type": "language"}))});
+    blink.catalog().accept(&asked, &list).unwrap();
+    for (model, small) in [
+        ("anthropic/claude-opus-5.6", Some("anthropic/claude-haiku-5.5")),
+        ("openai/gpt-6.3-astra", Some("openai/gpt-6-luna")),
+        ("google/gemini-4-neon", Some("google/gemini-3.5-flash-lite")),
+        ("deepseek/deepseek-v4.1-flash-1214", Some("deepseek/deepseek-v4.1-flash-1214")),
+        ("zai/glm-5.4", Some("zai/glm-5.3-flash")),
+        ("moonshotai/kimi-k3.1-pro", Some("moonshotai/kimi-k3.2-flash")),
+        ("alibaba/qwen4-max", Some("alibaba/qwen3.8-flash")),
+        ("spacexai/grok-4.7", None),
+        ("openai/gpt-oss-120b", None),
+    ] {
+        assert_eq!(blink.small_beside(model).as_deref(), small, "{model}");
+    }
+    // A provider writes the names in its own way, and has it or hasn't.
+    let proxy = client(Endpoint::openai_compatible("hub", "http://127.0.0.1:9/v1"));
+    assert_eq!(proxy.small_beside("claude-opus-5-6"), None, "nobody knows what it has");
+    let asked = proxy.catalog().ask();
+    let list = json!({"data": [{"id": "claude-haiku-5-5"}, {"id": "other/gpt-6-luna"}]});
+    proxy.catalog().accept(&asked, &list).unwrap();
+    assert_eq!(proxy.small_beside("claude-opus-5-6").as_deref(), Some("claude-haiku-5-5"));
+    assert_eq!(proxy.small_beside("gpt-6.2-sol"), None, "that one is somebody else's");
+}
