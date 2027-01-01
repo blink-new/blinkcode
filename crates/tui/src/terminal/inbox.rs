@@ -27,6 +27,7 @@ use crate::{
     servers::{MoreServers, Server},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
+    unread::Unread,
     usage::News,
 };
 
@@ -37,6 +38,8 @@ const MAX_LIVE_OUTPUT: usize = 64 * 1024;
 pub enum Message {
     /// The session couldn't start. True for want of a sign-in.
     NoSession(bool),
+    /// Before the events of an earlier session.
+    Unread(Unread),
     Resized,
     Suspend,
     Continued,
@@ -215,6 +218,11 @@ impl Inbox {
     /// The session couldn't start, and nobody hears what is asked of it. `needs_sign_in`: that is the reason.
     pub fn no_session(&self, needs_sign_in: bool) {
         self.system(Message::NoSession(needs_sign_in));
+    }
+
+    /// What the events of an earlier session have only the beginning of. It goes before them.
+    pub fn unread(&self, unread: Unread) {
+        self.system(Message::Unread(unread));
     }
 
     /// Nothing more will come: the screen may close.

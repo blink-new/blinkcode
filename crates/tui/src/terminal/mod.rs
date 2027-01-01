@@ -887,6 +887,7 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::NoSession(needs_sign_in) => app.has_no_session(needs_sign_in),
+                Message::Unread(unread) => app.set_unread(unread),
                 Message::Commands(commands) => app.set_commands(commands),
                 Message::Agents(kinds) => app.set_kinds(kinds),
                 Message::Servers(servers) => {

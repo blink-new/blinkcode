@@ -41,8 +41,8 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionM
 use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Words, end_by, mode_name,
-    run_plain,
+    App, CustomCommand, Ended, Entrance, Inbox, Look, Options, Sandbox, Setup, Unread, Words, end_by,
+    mode_name, run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -327,6 +327,8 @@ struct Started {
     before: Vec<Event>,
     /// The name somebody gave it.
     name: Option<String>,
+    /// Words that those events have only the beginning of.
+    unread: Option<Unread>,
     held_by: Option<Box<dyn FnOnce() -> Held + Send + Sync>>,
     rules: Option<crate::session::Ledger>,
     /// Who pays, when that is a Blink account.
@@ -388,10 +390,10 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         goes_on: Some(goes_on),
     })
     .await?;
-    let mut before = Vec::new();
+    let (mut before, mut unread) = (Vec::new(), None);
     let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
-        before = earlier::events(&session_id);
+        (before, unread) = earlier::for_the_screen(&session_id);
         name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
@@ -422,6 +424,7 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         id,
         before,
         name,
+        unread,
         held_by: handles.held_by,
         rules: handles.rules,
         payer: handles.payer,
@@ -863,6 +866,7 @@ impl Current {
         let was_used = before.iter().any(|event| is_use(&event.body));
         // An earlier conversation ends with what was said last, and not with what the start has to say.
         started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
+        started.unread.take().into_iter().for_each(|unread| inbox.unread(unread));
         before.into_iter().for_each(|event| inbox.send(event));
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();

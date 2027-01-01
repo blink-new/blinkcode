@@ -77,6 +77,7 @@ use crate::{
     transcript::{self, Back, Doing, Point, Transcript, View},
     trust::{self, HeldBack},
     undo,
+    unread::Unread,
     words::Words,
 };
 
@@ -271,6 +272,8 @@ const LOOKS_LONG_MS: u64 = 500;
 
 pub struct App {
     options: Options,
+    /// Long words of an earlier session that are still in its file.
+    unread: Option<Unread>,
     now: u64,
     /// Somebody tells us the time. Until then the events do, as when a file is drawn.
     has_clock: bool,
@@ -718,6 +721,7 @@ impl App {
             options,
             now: 0,
             has_clock: false,
+            unread: None,
             effort: None,
             mode: PermissionMode::Default,
             began_with_all: false,
@@ -897,13 +901,19 @@ impl App {
         [self.questions.arms_at(), panel, page].into_iter().flatten().min()
     }
 
+    /// What the events of an earlier session have only the beginning of. Tell it before them.
+    pub fn set_unread(&mut self, unread: Unread) {
+        self.unread = Some(unread);
+    }
+
     pub fn event(&mut self, event: Event) {
         self.changes += 1;
         if !self.has_clock {
             self.now = self.now.max(event.at);
         }
         let is_main = event.agent_id.is_none();
-        self.transcript_of(event.agent_id.as_deref()).at_event(event.seq);
+        let unread = self.unread.clone();
+        self.transcript_of(event.agent_id.as_deref()).at_event(event.seq, unread);
         self.waits.hear(&event, self.now);
         self.meter.hear(&event);
         match &event.body {
