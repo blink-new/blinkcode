@@ -693,6 +693,30 @@ async fn nobody_hears_of_the_folders_that_protect_a_project() {
     assert_eq!((second.stdout.as_str(), second.stderr.as_str()), ("Hi.\n", ""));
 }
 
+/// The model looked into these folders, and took them for a part of the project.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_model_hears_once_which_folders_are_only_of_the_sandbox() {
+    let words = "[Only there, and empty, because of the sandbox: ";
+    let stage = Stage::apart().await;
+    stage.write(".vscode/tasks.json", "{}");
+    let got = call_with(&stage, PLAIN, &[run("echo hello"), run("ls -A"), run("ls -A .claude")]).await;
+    let (said, told) = got[1].split_once(words).unwrap();
+    assert!(said.contains(".claude\n") && told.contains("`.claude`"), "{got:?}");
+    assert!(said.contains(".vscode\n") && !told.contains(".vscode"), "the project has that one: {got:?}");
+    assert!(!got[0].contains(words) && !got[2].contains(words), "{got:?}");
+
+    // The person sees what the command printed, and nothing else.
+    plan(&stage, &[run("ls -A")]);
+    let terminal = open(&stage, &[]);
+    say(&terminal, "look");
+    terminal.wait_for("Done.").unwrap();
+    terminal.press(Key::Ctrl('o')).unwrap();
+    let screen = terminal.wait_for(".claude").unwrap();
+    assert!(screen.contains(".mcp.json") && !screen.contains("because of"), "{screen}");
+    assert_eq!(results(&stage)[0].matches(words).count(), 1);
+}
+
 /// F-0526
 #[tokio::test]
 async fn a_background_command_is_looked_at_and_ended_with_its_children() {

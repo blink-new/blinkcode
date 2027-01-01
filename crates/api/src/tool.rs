@@ -67,6 +67,8 @@ pub struct ToolOutput {
     pub content: Vec<ToolContent>,
     /// What only the screen shows, such as a diff.
     pub display: Option<Value>,
+    /// What only the model reads, behind the rest. The person finds it where they look at what the model was told.
+    pub told: Option<String>,
     /// Tells the model that the call did not do what it was for. Not every exit code other than 0
     /// means that: `grep` says 1 for "nothing found".
     pub is_error: bool,

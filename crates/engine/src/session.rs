@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     pin::Pin,
     sync::{
         Arc, Mutex,
@@ -452,6 +452,10 @@ impl CommandRunner for WithExports {
 
     fn can_confine(&self) -> bool {
         self.inner.can_confine()
+    }
+
+    fn kept_empty(&self, project: &Path, confinement: &Confinement) -> Vec<&'static str> {
+        self.inner.kept_empty(project, confinement)
     }
 }
 

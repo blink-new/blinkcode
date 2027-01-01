@@ -321,7 +321,7 @@ async fn a_yes_opens_nothing_through_a_link() {
 async fn the_empty_folders_a_command_sees_are_known() {
     let ground = Ground::new();
     let names = || {
-        let mut names = ground.runner.empty_folders(&ground.project);
+        let mut names = ground.runner.kept_empty(&ground.project, &ground.sandbox());
         names.sort_unstable();
         names
     };
@@ -333,6 +333,12 @@ async fn the_empty_folders_a_command_sees_are_known() {
     };
     assert_eq!(names(), expected);
     assert_eq!(seen().await.lines().collect::<Vec<_>>(), expected);
+    // Nothing stands where commands can't write, and not around the folder either.
+    let inner = ground.project.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    assert!(ground.runner.kept_empty(&inner, &ground.sandbox()).is_empty());
+    assert!(ground.runner.kept_empty(&ground.project, &Confinement::None).is_empty());
+    std::fs::remove_dir(&inner).unwrap();
     ground.without("git init -q . && mkdir .claude && echo {} > .mcp.json").await.ok();
     let expected: &[&str] =
         if cfg!(target_os = "linux") { &[".agents", ".blinkcode", ".vscode"] } else { &[] };

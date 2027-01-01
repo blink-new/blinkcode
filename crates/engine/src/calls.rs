@@ -246,7 +246,7 @@ impl AgentHost {
         let began = self.shared.evidence.now();
         let started = Instant::now();
         let asked = self.waited.so_far();
-        let outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
+        let mut outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
@@ -254,6 +254,7 @@ impl AgentHost {
             lock(&self.touched).ended(&self.shared.masker.mask(command), *code);
         }
         self.note_evidence(&access, &outcome, (began, took), watch).await;
+        let told = outcome.as_mut().ok().and_then(|output| output.told.take());
         let (mut result, display) = to_result(&id, outcome, cancel.is_cancelled());
         lock(&self.touched).wrote(&written, !result.is_error);
         let after = self.after_call(&ready, &result, took, &cancel).await;
@@ -262,6 +263,7 @@ impl AgentHost {
             self.tell_instructions(&touched, &mut result).await;
         }
         add_words(&mut result, before.context, after);
+        result.content.extend(told.map(|text| ToolContent::Text { text }));
         let told = result.content.len().saturating_sub(of_the_tool);
         self.finish(&id, result, took, with_told(display, told))
     }

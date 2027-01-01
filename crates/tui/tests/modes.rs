@@ -54,6 +54,9 @@ fn status_says_what_holds_commands_in_each_mode() {
         for (sandbox, says) in [(&free, usual), (&tight, strict), (&Sandbox::Missing, off)] {
             let page = one_row(&status(mode, sandbox.clone()));
             assert!(page.contains(says), "{mode} {sandbox:?}: {page}");
+            let stands = cfg!(target_os = "linux") && *sandbox != Sandbox::Missing && mode != "plan";
+            let about = "Empty folders such as .claude can stand in the project while a command runs";
+            assert_eq!(page.contains(about), stands, "{mode} {sandbox:?}: {page}");
         }
         let page = one_row(&status(mode, Sandbox::NothingRuns("This computer has none.".into())));
         assert!(
