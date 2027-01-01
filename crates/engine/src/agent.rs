@@ -123,6 +123,8 @@ pub(crate) struct Agent {
     from_cache: Option<(u64, Instant)>,
     /// Why the last turn failed, for the one who started this agent.
     pub last_error: Option<String>,
+    /// What kind that was, when a provider or we ourselves failed.
+    pub last_kind: Option<ErrorKind>,
     /// The end of the last turn, until it is told.
     end: Option<EventBody>,
     /// Told to the model with the next message.
@@ -208,6 +210,7 @@ impl Agent {
             answered_by: None,
             from_cache: None,
             last_error: None,
+            last_kind: None,
             end: None,
             notes: Vec::new(),
             earlier: Vec::new(),
@@ -319,7 +322,7 @@ impl Agent {
                 let name = json!(kind).as_str().unwrap_or_default().to_owned();
                 let fields = json!({"error": name, "error_details": message});
                 self.host.hooks_aside("StopFailure", name, fields);
-                self.last_error = Some(message.clone());
+                (self.last_error, self.last_kind) = (Some(message.clone()), Some(kind));
                 self.host.emit(EventBody::Error { kind, message, url });
                 TurnOutcome::Failed
             }
@@ -728,7 +731,13 @@ impl Agent {
     /// Adds the files and other things the person named with `@`, as they are now.
     async fn bring_mentions(&self, mut inputs: Vec<Input>) -> Vec<Input> {
         // The task of an agent is written by a model, which can read files itself.
-        if self.host.id.is_none() {
+        if self.host.id.is_some() {
+            if let Some(Input::Prompt(parts)) =
+                inputs.iter_mut().find(|input| matches!(input, Input::Prompt(_)))
+            {
+                parts.extend(self.host.show_files().await);
+            }
+        } else {
             for input in &mut inputs {
                 if let Input::Prompt(parts) = input {
                     let attached = self.host.attach_mentions(parts).await;
@@ -1035,6 +1044,9 @@ impl Agent {
                 }
                 Heard::Failed { error, draft, lasted, lost_usd } => {
                     self.ask_for_quiet(&error);
+                    if matches!(error, ModelError::RateLimited { .. }) {
+                        self.host.purses.was_refused();
+                    }
                     failures.is_watched = self.host.id.is_none() && shared.is_watched();
                     match failures.next(&shared.retry, &error, lasted, lost_usd) {
                         Next::Wait(delay) => {
@@ -1218,7 +1230,8 @@ impl Agent {
         let asides = self.asides(began);
         self.notes.extend(asides);
         if self.host.id.is_some() && self.limits.turns.is_some_and(|most| tries.calls + 1 == most) {
-            self.notes.push(LAST_STEP.into());
+            let last = self.host.last_word.clone();
+            self.notes.push(last.unwrap_or_else(|| LAST_STEP.into()));
         }
         // A plan that was approved is told of in its own result.
         self.hear_of_plan_mode();
@@ -1241,7 +1254,7 @@ impl Agent {
                 url: None,
             });
         }
-        Step::Again
+        if done.is_over { Step::Done } else { Step::Again }
     }
 
     /// Notes go inside the last result: text of its own behind the results makes some models

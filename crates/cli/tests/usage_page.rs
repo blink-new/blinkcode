@@ -200,6 +200,10 @@ async fn what_an_old_version_did_not_write_down_is_not_made_up() {
     let shown = |args: &[&str], words: &str| {
         let terminal = open(&stage, &[&["--plain", "--permission-mode", "default"], args].concat(), &[]);
         terminal.wait_for("/help lists the commands").unwrap();
+        if args.contains(&"--continue") {
+            // The screen is there before the earlier conversation is.
+            terminal.wait_for("Finished after").unwrap();
+        }
         terminal.type_text("/usage\r").unwrap();
         terminal.wait_for(words).unwrap()
     };

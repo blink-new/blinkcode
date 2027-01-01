@@ -82,6 +82,9 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             skill: None,
+            shows: Vec::new(),
+            last_word: None,
+            takes_along: false,
             counted: true,
             stop: lock(&self.turn).clone(),
         });

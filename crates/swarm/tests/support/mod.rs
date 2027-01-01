@@ -10,7 +10,7 @@ use std::{
     pin::Pin,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -40,6 +40,8 @@ const HANGS: Duration = Duration::from_secs(60);
 pub struct Scene {
     pub agent: String,
     pub words: String,
+    /// What it is shown at the start, named from its copy.
+    pub shows: Vec<String>,
     pub place: Option<Place>,
     pub tools: Vec<Arc<dyn Tool>>,
     pub stop: CancellationToken,
@@ -96,7 +98,7 @@ pub fn never_ends() -> Act {
 
 pub fn done(outcome: TurnOutcome) -> Done {
     let error = (outcome == TurnOutcome::Failed).then(|| "the provider is gone".to_owned());
-    Done { outcome, words: "I am done.".into(), error, by_person: false }
+    Done { outcome, words: "I am done.".into(), error, needs_person: false, by_person: false }
 }
 
 pub fn proposes(plan: Value) -> Act {
@@ -130,6 +132,8 @@ pub struct Inner {
     pub checks: Mutex<Vec<String>>,
     pub spent: Mutex<f64>,
     pub limit: Mutex<f64>,
+    /// Calls that the provider didn't take.
+    pub refusals: AtomicU64,
     changed: Notify,
     pub runs_nothing: AtomicBool,
     /// A file that a rule closes in the person's folder.
@@ -177,9 +181,15 @@ impl Crew for Fake {
         let agent = format!("a{}", self.0.last.fetch_add(1, Ordering::SeqCst) + 1);
         let title = if order.role == Role::Lead { "lead".into() } else { order.title.clone() };
         self.0.hired.lock().unwrap().push((title.clone(), order.model, order.words.clone()));
+        let named = |path: &PathBuf| {
+            let root = &order.place.as_ref().unwrap().root;
+            path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")
+        };
+        let shows = order.shows.iter().map(named).collect();
         let scene = Scene {
             agent: agent.clone(),
             words: order.words,
+            shows,
             place: order.place,
             tools: order.tools,
             stop: order.stop,
@@ -216,7 +226,8 @@ impl Crew for Fake {
     }
 
     /// Commands of the tests: `has <file> <text>`, `lacks <file>`, `calls <file> <api>`, which wants
-    /// the last word of a file in another one, `hangs` and `nonsense`.
+    /// the last word of a file in another one, `serves`, which wants a port that anybody at work has,
+    /// `serves twice`, which never gets one, `hangs` and `nonsense`.
     async fn run(&self, command: &str, place: &Place, stop: &CancellationToken) -> Result<Ran, String> {
         self.0.checks.lock().unwrap().push(command.to_owned());
         let ran = |code: i32, output: String| Ok(Ran { exit_code: Some(code), output });
@@ -244,6 +255,10 @@ impl Crew for Fake {
                     return ran(1, format!("{file} is there"));
                 }
                 ["lacks", _] => {}
+                ["serves"] if self.0.busy.load(Ordering::SeqCst) == 0 => {}
+                ["serves", ..] => {
+                    return ran(1, "Error: listen EADDRINUSE: address already in use :::3000".into());
+                }
                 ["hangs"] => {
                     stop.cancelled().await;
                     return Ok(Ran { exit_code: None, output: String::new() });
@@ -301,6 +316,10 @@ impl Crew for Fake {
 
     fn spent(&self) -> f64 {
         *self.0.spent.lock().unwrap()
+    }
+
+    fn refusals(&self) -> u64 {
+        self.0.refusals.load(Ordering::SeqCst)
     }
 
     fn is_at_limit(&self) -> bool {
@@ -365,6 +384,7 @@ impl Stage {
             while_asked: Mutex::default(),
             spent: Mutex::new(0.0),
             limit: Mutex::new(0.0),
+            refusals: AtomicU64::new(0),
             changed: Notify::new(),
             runs_nothing: AtomicBool::new(false),
             project: project.clone(),
@@ -376,13 +396,15 @@ impl Stage {
 
     /// Starts the program, with what the session file has.
     pub fn open(&mut self) {
-        let settings = Settings::new(
+        let mut settings = Settings::new(
             self.all.path().join("homes"),
             "session".into(),
             self.project.clone(),
             "large".into(),
             "small".into(),
         );
+        // Whatever computer the test runs on.
+        settings.writers = 4;
         let earlier = self.state();
         let (orders, received) = mpsc::unbounded_channel();
         let crew: Arc<dyn Crew> = Arc::new(Fake(Arc::clone(&self.crew)));

@@ -14,7 +14,7 @@ use support::*;
 
 /// The beginning of what each role reads first.
 const LEAD: &str = "You split one large job";
-const REVIEWER: &str = "You are the first to see it as a whole";
+const REVIEWER: &str = "There is only this one look";
 
 fn worker(name: &str) -> String {
     format!("# Your part: {name}\n")
@@ -97,7 +97,14 @@ fn everything(folder: &Path) -> BTreeMap<String, Vec<u8>> {
     found
 }
 
+/// The jobs here are so small that the program would leave them to one agent.
 async fn swarm(stage: &Stage, args: &[&str]) -> Ended {
+    let anyway: &[&str] =
+        if args.contains(&"--yes") && !args.contains(&"--discard") { &["--anyway"] } else { &[] };
+    as_it_is(stage, &[args, anyway].concat()).await
+}
+
+async fn as_it_is(stage: &Stage, args: &[&str]) -> Ended {
     let mut command = stage.command(&[&["swarm"], args].concat());
     command.env("BLINKCODE_MODEL", MODEL);
     ended(command.spawn().unwrap()).await
@@ -170,6 +177,34 @@ async fn no_command_of_a_worker_reaches_the_persons_folder() {
     let ended = swarm(&stage, &["Repair all", "--yes", "--json", "--worker-model", "test/small"]).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(everything(stage.project.path()), before);
+}
+
+/// A worker leaves a server running and lands, or just says that it is done. The server is gone before
+/// the check runs, which would else pass thanks to it, and nobody waits for it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_server_that_a_worker_left_running_ends_with_its_work() {
+    let lands = Reply::tool_calls(&[("l1", "Land", json!({}))]);
+    tokio::join!(leaves_a_server(lands), leaves_a_server(Reply::text("The server runs.")));
+}
+
+#[cfg(unix)]
+async fn leaves_a_server(end: Reply) {
+    let stage = three_broken().await;
+    let check = "grep -q good a/value && rm -f a/beat && sleep 0.5 && ! test -e a/beat";
+    let mut first = part("a", &[]);
+    first["check"] = check.into();
+    proposes(&stage, json!([first, part("b", &[]), part("c", &[])]), None);
+    let serve = "echo good > a/value; while true; do touch a/beat; sleep 0.05; done";
+    let serve = json!({"command": serve, "run_in_background": true});
+    let serve = Reply::tool_calls(&[("s1", "Bash", serve)]);
+    does(&stage, "a", [serve, end]);
+    ["b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let ended = swarm(&stage, &["Repair all", "--yes", "--worker-model", "test/small"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stdout.contains("3 of 3 landed"), "{}\n{}", ended.stdout, ended.stderr);
+    assert!(!ended.stderr.contains("did not land"), "{}", ended.stderr);
 }
 
 /// The workers' model may be named with its provider, as the lead's may. One the company forbids
@@ -307,7 +342,9 @@ async fn nothing_starts_before_a_yes() {
     let before = everything(stage.project.path());
     let ended = swarm(&stage, &["Repair all"]).await;
     assert_eq!(ended.code, Some(2), "{}", ended.stderr);
-    for words in ["a/**", "check: sh b/test.sh", "perhaps $", "stops at $3.00"] {
+    for words in
+        ["a/**", "check: sh b/test.sh", "Roughly: One agent does this about as soon", "stops at $3.00"]
+    {
         assert!(ended.stdout.contains(words), "{words} is missing in {}", ended.stdout);
     }
     assert!(ended.stderr.contains("Nothing was started"));
@@ -323,7 +360,7 @@ async fn a_person_answers_the_plan() {
     let ask = || {
         proposes(&stage, plan.clone(), None);
         let terminal = person::open(&stage, &["swarm", "Repair all"], &[("BLINKCODE_MODEL", MODEL)]);
-        terminal.wait_for("Start 3 tasks, at most $3.00? [y/N]").unwrap();
+        terminal.wait_for("Start 3 tasks all the same, at most $3.00? [y/N]").unwrap();
         terminal
     };
     let mut terminal = ask();
@@ -341,6 +378,31 @@ async fn a_person_answers_the_plan() {
     terminal.press(Key::Enter).unwrap();
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
     assert_eq!(stage.read("a/value"), "bad\n", "it waits for --apply");
+}
+
+/// F-0242 for a job that splits and is small all the same: the plan says that one agent does it about
+/// as soon, for less, and `--yes` starts nothing. The person can still have it.
+#[tokio::test]
+async fn a_job_that_one_agent_does_as_soon_is_left_to_one() {
+    let stage = three_broken().await;
+    let small = |name: &str| {
+        let mut part = part(name, &[]);
+        part["lines"] = json!(5);
+        part
+    };
+    let plan = json!([small("a"), small("b"), small("c")]);
+    proposes(&stage, plan.clone(), None);
+    let ended = as_it_is(&stage, &["Repair all", "--yes"]).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(1), 1), "{}", ended.stderr);
+    for words in ["One agent does this about as soon", "times the price", "blinkcode -p", "--anyway"] {
+        assert!(ended.stderr.contains(words), "{words} is missing in {}", ended.stderr);
+    }
+
+    proposes(&stage, plan, None);
+    ["a", "b", "c"].iter().for_each(|name| repairs(&stage, name));
+    review_finds_nothing(&stage);
+    let ended = as_it_is(&stage, &["Repair all", "--yes", "--anyway"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
 }
 
 /// F-0242
@@ -437,7 +499,7 @@ async fn a_swarm_goes_on_after_the_limit_and_a_new_start() {
     assert!(end["cost_usd"].as_f64().unwrap() > 0.85, "what it cost before still counts");
 }
 
-/// F-0245: what would be lost is said first, and after a yes nothing of it is left.
+/// F-0245, AGENT-164: what would be lost is said first, and after a yes nothing of it is left.
 #[tokio::test]
 async fn a_result_is_thrown_away_only_after_a_yes() {
     let stage = three_broken().await;
@@ -454,4 +516,29 @@ async fn a_result_is_thrown_away_only_after_a_yes() {
     let ended = swarm(&stage, &["--discard", "--yes", "--resume", session]).await;
     assert_eq!((ended.code, std::fs::read_dir(&homes).unwrap().count()), (Some(0), 0), "{}", ended.stderr);
     assert_eq!(stage.read("a/value"), "bad\n");
+}
+
+/// When nobody can repair what was found, that is the first thing the person reads: what is wrong, and
+/// that the parts that landed can still be taken.
+#[tokio::test]
+async fn what_nobody_could_repair_is_said_plainly() {
+    let stage = three_broken().await;
+    proposes(&stage, json!([part("a", &[]), part("b", &[])]), Some("grep -q good c/value"));
+    ["a", "b"].iter().for_each(|name| repairs(&stage, name));
+    let found =
+        json!({"findings": [{"place": "c/value:1", "problem": "It still says bad."}], "summary": "One."});
+    stage.model.answer_to(REVIEWER, Reply::tool_calls(&[("f1", "ReportFindings", found)]));
+    does(&stage, "repairs", (0..4).map(|_| Reply::text("I can't.")));
+    let ended = swarm(&stage, &["Repair all", "--yes"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    let said = &ended.stdout;
+    assert!(said.starts_with("Not finished: 2 of 3 landed, failed: repairs"), "{said}");
+    for words in ["This is still wrong", "c/value:1: It still says bad.", "You can take them as they are"] {
+        assert!(said.contains(words), "{words} is missing in {said}");
+    }
+    assert!(
+        ended.stderr.contains("This folder is unchanged. Next: blinkcode swarm --apply"),
+        "{}",
+        ended.stderr
+    );
 }

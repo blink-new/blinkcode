@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     mem::take,
+    path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -16,7 +17,7 @@ use std::{
 
 use blinkcode_api::{AgentRequest, Isolation, Tool, ToolError, ToolOutput};
 use blinkcode_models::estimate_tokens;
-use blinkcode_protocol::{Effort, EventBody, Message, Part, PermissionMode, TurnOutcome};
+use blinkcode_protocol::{Effort, ErrorKind, EventBody, Message, Part, PermissionMode, TurnOutcome};
 use serde_json::json;
 use tokio::{
     sync::{Notify, Semaphore},
@@ -184,6 +185,12 @@ pub(crate) struct Crew {
 pub(crate) struct Order {
     pub kind: AgentDefinition,
     pub prompt: String,
+    /// Files put behind the prompt, as if it had read them. A rule against one still counts.
+    pub shows: Vec<PathBuf>,
+    /// What it hears before the last step it has, in place of the usual words.
+    pub last_word: Option<String>,
+    /// Whatever it left running ends with its work, however that ended, and nobody waits for it.
+    pub takes_along: bool,
     /// A few words for the screen. Empty shows the name of the kind.
     pub title: String,
     /// Wins over the model of the kind.
@@ -261,6 +268,7 @@ struct Report {
     /// The last answer of the agent, as it is.
     words: String,
     error: Option<String>,
+    kind: Option<ErrorKind>,
     by_person: bool,
 }
 
@@ -272,7 +280,15 @@ impl Report {
     fn failed(text: String) -> Self {
         let error = Some(text.clone());
         let shown = text.clone();
-        Self { text, shown, outcome: TurnOutcome::Failed, words: String::new(), error, by_person: false }
+        Self {
+            text,
+            shown,
+            outcome: TurnOutcome::Failed,
+            words: String::new(),
+            error,
+            kind: None,
+            by_person: false,
+        }
     }
 }
 
@@ -546,6 +562,9 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             skill: Some(skill),
+            shows: Vec::new(),
+            last_word: None,
+            takes_along: false,
             counted: true,
             stop: lock(&self.turn).clone(),
         })
@@ -589,6 +608,9 @@ impl AgentHost {
             tools: Vec::new(),
             heard: None,
             skill,
+            shows: Vec::new(),
+            last_word: None,
+            takes_along: false,
             counted: true,
             stop: CancellationToken::new(),
         };
@@ -611,8 +633,22 @@ impl AgentHost {
     ) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, skill, counted, stop } =
-            order;
+        let Order {
+            kind,
+            prompt: words,
+            title,
+            model,
+            place,
+            opening,
+            tools,
+            heard,
+            skill,
+            counted,
+            stop,
+            shows,
+            last_word,
+            takes_along,
+        } = order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -656,6 +692,9 @@ impl AgentHost {
             host.place = place;
             host.purses = purses;
             host.heard = Mutex::new(heard);
+            host.shows = Mutex::new(shows);
+            host.last_word = last_word;
+            host.takes_along = takes_along;
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
@@ -953,6 +992,10 @@ impl AgentHost {
             *lock(&host.turn) = turn.clone();
             let outcome = agent.turn(turn).await;
             agent.say_end();
+            if host.takes_along {
+                host.end_background().await;
+                return outcome;
+            }
             if outcome != TurnOutcome::Done || lock(&host.background).is_empty() {
                 return outcome;
             }
@@ -1037,7 +1080,8 @@ impl AgentHost {
         let why = if outcome == TurnOutcome::Done { "ask it more" } else { "go on with it" };
         text.push_str(&format!("\n\nTo {why}, call Task with `resume` set to {id}. It remembers its work."));
         let error = agent.last_error.clone().filter(|_| has_error);
-        Report { text, shown, outcome, words, error, by_person }
+        let kind = agent.last_kind.filter(|_| outcome == TurnOutcome::Failed);
+        Report { text, shown, outcome, words, error, kind, by_person }
     }
 
     /// Cuts a very long report in the middle, and takes the meaning out of our own marks in it.

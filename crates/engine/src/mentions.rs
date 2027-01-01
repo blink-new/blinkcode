@@ -17,6 +17,7 @@ use crate::{
     agent::from_program,
     crew::{TASK, defang},
     host::AgentHost,
+    lock,
     record::SKILL,
 };
 
@@ -181,7 +182,7 @@ impl AgentHost {
             let (cwd, home) = (self.place.cwd.clone(), std::env::home_dir());
             let place = spawn_blocking(move || look(&cwd, home.as_deref(), &mention)).await.ok().flatten();
             let parts = match place {
-                Some((Place::File(path), _)) => self.attach_read("file", &path, None, false).await,
+                Some((Place::File(path), _)) => self.attach_read("file", &path, &path, None, false).await,
                 Some((Place::Folder(_), _)) => Err(LATER.into()),
                 _ => Err("It isn't there.".into()),
             };
@@ -190,6 +191,18 @@ impl AgentHost {
             }));
         }
         attached
+    }
+
+    /// The files that whoever started this agent already knows it needs. They count as read. One
+    /// that can't be shown is left out, and the agent hears why when it asks for it.
+    pub async fn show_files(self: &Arc<Self>) -> Vec<Part> {
+        let wanted = std::mem::take(&mut *lock(&self.shows));
+        let mut shown = Vec::new();
+        for path in wanted {
+            let name = path.strip_prefix(&self.place.cwd).unwrap_or(&path);
+            shown.extend(self.attach_read("file", &path, name, None, false).await.unwrap_or_default());
+        }
+        shown
     }
 
     async fn attach(self: &Arc<Self>, mention: &Mention) -> Result<Vec<Part>, String> {
@@ -202,8 +215,12 @@ impl AgentHost {
         });
         let (place, is_missing) = place.await.map_err(|error| error.to_string())?;
         match place {
-            Some((Place::File(path), lines)) => return self.attach_read("file", &path, lines, true).await,
-            Some((Place::Folder(path), _)) => return self.attach_read("folder", &path, None, true).await,
+            Some((Place::File(path), lines)) => {
+                return self.attach_read("file", &path, &path, lines, true).await;
+            }
+            Some((Place::Folder(path), _)) => {
+                return self.attach_read("folder", &path, &path, None, true).await;
+            }
             Some((Place::Other, _)) => return Err("It is a device, a pipe or a socket, not a file.".into()),
             None => {}
         }
@@ -235,13 +252,14 @@ impl AgentHost {
         self: &Arc<Self>,
         what: &str,
         path: &Path,
+        name: &Path,
         lines: Option<(u64, u64)>,
         by_person: bool,
     ) -> Result<Vec<Part>, String> {
         let tool =
             self.tools.take("Read").map_err(|_| "The tool that reads files is switched off.".to_owned())?;
         let mut input = json!({"file_path": path});
-        let mut label = format!("{what}=\"{}\"", path.display());
+        let mut label = format!("{what}=\"{}\"", name.display());
         if let Some((first, last)) = lines {
             if first == 0 || last < first {
                 return Err(format!("Lines {first} to {last} are no lines. Write #20-45."));

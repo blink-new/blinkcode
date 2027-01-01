@@ -10,9 +10,10 @@ use std::{
 
 use blinkcode_config::{Config, MemoryScope, Options, Paths, Trust};
 use blinkcode_store::{ProjectId, Store};
+use blinkcode_swarm::{Left, delete_home, left_in};
 use blinkcode_tui::{count_prompts, forget_prompts};
 
-use crate::{account::Failure, exit::Exit, out};
+use crate::{account::Failure, exit::Exit, out, session::swarm_homes};
 
 #[derive(clap::Args)]
 pub struct Arguments {
@@ -35,6 +36,8 @@ struct Saved {
     /// The folders sessions were started in: the project's own and those inside it.
     places: Vec<(ProjectId, PathBuf)>,
     notes: PathBuf,
+    /// Swarms that worked for the project, with their copies of it.
+    swarms: Vec<Left>,
 }
 
 pub fn run(arguments: &Arguments) -> Exit {
@@ -134,7 +137,17 @@ impl Saved {
         });
         places.sort_by(|a, b| a.1.cmp(&b.1));
         let notes = config.memory(MemoryScope::Project).folder().to_owned();
-        Ok(Self { paths, main, store, places, notes })
+        let sessions: Vec<String> =
+            places.iter().flat_map(|(id, _)| store.sessions_of(id)).map(|id| id.to_string()).collect();
+        let mut swarms = left_in(&swarm_homes(&paths.data, None));
+        // The session of one can be gone already, but not the project it was for.
+        swarms.retain(|swarm| {
+            let project = real(&swarm.project);
+            sessions.contains(&swarm.session)
+                || project == main
+                || places.iter().any(|(_, place)| real(place) == project)
+        });
+        Ok(Self { paths, main, store, places, notes, swarms })
     }
 
     fn history(&self) -> PathBuf {
@@ -158,6 +171,19 @@ impl Saved {
                 list.extend(files.map(|files| format!("Files: {}", files.display())));
             }
         }
+        let swarms: Vec<&Left> = self.swarms.iter().filter(|swarm| swarm.folder.exists()).collect();
+        if !swarms.is_empty() {
+            let holding = swarms.iter().filter(|swarm| swarm.holds_work()).count();
+            let more = if holding > 0 {
+                format!(". With work that was never applied: {holding}")
+            } else {
+                String::new()
+            };
+            list.push(format!(
+                "Copies of the project in which a swarm worked, with all that is in them: {}{more}",
+                swarms.len()
+            ));
+        }
         if self.notes.exists() {
             list.push(format!("Notes: {}", self.notes.display()));
         }
@@ -177,6 +203,18 @@ impl Saved {
         let mut trouble = Vec::new();
         for (id, _) in &self.places {
             trouble.extend(self.store.erase_project(id).err().map(|error| error.to_string()));
+        }
+        let open: Vec<String> = self
+            .places
+            .iter()
+            .flat_map(|(id, _)| self.store.sessions_of(id))
+            .map(|id| id.to_string())
+            .collect();
+        // One whose session is open in another program may be at work.
+        for swarm in self.swarms.iter().filter(|swarm| !open.contains(&swarm.session)) {
+            if swarm.folder.exists() {
+                trouble.extend(delete_home(&swarm.folder).err());
+            }
         }
         let mut note = |result: io::Result<()>| match result {
             Err(error) if error.kind() != io::ErrorKind::NotFound => trouble.push(error.to_string()),

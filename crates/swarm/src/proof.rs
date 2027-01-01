@@ -91,6 +91,114 @@ pub fn tests_gone(changes: &[Edited<'_>]) -> Option<String> {
     (!found.is_empty()).then(|| found.join(", and "))
 }
 
+/// Files that decide which tests run, and how: settings, builds, and what a test program loads first.
+const SETTINGS: &[&str] = &[
+    "package.json",
+    "pnpm-workspace.yaml",
+    "turbo.json",
+    "nx.json",
+    "deno.json",
+    "bunfig.toml",
+    "tsconfig.json",
+    "pyproject.toml",
+    "pytest.ini",
+    "setup.cfg",
+    "setup.py",
+    "tox.ini",
+    "noxfile.py",
+    "conftest.py",
+    "cargo.toml",
+    "build.rs",
+    "nextest.toml",
+    "go.mod",
+    "makefile",
+    "gnumakefile",
+    "cmakelists.txt",
+    "meson.build",
+    "justfile",
+    "taskfile.yml",
+    "gemfile",
+    "rakefile",
+    ".rspec",
+    "spec_helper.rb",
+    "rails_helper.rb",
+    "mix.exs",
+    "composer.json",
+    "phpunit.xml",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "directory.build.props",
+];
+/// The same with any ending, such as `vitest.setup.ts`.
+const SETTINGS_OF_ANY_KIND: [&str; 4] = [".mocharc", "vitest.workspace.", "vitest.setup.", "jest.setup."];
+const FOLDERS_OF_TESTS: [&str; 5] = ["test", "tests", "__tests__", "spec", "specs"];
+
+/// Programs that run the file they are given.
+const RUN_A_FILE: [&str; 12] =
+    ["sh", "bash", "zsh", "dash", "python", "python3", "node", "deno", "bun", "tsx", "ruby", "perl"];
+/// Words before the real command.
+const BEFORE: [&str; 7] = ["env", "time", "nice", "timeout", "exec", "sudo", "run"];
+
+/// Of the changed files, those that decide what a check does: a script it runs, or a setting of the
+/// programs that run tests. Whoever changes one can make any check pass. The tests themselves are looked
+/// after by [`tests_gone`], and a file that a check only reads is the work itself.
+pub(crate) fn steering<'a>(check: &str, changed: impl Iterator<Item = &'a str>) -> Vec<String> {
+    let runs = run_by(check);
+    let decides = |path: &str| {
+        let path = path.to_lowercase();
+        let name = path.rsplit('/').next().unwrap_or_default();
+        // `vitest.config.ts`, `jest.config.js`, and whatever else calls itself so.
+        let folder = path.rsplit('/').nth(1).unwrap_or_default();
+        let is_setting = SETTINGS.contains(&name)
+            || name.contains(".config.")
+            || SETTINGS_OF_ANY_KIND.iter().any(|start| name.starts_with(start))
+            || name.ends_with(".csproj")
+            || folder == ".cargo" && matches!(name, "config" | "config.toml")
+            || FOLDERS_OF_TESTS.contains(&folder) && name.starts_with("setup.");
+        // A command that first goes into a folder names the script from there.
+        let is_run = || runs.iter().any(|file| path == *file || path.ends_with(&format!("/{file}")));
+        is_setting || is_for_checking(&path, name) && is_run()
+    };
+    changed.filter(|path| decides(path)).map(str::to_owned).collect()
+}
+
+/// The files that the commands of a line run, as far as its words tell.
+fn run_by(check: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for command in check.split(|letter: char| "\n;&|()'\"`".contains(letter)) {
+        let words = command.split_whitespace().skip_while(|word| {
+            word.contains('=') || BEFORE.contains(word) || word.chars().all(|letter| letter.is_ascii_digit())
+        });
+        let mut words = words.map(|word| word.trim_start_matches("./").to_lowercase());
+        let Some(program) = words.next() else { continue };
+        let name = program.rsplit('/').next().unwrap_or_default();
+        if RUN_A_FILE.contains(&name) {
+            found.extend(words.find(|word| !word.starts_with('-') && !BEFORE.contains(&word.as_str())));
+        } else {
+            found.push(program);
+        }
+    }
+    found
+}
+
+/// A script of a shell, or a program whose name or folder says that it checks something. A file of
+/// tests is none, and any other program that a check runs is what the check is about.
+fn is_for_checking(path: &str, name: &str) -> bool {
+    let (stem, kind) = name.rsplit_once('.').unwrap_or((name, ""));
+    let is_shell = matches!(kind, "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat" | "cmd");
+    let holds_tests =
+        stem.starts_with("test_") || [".test", ".spec", "_test"].iter().any(|end| stem.ends_with(end));
+    if holds_tests && !is_shell {
+        return false;
+    }
+    let holds_checks =
+        |folder: &str| FOLDERS_OF_TESTS.contains(&folder) || matches!(folder, "scripts" | "ci" | "tools");
+    is_shell
+        || path.split('/').rev().skip(1).any(holds_checks)
+        || ["test", "check", "verify", "spec"].iter().any(|word| name.contains(word))
+}
+
 fn tests(count: usize) -> String {
     if count == 1 { "1 test".into() } else { format!("{count} tests") }
 }
@@ -113,6 +221,63 @@ fn is_test_file(path: &str) -> bool {
 #[cfg(test)]
 mod tests_of_proof {
     use super::*;
+
+    #[test]
+    fn what_decides_a_check_is_known_by_name() {
+        let found = |check: &str, changed: &[&str]| steering(check, changed.iter().copied());
+        let own = ["src/a.py", "tests/test_a.py", "docs/a.md"];
+        assert_eq!(found("python -m pytest -q tests/test_a.py", &own), [""; 0]);
+        assert_eq!(found("node --test tests/a.test.js", &["src/a.js", "tests/a.test.js"]), [""; 0]);
+        assert_eq!(found("python -m pytest tests", &["tests/conftest.py"]), ["tests/conftest.py"]);
+        assert_eq!(found("sh a/test.sh", &["a/test.sh", "a/value"]), ["a/test.sh"]);
+        assert_eq!(found("cd web && ./check.sh", &["web/check.sh", "check.shx"]), ["web/check.sh"]);
+        assert_eq!(found("python tests/run_all.py --fast", &["tests/run_all.py"]), ["tests/run_all.py"]);
+        assert_eq!(found("bash -c 'scripts/ci.sh|tail'", &["scripts/ci.sh"]), ["scripts/ci.sh"]);
+        for setting in
+            ["package.json", "web/vitest.config.ts", "pyproject.toml", "crates/a/Cargo.toml", "Makefile"]
+        {
+            assert_eq!(found("npm test", &["src/a.js", setting]), [setting]);
+        }
+        for setting in [
+            "setup.py",
+            "crates/a/build.rs",
+            ".cargo/config",
+            ".cargo/config.toml",
+            "go.mod",
+            "mix.exs",
+            "CMakeLists.txt",
+            "meson.build",
+            "src/App/App.csproj",
+            "Directory.Build.props",
+            "turbo.json",
+            "nx.json",
+            "pnpm-workspace.yaml",
+            "vitest.workspace.ts",
+            "jest.setup.js",
+            "web/vitest.setup.ts",
+            "test/setup.ts",
+            "src/__tests__/setup.js",
+            "spec/spec_helper.rb",
+            "spec/rails_helper.rb",
+        ] {
+            assert_eq!(found("make test", &["src/a.rs", setting]), [setting]);
+        }
+        let work =
+            ["a.go", "a_test.go", "src/config.rs", "src/setup.ts", "app/config", "tests/setup_test.go"];
+        assert_eq!(found("go test ./...", &work), [""; 0]);
+        // What a check reads, and a program that it tries out, are the work itself.
+        assert_eq!(found("grep -q good a/check.txt", &["a/check.txt"]), [""; 0]);
+        assert_eq!(found("python src/hello.py | grep hi", &["src/hello.py"]), [""; 0]);
+        assert_eq!(
+            found("CI=1 timeout 60 node tools/verify.mjs", &["tools/verify.mjs"]),
+            ["tools/verify.mjs"]
+        );
+        assert_eq!(found("bash -e -u", &["a.sh"]), [""; 0]);
+        assert_eq!(
+            found("python tests/test_a.py && node b.test.js", &["tests/test_a.py", "b.test.js"]),
+            [""; 0]
+        );
+    }
 
     #[test]
     fn the_patterns_can_be_read() {

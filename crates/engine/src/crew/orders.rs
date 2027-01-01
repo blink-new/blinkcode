@@ -2,7 +2,7 @@
 
 use std::{path::Path, pin::Pin, sync::Arc};
 
-use blinkcode_protocol::{Access, TurnOutcome};
+use blinkcode_protocol::{Access, ErrorKind, TurnOutcome};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
@@ -22,6 +22,7 @@ pub(crate) struct Done {
     pub words: String,
     /// Why it failed.
     pub error: Option<String>,
+    pub kind: Option<ErrorKind>,
     /// The person stopped this agent, not whoever gave the order.
     pub by_person: bool,
     /// What it has cost since it was started, with the agents it started itself.
@@ -107,6 +108,7 @@ impl AgentHost {
                 outcome: report.outcome,
                 words: report.words,
                 error: report.error,
+                kind: report.kind,
                 by_person: report.by_person,
                 cost_usd,
             }

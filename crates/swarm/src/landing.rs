@@ -6,7 +6,12 @@ use blinkcode_protocol::{
 };
 use tokio_util::sync::CancellationToken;
 
-use crate::{Change, Claim, Crew, Home, Mode, Place, proof::Edited, tests_gone};
+use crate::{
+    Change, Claim, Crew, Home, Mode, Place,
+    home::with_room,
+    proof::{Edited, steering},
+    tests_gone,
+};
 
 /// Files larger than this have no tests in them that anybody wrote.
 const LARGEST_TEST: usize = 2 << 20;
@@ -22,12 +27,17 @@ pub(crate) enum Landing {
         commit: Option<String>,
         files: FileCount,
         check: Option<Check>,
+        /// Files it changed that decide what the check runs, so the check proves nothing.
+        steers: Vec<String>,
     },
     /// The next in line tries, with this reason and what was printed.
     Returned {
         reason: String,
         output: String,
     },
+    /// Its check wanted a port that somebody else had. That can be another worker, where all commands of
+    /// this computer share its ports, and says nothing about the work.
+    PortTaken,
     /// Something is wrong that no worker can repair.
     Trouble(String),
     Stopped,
@@ -41,6 +51,10 @@ pub(crate) struct Try<'a> {
     /// The copy with the work.
     pub copy: String,
     pub result: Place,
+    /// There is a check of the whole, which decides where the one of a task can't.
+    pub has_whole: bool,
+    /// Nobody else is at work, so a port that is taken is no excuse.
+    pub is_alone: bool,
     pub stop: &'a CancellationToken,
 }
 
@@ -50,9 +64,17 @@ pub(crate) async fn on_disk<T: Send + 'static>(
     work: impl FnOnce(&Home) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let home = std::sync::Arc::clone(home);
-    tokio::task::spawn_blocking(move || work(&home))
+    tokio::task::spawn_blocking(move || work(&home).map_err(|why| with_room(home.folder(), why)))
         .await
         .unwrap_or_else(|_| Err("Something broke inside Blink Code while it worked with files.".into()))
+}
+
+/// Whether a program says that it could not have the port it wanted.
+fn wants_a_taken_port(output: &str) -> bool {
+    output.lines().map(str::to_ascii_lowercase).any(|line| {
+        line.contains("eaddrinuse")
+            || line.contains("already in use") && (line.contains("address") || line.contains("port "))
+    })
 }
 
 impl Try<'_> {
@@ -78,6 +100,16 @@ impl Try<'_> {
                 return Ok(Landing::Returned { reason, output: String::new() });
             }
         }
+        let changed = work.changes.iter().map(|change| change.path.as_str());
+        let steers = self.task.check.as_deref().map(|check| steering(check, changed)).unwrap_or_default();
+        if !steers.is_empty() && !self.has_whole {
+            let reason = format!(
+                "it changed {}, which decides what its own check runs, so nothing proves the work. Put that back \
+                 as it was. If it is part of the task, say so in your last message",
+                listed(&steers)
+            );
+            return Ok(Landing::Returned { reason, output: String::new() });
+        }
         let Some(commit) = work.commit else { return self.prove(None, FileCount::default()).await };
         let copy = self.copy.clone();
         let brought = on_disk(self.home, move |home| {
@@ -95,7 +127,15 @@ impl Try<'_> {
         })
         .await?;
         match brought {
-            Ok((landed, files)) => self.prove(Some(landed), files).await,
+            Ok((landed, files)) => {
+                let mut end = self.prove(Some(landed), files).await?;
+                if let Landing::Landed { steers: found, check, .. } = &mut end
+                    && !steers.is_empty()
+                {
+                    (*found, *check) = (steers, None);
+                }
+                Ok(end)
+            }
             Err(conflict) => Ok(Landing::Returned {
                 reason: format!(
                     "it collides with work that landed before it, in {}. Both sides stand in the file now, \
@@ -156,6 +196,7 @@ impl Try<'_> {
                             "The check `{command}` can't run here (exit code {code}): {}",
                             ran.output.trim().lines().last().unwrap_or_default()
                         )),
+                        Some(_) if !self.is_alone && wants_a_taken_port(&ran.output) => Landing::PortTaken,
                         Some(code) => Landing::Returned {
                             reason: format!(
                                 "its check, `{command}`, ended with exit code {code} on the joined result"
@@ -196,7 +237,25 @@ impl Try<'_> {
             None => home.undo(),
         })
         .await?;
-        Ok(Landing::Landed { commit, files, check })
+        Ok(Landing::Landed { commit, files, check, steers: Vec::new() })
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_taken_port_is_told_from_other_failures() {
+    for says in [
+        "OSError: [Errno 48] Address already in use",
+        "Error: listen EADDRINUSE: address already in use :::3000",
+        "x\nError: That port is already in use.",
+        "Port 5173 is already in use",
+    ] {
+        assert!(wants_a_taken_port(says), "{says}");
+    }
+    for says in
+        ["", "error: the name `port` is defined twice", "the name a is already in use", "port 1 is closed"]
+    {
+        assert!(!wants_a_taken_port(says), "{says}");
     }
 }
 

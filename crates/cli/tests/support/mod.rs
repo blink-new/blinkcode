@@ -5,6 +5,8 @@
 
 pub mod calls;
 pub mod person;
+#[cfg(unix)]
+pub mod swarm;
 pub mod window;
 
 use std::{path::PathBuf, process::Stdio, time::Duration};

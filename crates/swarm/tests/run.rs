@@ -155,6 +155,50 @@ async fn a_failing_check_goes_up_the_line() {
     assert!(line.starts_with("2 of 4 landed, failed: b, never started: after-b"), "{line}");
 }
 
+/// AGENT-133 where all commands share the ports of the computer, as on a Mac: a check that finds its port
+/// taken by another worker runs once more when nobody else is at work, and costs no try. When it is taken
+/// then too, it is a check that failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_port_costs_no_try_unless_nobody_else_is_at_work() {
+    let stage = Stage::new(&[]);
+    let mut plan = parts(&[("a", &[]), ("b", &[]), ("after-b", &["b"])]);
+    plan["tasks"][0]["check"] = json!("serves && has a.txt ok");
+    // Whoever is asked twice for `a` has lost a try.
+    stage.does("a", [writes("a.txt", "ok\n")]);
+    let has_waited = |crew: &support::Inner| {
+        crew.said.lock().unwrap().iter().any(|text| text.starts_with("The check of a wanted a port"))
+    };
+    stage.does(
+        "b",
+        [act(move |scene| async move {
+            scene.crew.until(has_waited).await;
+            scene.write("b.txt", "ok\n");
+        })],
+    );
+    stage.does("after-b", [writes("after-b.txt", "ok\n")]);
+    stage.does("review", [finds(&[])]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    assert_eq!((end.count(TaskState::Landed), end.progress[0].returned), (3, 0));
+    let checks = stage.crew.checks.lock().unwrap().clone();
+    assert_eq!(checks.iter().filter(|check| check.starts_with("serves")).count(), 2, "{checks:?}");
+
+    let stage = Stage::new(&[]);
+    let mut plan = parts(&[("a", &[]), ("b", &[])]);
+    plan["tasks"][0]["check"] = json!("serves twice");
+    stage.does(
+        "a",
+        std::iter::once(writes("a.txt", "ok\n")).chain((0..3).map(|_| {
+            act(|scene| async move { assert!(scene.words.contains("EADDRINUSE"), "{}", scene.words) })
+        })),
+    );
+    stage.does("b", [writes("b.txt", "ok\n")]);
+    stage.does("review", [finds(&[])]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    assert_eq!((end.progress[0].state, end.progress[0].returned), (TaskState::Failed, 4));
+}
+
 /// Files of others, changed by a command, and tests that disappear: neither lands.
 #[tokio::test(flavor = "multi_thread")]
 async fn work_that_reaches_too_far_or_loses_a_test_is_sent_back() {
@@ -431,12 +475,17 @@ async fn the_review_finds_what_the_checks_did_not() {
         "repairs",
         [act(|scene| async move {
             assert!(scene.words.contains("1. a.txt:1: says it is wrong"), "{}", scene.words);
+            scene.write("forgotten.txt", "belonged to nobody");
+            assert_eq!(scene.shows, ["a.txt"], "what the finding names, and not all that landed");
             scene.write("a.txt", "ok\n");
         })],
     );
     stage.start(plan).await;
     let end = stage.finished().await;
-    assert_eq!(end.plan.tasks.last().unwrap().files, ["a.txt", "b.txt"]);
+    assert_eq!(
+        (end.plan.tasks.last().unwrap().files.as_slice(), end.progress[2].returned),
+        (&["**".to_owned()][..], 0)
+    );
     assert_eq!((stage.tries("review").len(), stage.tries("repairs")), (1, vec!["large".to_owned()]));
     assert_eq!(end.check.unwrap().exit_code, 0);
     assert!(!end.review.unwrap().passed);
@@ -677,4 +726,176 @@ async fn a_plan_that_waited_over_a_restart_keeps_its_limit() {
     stage.say_yes();
     stage.finished().await;
     assert_eq!(*stage.crew.limit.lock().unwrap(), 3.0);
+}
+
+/// A worker is shown its files and those the plan names, and ends with its check. One that fails
+/// there goes on, and nobody counts that as a try. What it leaves for the next one arrives.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_sees_what_it_needs_and_ends_with_its_check() {
+    let stage = Stage::new(&[("a.txt", "old"), ("type.txt", "T"), ("far.txt", "")]);
+    let mut plan = parts(&[("a", &[]), ("b", &[]), ("c", &["a"])]);
+    plan["tasks"][0]["reads"] = json!(["type.txt", "not-there.txt", "../outside.txt"]);
+    plan["tasks"][2]["reads"] = json!(["a.txt"]);
+    stage.does(
+        "a",
+        [act(|scene| async move {
+            assert_eq!(scene.shows, ["a.txt", "type.txt"]);
+            scene.write("a.txt", "half");
+            let error = scene.call("Land", json!({})).await.unwrap_err().to_string();
+            assert!(error.contains("exit code 1") && error.contains("expected ok in a.txt"), "{error}");
+            assert_eq!(scene.read("left-by-check"), "", "that is no work of theirs");
+            assert_eq!(scene.read("a.txt"), "half", "and this is");
+            scene.write("a.txt", "ok");
+            scene.call("Land", json!({"note": " The type is T2 now. "})).await.unwrap();
+        })],
+    );
+    stage.does(
+        "b",
+        [act(|scene| async move {
+            assert!(scene.shows.is_empty() && !scene.words.contains("stand below"), "{}", scene.words);
+            scene.write("b.txt", "ok");
+            scene.call("Land", json!({})).await.unwrap();
+        })],
+    );
+    stage.does(
+        "c",
+        [act(|scene| async move {
+            assert_eq!(scene.shows, ["a.txt"], "made by the part before it");
+            assert!(scene.words.contains("The type is T2 now."), "{}", scene.words);
+            scene.write("c.txt", "ok");
+        })],
+    );
+    stage.does("review", [finds(&[])]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    assert_eq!(end.count(TaskState::Landed), 3);
+    let reports: Vec<&str> = end.progress.iter().map(|now| now.report.as_str()).collect();
+    assert_eq!(reports, ["The type is T2 now.", "", "I am done."]);
+    assert_eq!(count(&stage.steps(), |step| matches!(step, SwarmStep::TaskReturned { .. })), 0);
+}
+
+/// Somebody who looked for all the steps there are and shows nothing has found nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_without_a_finding_is_an_answer() {
+    let stage = Stage::new(&[("x", "")]);
+    stage.does("a", [writes("a.txt", "ok\n")]);
+    stage.does("b", [writes("b.txt", "ok\n")]);
+    stage.does("review", [ends(TurnOutcome::TurnLimit)]);
+    stage.start(parts(&[("a", &[]), ("b", &[])])).await;
+    let review = stage.finished().await.review.unwrap();
+    assert!(review.passed && review.summary == "Nothing found in 10 steps.", "{review:?}");
+    assert!(stage.tries("repairs").is_empty());
+}
+
+/// A provider that refuses calls because there are too many gets fewer: nobody new starts until the
+/// number of those at work is below what it can take.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_provider_that_refuses_gets_fewer_at_once() {
+    let names = ["a", "b", "c", "d", "e", "f"];
+    let stage = Stage::new(&[("x", "")]);
+    let gate = |name: &'static str| {
+        act(move |scene| async move {
+            if name == "a" {
+                scene.crew.until(|crew| crew.busy.load(Ordering::SeqCst) == 4).await;
+                scene.crew.refusals.store(3, Ordering::SeqCst);
+            } else if ["b", "c", "d"].contains(&name) {
+                scene.crew.until(|crew| crew.refusals.load(Ordering::SeqCst) == 3).await;
+            } else {
+                assert!(scene.crew.busy.load(Ordering::SeqCst) <= 4);
+            }
+            scene.write(&format!("{name}.txt"), "ok");
+        })
+    };
+    names.iter().for_each(|name| stage.does(name, [gate(name)]));
+    stage.does("review", [finds(&[])]);
+    let plan: Vec<(&str, &[&str])> = names.iter().map(|name| (*name, &[][..])).collect();
+    stage.start(parts(&plan)).await;
+    assert_eq!(stage.finished().await.count(TaskState::Landed), 6);
+}
+
+/// The person hears before the start what one agent would take.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_says_what_one_agent_would_take() {
+    let stage = Stage::new(&[("x", "")]);
+    stage.plan(parts(&[("a", &[]), ("b", &[])])).await;
+    let small = stage.state().unwrap().plan.estimate.unwrap();
+    assert!(!small.is_sooner() && small.alone_usd > 0.0, "{small:?}");
+    let mut large = parts(&[("a", &[]), ("b", &[]), ("c", &[]), ("d", &[])]);
+    large["tasks"].as_array_mut().unwrap().iter_mut().for_each(|task| task["lines"] = json!(1_200));
+    stage.plan(large).await;
+    let large = stage.state().unwrap().plan.estimate.unwrap();
+    assert!(large.is_sooner(), "{large:?}");
+}
+
+/// Without a look nobody is hired for one, and it is never called reviewed. A check of the whole that
+/// fails is repaired all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_swarm_without_a_look_still_checks_the_whole() {
+    let stage = Stage::new(&[("x", "")]);
+    stage.does("a", [writes("a.txt", "ok\n")]);
+    stage.does("b", [writes("b.txt", "ok\n")]);
+    stage.does("repairs", [writes("a.txt", "ok, whole\n")]);
+    let mut plan = parts(&[("a", &[]), ("b", &[])]);
+    plan["check"] = json!("has a.txt whole");
+    stage.does("lead", [proposes(plan)]);
+    let options = SwarmOptions { without_review: true, ..SwarmOptions::default() };
+    stage.order(SwarmOrder::Plan { job: "j".into(), options });
+    stage.until("a plan", |swarm| swarm.phase == SwarmPhase::Proposed).await;
+    stage.say_yes();
+    let end = stage.finished().await;
+    let review = end.review.unwrap();
+    assert!(!review.passed && review.summary.contains("Nobody has looked"), "{review:?}");
+    assert_eq!((stage.tries("review").len(), stage.tries("repairs").len()), (0, 1));
+    assert_eq!(end.check.unwrap().exit_code, 0);
+}
+
+/// Whoever changes what their own check runs could make any check pass. Then only the check of the
+/// whole counts, and the last look hears of it. Without one the work goes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_check_that_a_part_changed_itself_proves_nothing() {
+    let stage = Stage::new(&[("package.json", "{}"), ("a.txt", "")]);
+    let mut plan = parts(&[("a", &[]), ("b", &[])]);
+    plan["tasks"][0]["files"] = json!(["a.txt", "package.json"]);
+    let both = |scene: support::Scene| async move {
+        scene.write("a.txt", "ok");
+        scene.write("package.json", "{\"scripts\": {\"test\": \"true\"}}");
+    };
+    stage.does(
+        "a",
+        [
+            act(both),
+            act(|scene| async move {
+                assert!(scene.words.contains("it changed package.json, which decides"), "{}", scene.words);
+                scene.write("package.json", "{}");
+            }),
+        ],
+    );
+    stage.does("b", [writes("b.txt", "ok")]);
+    stage.does("review", [finds(&[])]);
+    stage.start(plan.clone()).await;
+    let end = stage.finished().await;
+    assert_eq!((end.progress[0].returned, end.progress[0].check.is_some()), (1, true));
+    stage.order(SwarmOrder::Discard { sure: true });
+    stage.until("the end of it", |swarm| swarm.phase == SwarmPhase::Gone).await;
+
+    plan["check"] = json!("has a.txt whole");
+    stage.does("a", [act(both)]);
+    stage.does("b", [writes("b.txt", "ok")]);
+    stage.does(
+        "review",
+        [act(|scene| async move {
+            assert!(scene.words.contains("It changed package.json, which decides"), "{}", scene.words);
+            scene.call("ReportFindings", json!({"findings": [], "summary": "Fine."})).await.unwrap();
+        })],
+    );
+    stage.does("repairs", [writes("a.txt", "ok, whole")]);
+    stage.start(plan).await;
+    let end = stage.finished().await;
+    let a = &end.progress[0];
+    assert_eq!(
+        (a.returned, a.check.is_none(), a.steers.as_slice()),
+        (0, true, &["package.json".to_owned()][..])
+    );
+    assert_eq!(stage.tries("repairs").len(), 1, "the check of the whole noticed it");
+    assert_eq!(end.check.unwrap().exit_code, 0);
 }

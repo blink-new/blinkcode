@@ -25,9 +25,14 @@ const PATCH: usize = 120_000;
 const MARKS: [&str; 7] =
     ["board", "report", "output", "change", "program-note", "instructions", "system-reminder"];
 
-pub fn for_lead(job: &str, check: Option<&str>, root: &Path) -> String {
+pub fn for_lead(job: &str, check: Option<&str>, root: &Path, writers: u32) -> String {
     let mut text = format!("{LEAD}\n<job>\n{job}\n</job>\n");
     let _ = write!(text, "\nThe root of the project, from which files are named: {}\n", root.display());
+    let _ = write!(
+        text,
+        "\nUp to {writers} workers write at the same time. Parts of about the same size end together, and fewer parts \
+         than that leave places empty.\n"
+    );
     if let Some(check) = check {
         let _ = write!(text, "\nThe person names the command that proves the whole: `{check}`\n");
     }
@@ -40,6 +45,7 @@ pub fn for_worker(
     task: &SwarmTask,
     place: &Place,
     begun: bool,
+    is_shown: bool,
     problem: Option<&(String, String)>,
     said: &[String],
 ) -> String {
@@ -75,6 +81,9 @@ pub fn for_worker(
     }
     if task.writes() {
         let _ = writeln!(text, "Your files: {}", task.files.join(", "));
+        if is_shown {
+            text.push_str("Those that are there, and others you need, stand below as they are now.\n");
+        }
     } else {
         text.push_str("You change no file. What you find goes into your report.\n");
     }
@@ -104,10 +113,22 @@ pub fn sent_back(reason: &str, output: &str) -> String {
     let what = if output.trim().is_empty() { String::new() } else { quote("output", output, OUTPUT) };
     format!(
         "Your work did not land: {reason}.\n{what}What others landed meanwhile may be in your copy now, with your \
-         work on top, so read a file again before you change it. Find the cause, repair it, and run your check \
-         again."
+         work on top, so read a file again before you change it. Find the cause, repair it, and call Land in the \
+         same step."
     )
 }
+
+/// For a worker whose check fails in its own copy.
+pub fn check_failed(check: &str, how: &str, output: &str) -> String {
+    format!(
+        "Your check `{check}` {how}, so your part isn't done.\n{}Repair the cause and call Land again, in the same \
+         step.",
+        quote("output", output, OUTPUT)
+    )
+}
+
+/// Before the last step of whoever looks at the whole.
+pub const LAST_LOOK: &str = "This is your last step. Call ReportFindings now, with what you can show. An empty list is a good answer.";
 
 pub const GO_ON: &str =
     "You were stopped before you were done, and nothing of your work is lost. Go on where you were.";
@@ -121,6 +142,13 @@ pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i
             _ => "is missing",
         };
         let _ = write!(text, "\n## {} ({state})\n{}\n", task.name, task.goal);
+        if !progress.steers.is_empty() {
+            let files = progress.steers.join(", ");
+            let _ = writeln!(
+                text,
+                "It changed {files}, which decides what its own check runs. Look there first."
+            );
+        }
         if progress.state == TaskState::Landed && !progress.report.is_empty() {
             let _ = write!(text, "Its worker says:\n{}", quote("report", &progress.report, REPORT));
         }
@@ -142,7 +170,8 @@ pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i
 pub fn repairs(findings: &[String]) -> String {
     let mut text = String::from(
         "All parts have landed, and a look at the whole found this. Repair each one, with a test where one \
-         can show it. If something is no mistake, leave it and say why in your report.\n",
+         can show it. If something is no mistake, leave it and say why in your report. Nobody else is at work \
+         now, so you may change any file.\n",
     );
     for (n, finding) in findings.iter().enumerate() {
         let _ = writeln!(text, "{}. {finding}", n + 1);
@@ -215,7 +244,7 @@ mod tests {
         let swarm = swarm();
         let words = |at: usize| {
             let task = &swarm.plan.tasks[at];
-            for_worker(&swarm, task, &place(&task.name), false, None, &[])
+            for_worker(&swarm, task, &place(&task.name), false, true, None, &[])
         };
         let (a, b) = (words(0), words(1));
         let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();

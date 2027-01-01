@@ -243,7 +243,8 @@ pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> R
     if status.success() {
         return Ok(out);
     }
-    let why: String = clean(String::from_utf8_lossy(&err).trim()).chars().take(600).collect();
+    let said = String::from_utf8_lossy(&err).trim().lines().collect::<Vec<_>>().join(" ");
+    let why: String = clean(&said).chars().take(600).collect();
     let is_silent = out.is_empty() && err.is_empty();
     // Without a code a signal ended it. That is no answer either.
     Err(Failed { code: status.code(), is_silent, why: format!("Git could not do it: {why}") })

@@ -87,6 +87,10 @@ fn the_session_used_last_is_found_when_its_program_was_killed() {
         // As the next start of the program finds it.
         let store = Store::open(&data).unwrap();
         fs::copy(file(&killed, &old), file(&store, &old)).unwrap();
+        // Without its index the files' times decide. A disk's clock goes in steps, and all copies were made within one.
+        let written = fs::File::options().append(true).open(file(&store, &old)).unwrap();
+        written.set_modified(std::time::SystemTime::now() + Duration::from_secs(1)).unwrap();
+        drop(written);
         assert_eq!(
             store.latest(&project).unwrap().unwrap().id,
             old,

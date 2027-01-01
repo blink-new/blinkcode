@@ -6,130 +6,11 @@
 
 mod support;
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use blinkcode_testkit::Reply;
 use serde_json::{Value, json};
-use support::*;
-use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
-    process::{Child, ChildStdin, ChildStdout},
-};
-
-const TALK: [&str; 5] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json"];
-const LEAD: &str = "You split one large job";
-const REVIEWER: &str = "You are the first to see it as a whole";
-
-/// The program, spoken to line by line.
-struct Program {
-    child: Child,
-    stdin: ChildStdin,
-    lines: Lines<BufReader<ChildStdout>>,
-    seen: Vec<Value>,
-}
-
-impl Program {
-    fn start(stage: &Stage, more: &[&str]) -> Self {
-        let mut command = stage.command(&[&TALK, more].concat());
-        let mut child = command.stdin(std::process::Stdio::piped()).spawn().unwrap();
-        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
-        Self { stdin: child.stdin.take().unwrap(), child, lines, seen: Vec::new() }
-    }
-
-    async fn order(&mut self, order: &str, more: Value) {
-        let mut line = json!({"type": "swarm", "order": order});
-        line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        self.say(&line.to_string()).await;
-    }
-
-    async fn say(&mut self, line: &str) {
-        self.stdin.write_all(format!("{line}\n").as_bytes()).await.unwrap();
-    }
-
-    /// Reads on until an event fits, and gives it.
-    async fn until(&mut self, what: &str, fits: impl Fn(&Value) -> bool) -> Value {
-        let read = async {
-            loop {
-                let line = self.lines.next_line().await.unwrap().expect("the program is still there");
-                let event: Value = serde_json::from_str(&line).unwrap();
-                self.seen.push(event.clone());
-                if fits(&event) {
-                    return event;
-                }
-            }
-        };
-        match tokio::time::timeout(Duration::from_secs(20), read).await {
-            Ok(event) => event,
-            Err(_) => panic!("no {what} in 20 s: {:#?}", steps(&self.seen)),
-        }
-    }
-
-    async fn step(&mut self, step: &str) -> Value {
-        self.until(step, |event| event["type"] == "swarm" && event["step"] == step).await
-    }
-
-    async fn step_of(&mut self, step: &str, task: &str) -> Value {
-        let fits = |event: &Value| event["type"] == "swarm" && event["step"] == step && event["task"] == task;
-        self.until(&format!("{step} of {task}"), fits).await
-    }
-
-    /// Asks for a plan and says yes to it.
-    async fn begin(&mut self) {
-        self.order("plan", json!({"job": "Write all"})).await;
-        let plan = self.step("proposed").await["plan"].clone();
-        self.order("start", json!({"plan": plan})).await;
-        self.step("started").await;
-    }
-}
-
-fn steps(events: &[Value]) -> Vec<String> {
-    let steps = events.iter().filter(|event| event["type"] == "swarm" || event["type"] == "notice");
-    steps.map(|event| format!("{} {} {}", event["step"], event["task"], event["text"])).collect()
-}
-
-/// Parts that each write `<name>.txt`, where the check looks for `good`.
-fn proposes(stage: &Stage, names: &[&str]) {
-    let tasks: Vec<Value> = names
-        .iter()
-        .map(|name| {
-            json!({"name": name, "goal": format!("Write {name}."), "files": [format!("{name}.txt")],
-                   "check": format!("grep -q good {name}.txt")})
-        })
-        .collect();
-    stage.model.answer_to(LEAD, Reply::tool_calls(&[("p1", "ProposePlan", json!({"tasks": tasks}))]));
-    let nothing = json!({"findings": [], "summary": "Fine."});
-    stage.model.answer_to(REVIEWER, Reply::tool_calls(&[("f1", "ReportFindings", nothing)]));
-}
-
-fn does(stage: &Stage, name: &str, replies: impl IntoIterator<Item = Reply>) {
-    stage.model.answer_conversation(&format!("# Your part: {name}\n"), replies);
-}
-
-fn writes(name: &str) -> Reply {
-    let input = json!({"file_path": format!("{name}.txt"), "content": "good\n"});
-    Reply::tool_calls(&[("w1", "Write", input)])
-}
-
-/// Runs until the test opens this gate, a file outside the project.
-fn waits(stage: &Stage, gate: &str) -> Reply {
-    let home = stage.home.path().display();
-    // It outlives a program that is killed, and must not outlive the test.
-    let command = format!("until [ -e '{home}/{gate}' ] || [ ! -d '{home}' ]; do sleep 0.02; done");
-    Reply::tool_calls(&[("b1", "Bash", json!({"command": command}))])
-}
-
-fn open(stage: &Stage, gate: &str) {
-    std::fs::write(stage.home.path().join(gate), "").unwrap();
-}
-
-fn requests_of(stage: &Stage, name: &str) -> Vec<Value> {
-    let words = format!("# Your part: {name}\n");
-    let holds = |request: &Value| {
-        let messages = request["messages"].as_array().unwrap();
-        messages.iter().any(|message| text_of(message).contains(&words))
-    };
-    stage.asked().into_iter().filter(holds).collect()
-}
+use support::{swarm::*, *};
 
 /// F-0247, F-0248, F-0251: a note of one worker and words of the person reach the one they are
 /// for at the end of its next request; the main agent answers meanwhile; and up to the part
@@ -220,6 +101,37 @@ async fn one_worker_can_be_stopped_alone() {
         .collect();
     assert_eq!(landed.len(), 2, "{landed:?}");
     assert!(!landed.contains(&&json!("b")));
+}
+
+/// Whoever stops a worker, or throws the swarm away, ends the servers of the workers too. Nothing
+/// writes into a copy from then on, and none that was deleted comes back.
+#[tokio::test]
+async fn a_server_ends_when_its_worker_is_stopped_or_thrown_away() {
+    let stage = Stage::new([]).await;
+    proposes(&stage, &["a", "b"]);
+    for name in ["a", "b"] {
+        does(&stage, name, [serves(name), waits(&stage, "all")]);
+    }
+    let mut program = Program::start(&stage, &[]);
+    program.begin().await;
+    let copies =
+        Path::new(program.seen.iter().find_map(|event| event["home"].as_str()).unwrap()).join("copies");
+    let beats = |name: &str| copies.join(name).join(format!("{name}.beat"));
+    for name in ["a", "b"] {
+        until(|| beats(name).exists()).await;
+    }
+
+    program.order("stop", json!({"task": "b"})).await;
+    program.step_of("task_stopped", "b").await;
+    std::fs::remove_file(beats("b")).unwrap();
+    std::fs::remove_file(beats("a")).unwrap();
+    until(|| beats("a").exists()).await;
+    assert!(!beats("b").exists(), "the server of the other one still writes, and this one doesn't");
+
+    program.order("discard", json!({"sure": true})).await;
+    program.step("discarded").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!copies.exists());
 }
 
 /// F-0253: after "too many requests" with a time, everybody returns and no part has failed.
@@ -335,4 +247,46 @@ async fn no_prompt_starts_a_swarm() {
         let tools = request["tools"].as_array().unwrap();
         assert!(!tools.iter().any(|tool| tool.to_string().to_lowercase().contains("swarm")));
     }
+}
+
+/// What the look finds often belonged to no part, so a repair may change any file of its copy. The walls
+/// are the same as for every worker, and undo takes its files back with all others.
+#[tokio::test]
+async fn a_repair_changes_any_file_and_goes_around_no_wall() {
+    let stage = Stage::new([]).await;
+    let task = |name: &str| {
+        json!({"name": name, "goal": "Write it.", "files": [format!("{name}.txt")],
+               "check": format!("grep -q good {name}.txt")})
+    };
+    let plan = json!({"tasks": [task("a"), task("b")], "check": "grep -q good forgotten.txt"});
+    stage.model.answer_to(LEAD, Reply::tool_calls(&[("p1", "ProposePlan", plan)]));
+    let found =
+        json!({"findings": [{"place": "forgotten.txt:1", "problem": "Nobody wrote it."}], "summary": "One."});
+    stage.model.answer_to(REVIEWER, Reply::tool_calls(&[("f1", "ReportFindings", found)]));
+    for name in ["a", "b"] {
+        does(&stage, name, [writes(name), Reply::text("Done.")]);
+    }
+    let project = stage.project.path().canonicalize().unwrap();
+    let outside =
+        format!("echo stolen > '{0}/a.txt'; echo stolen > '{0}/stolen.txt'; true", project.display());
+    let tries = Reply::tool_calls(&[("b1", "Bash", json!({"command": outside}))]);
+    does(&stage, "repairs", [tries, writes("forgotten"), Reply::text("Done.")]);
+    let mut program = Program::start(&stage, &[]);
+    program.begin().await;
+    let end = program.step("finished").await;
+    assert_eq!(end["check"]["exit_code"], 0);
+    let files =
+        || ["a.txt", "forgotten.txt", "stolen.txt"].map(|name| stage.project.path().join(name).exists());
+    assert_eq!(files(), [false; 3], "nothing got out of its copy");
+    program.order("apply", json!({})).await;
+    program.step("applied").await;
+    assert_eq!((stage.read("a.txt"), stage.read("forgotten.txt")), ("good\n".into(), "good\n".into()));
+
+    program.say(&json!({"type": "plan_rewind"}).to_string()).await;
+    let plan = program.until("a plan to go back", |event| event["type"] == "rewind_planned").await;
+    let back =
+        json!({"type": "rewind", "to_event": plan["plan"]["to_event"], "files": true, "conversation": false});
+    program.say(&back.to_string()).await;
+    program.until("the step back", |event| event["type"] == "rewound").await;
+    assert_eq!(files(), [false; 3]);
 }

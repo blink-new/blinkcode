@@ -61,6 +61,9 @@ fn order(prompt: &str) -> Order {
         tools: Vec::new(),
         heard: None,
         skill: None,
+        shows: Vec::new(),
+        last_word: None,
+        takes_along: false,
         counted: false,
         stop: CancellationToken::new(),
     }
@@ -147,6 +150,7 @@ async fn the_id_is_there_before_the_work_and_the_report_is_data() {
         outcome: TurnOutcome::Done,
         words: words.into(),
         error: None,
+        kind: None,
         by_person: false,
         cost_usd,
     };

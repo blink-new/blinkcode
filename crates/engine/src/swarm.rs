@@ -32,8 +32,6 @@ use crate::{
 
 /// A check that takes longer hangs.
 const LONGEST_CHECK: Duration = Duration::from_secs(15 * 60);
-/// Model calls of one worker for one try.
-const STEPS: u32 = 100;
 /// Parts the main agent hears of by name.
 const MOST_NAMED: usize = 20;
 /// Whoever reads gets these, and whoever writes the others as well.
@@ -181,23 +179,31 @@ impl Team {
         })
     }
 
-    fn kind(role: Role, more: Vec<String>) -> AgentDefinition {
+    fn kind(&self, order: &mut Hire) -> AgentDefinition {
+        let role = order.role;
         let mut tools: Vec<String> = READING.map(str::to_owned).into();
         if role == Role::Worker {
             tools.extend(WRITING.map(str::to_owned));
         }
-        tools.extend(more);
+        tools.append(&mut order.more);
         let name = match role {
             Role::Lead => "lead",
             Role::Worker => "worker",
             Role::Reader => "reader",
             Role::Reviewer => "reviewer",
         };
+        // Never more than the person wants.
+        let chosen = lock(&self.host.wanted).effort;
+        // A model without this level would only say that it changes nothing, once for each worker.
+        let catalog = &self.host.shared.parts.catalog;
+        let effort = order.effort.filter(|most| catalog.effort(&order.model, Some(*most)) == Some(*most));
+        let effort = effort.map(|most| chosen.map_or(most, |chosen| chosen.min(most)));
         AgentDefinition {
             name: name.into(),
             tools: Some(tools),
+            effort,
             permission_mode: (role != Role::Worker).then_some(PermissionMode::Plan),
-            max_turns: Some(STEPS),
+            max_turns: Some(order.steps),
             ..AgentDefinition::default()
         }
     }
@@ -214,14 +220,21 @@ impl Team {
     fn working(work: crate::crew::Working) -> Working {
         Box::pin(async move {
             let done = work.await;
-            Done { outcome: done.outcome, words: done.words, error: done.error, by_person: done.by_person }
+            Done {
+                outcome: done.outcome,
+                words: done.words,
+                error: done.error,
+                needs_person: matches!(done.kind, Some(ErrorKind::Payment | ErrorKind::SignIn)),
+                by_person: done.by_person,
+            }
         })
     }
 }
 
 #[async_trait::async_trait]
 impl Crew for Team {
-    fn hire(&self, order: Hire) -> Result<(String, Working), String> {
+    fn hire(&self, mut order: Hire) -> Result<(String, Working), String> {
+        let kind = self.kind(&mut order);
         let purse = lock(&self.purse).clone();
         // The lead reads the person's own folder; everybody else has a copy.
         let place = match order.place {
@@ -232,8 +245,12 @@ impl Crew for Team {
         let opening =
             (order.role != Role::Lead).then(|| self.host.shared.instructions.clone().unwrap_or_default());
         let (id, work) = self.host.start_order(Order {
-            kind: Self::kind(order.role, order.more),
+            kind,
             prompt: order.words,
+            shows: order.shows,
+            last_word: order.last_word,
+            // The next one works where this one did, and a server would hold up everybody.
+            takes_along: true,
             title: order.title,
             model: Some(order.model),
             place: Some(place),
@@ -305,11 +322,17 @@ impl Crew for Team {
         };
         // Nobody is woken for this. It goes with the person's next message.
         match (&step, state) {
-            (SwarmStep::Finished { .. }, Some(state)) => self.host.deliver(Input::Aside(format!(
-                "The person's swarm is done: {}. Its result is not in the project yet. The person takes it with \
-                 /swarm apply.",
-                summary(&state)
-            ))),
+            (SwarmStep::Finished { .. }, Some(state)) => {
+                let open = match state.unrepaired() {
+                    [] => String::new(),
+                    open => format!(" This is still wrong, and no agent could repair it:\n- {}\n", open.join("\n- ")),
+                };
+                self.host.deliver(Input::Aside(format!(
+                    "The person's swarm is done: {}.{open} Its result is not in the project yet. The person takes \
+                     it with /swarm apply.",
+                    summary(&state)
+                )));
+            }
             (SwarmStep::Applied { files }, _) => self.host.deliver(Input::Aside(format!(
                 "The result of the person's swarm is in the project now. These files changed: {}. Read one again \
                  before you edit it.",
@@ -350,6 +373,10 @@ impl Crew for Team {
 
     fn spent(&self) -> f64 {
         lock(&self.purse).as_ref().map_or(0.0, |purse| purse.spent().usd)
+    }
+
+    fn refusals(&self) -> u64 {
+        lock(&self.purse).as_ref().map_or(0, |purse| purse.refusals())
     }
 
     fn is_at_limit(&self) -> bool {
