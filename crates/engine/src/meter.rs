@@ -110,11 +110,6 @@ impl Wish {
 
     /// What may leave the account for it.
     fn nano(&self, output: u64) -> u64 {
-        let least = if self.price.is_some() { nano(self.surcharge.least) } else { 0 };
-        self.taken(output).max(least)
-    }
-
-    fn taken(&self, output: u64) -> u64 {
         let at_price = self.price.map_or(0, |price| price_of(&price, self.input, self.cached, output));
         (at_price as f64 * self.surcharge.times).ceil() as u64
     }
@@ -135,7 +130,7 @@ impl Wish {
             return u64::MAX;
         }
         // Whole ones only, and none less because of how numbers are rounded.
-        (nano.saturating_sub(self.taken(0)) as f64 / each + 1e-6) as u64
+        (nano.saturating_sub(self.nano(0)) as f64 / each + 1e-6) as u64
     }
 }
 
@@ -555,11 +550,10 @@ mod tests {
         Limits { usd: Some(usd), ..Limits::default() }
     }
 
-    /// Credits of a plan pay 3.33 times the provider's price, and something for each call. Calls that all take the most
-    /// they may end below the limit.
+    /// Credits of a plan pay 3.33 times the provider's price. Calls that all take the most they may end below the limit.
     #[tokio::test]
     async fn a_limit_holds_for_what_leaves_the_account() {
-        let surcharge = Surcharge { times: 10.0 / 3.0, least: 0.025 };
+        let surcharge = Surcharge { times: 10.0 / 3.0 };
         for (limit, tokens) in [(0.10, 3_000), (1.0, 20_000), (1.0, 0), (0.04, 0)] {
             let meter = Meter::new(dollars_limit(limit), Spent::default());
             let mut calls = 0;
@@ -567,7 +561,7 @@ mod tests {
                 let wish = Wish { output: 32_000, surcharge, ..wish(1.0, 5.0, tokens, 0) };
                 let Ok(reservation) = meter.reserve(&wish).await else { break };
                 let at_price = price_of(&wish.price.unwrap(), tokens, 0, reservation.output) as f64 / 1e9;
-                let cost = (at_price * surcharge.times).max(surcharge.least);
+                let cost = at_price * surcharge.times;
                 reservation.settle(Usage::default(), reported(cost), None);
                 calls += 1;
             }

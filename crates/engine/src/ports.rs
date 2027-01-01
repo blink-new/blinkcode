@@ -184,13 +184,11 @@ pub struct Claim {
 pub struct Surcharge {
     /// So many times that price.
     pub times: f64,
-    /// And at least so much for a call, in dollars.
-    pub least: f64,
 }
 
 impl Default for Surcharge {
     fn default() -> Self {
-        Self { times: 1.0, least: 0.0 }
+        Self { times: 1.0 }
     }
 }
 

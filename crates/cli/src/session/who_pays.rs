@@ -155,7 +155,7 @@ impl WhoPays {
         known.on_the_way += usd;
         let may_take_over = known.credits >= 1.0 && known.balance.is_some_and(|left| left < known.on_the_way);
         let surcharge = if known.by_credits || may_take_over {
-            Surcharge { times: known.times, least: 0.0 }
+            Surcharge { times: known.times }
         } else {
             Surcharge::default()
         };
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(with(Some(20.0), 100.0).claim(0.5).surcharge, usual, "the balance pays");
         assert_eq!(with(None, 0.0).claim(0.5).surcharge, usual, "nobody knows yet");
         assert_eq!(with(Some(0.2), 0.0).claim(0.5).surcharge, usual, "there is nothing that could take over");
-        let careful = Surcharge { times: TIMES, least: 0.0 };
+        let careful = Surcharge { times: TIMES };
         assert_eq!(with(Some(0.2), 100.0).claim(0.5).surcharge, careful, "they may take over in this call");
         let who = with(Some(1.0), 100.0);
         assert_eq!(who.claim(0.5).surcharge, usual);
@@ -312,11 +312,7 @@ mod tests {
     fn the_rate_is_the_one_of_the_answers() {
         let who = with(None, 0.0);
         who.learn(&by_credits(0.025, 0.1), Some(0.000_4));
-        assert_eq!(
-            who.claim(0.5).surcharge,
-            Surcharge { times: TIMES, least: 0.0 },
-            "a small call tells no rate"
-        );
+        assert_eq!(who.claim(0.5).surcharge, Surcharge { times: TIMES }, "a small call tells no rate");
         who.learn(&by_credits(1.0, 2.0), Some(0.2));
         let dearer = who.claim(0.5).surcharge;
         assert!((dearer.times - 5.0).abs() < 1e-9, "{dearer:?}");
