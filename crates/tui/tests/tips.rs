@@ -285,11 +285,11 @@ fn a_star_is_asked_for_when_things_went_well() {
         assert_eq!(news(&mut person).contains(&News::Asks), asks, "{files} {exit_code}");
         person.app.may_ask_for_star(true);
         let screen = person.screen();
-        assert_eq!(screen.contains("Star it: github.com/blink-new/blinkcode"), asks, "{screen}");
+        assert_eq!(screen.contains("Star us: github.com/blink-new/blinkcode"), asks, "{screen}");
         if asks {
             let mut frame = blinkcode_tui::Screen::new(80, 24);
             person.app.draw(&mut frame);
-            let row = screen.lines().position(|row| row.contains("Star it")).unwrap();
+            let row = screen.lines().position(|row| row.contains("Star us")).unwrap();
             let col = screen.lines().nth(row).unwrap().find("github.com").unwrap();
             for kind in [MouseKind::Press, MouseKind::Release] {
                 person.app.input(Input::Mouse(Mouse { kind, row, col }));
@@ -298,7 +298,7 @@ fn a_star_is_asked_for_when_things_went_well() {
             assert!(format!("{opened:?}").contains("https://github.com/blink-new/blinkcode"), "{opened:?}");
             went_well(&mut person, files, exit_code);
             next_turn(&mut person);
-            assert!(!news(&mut person).contains(&News::Asks) && !person.screen().contains("Star it"));
+            assert!(!news(&mut person).contains(&News::Asks) && !person.screen().contains("Star us"));
         }
     }
 }

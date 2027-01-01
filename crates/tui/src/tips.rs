@@ -92,15 +92,14 @@ pub const TIPS: &[Tip] = &[
 ];
 
 /// The one thing we ask for. It comes once in the life of the program on this computer.
-const STAR: Tip =
-    tip("star", Moment::WentWell, "Like Blink Code? Star it: github.com/blink-new/blinkcode", "star");
+const STAR: Tip = tip("star", Moment::WentWell, "Like it? Star us: github.com/blink-new/blinkcode", "star");
 /// Whoever is asked has opened it so often, this session included, and has been in this one for a minute.
 const KNOWS_US: u64 = 3;
 const SETTLED_MS: u64 = 60_000;
 
 /// So much of it stands in a window of 80 columns, behind the word `Tip`.
 #[cfg(test)]
-const MOST: usize = 60;
+const MOST: usize = 54;
 /// After it was shown it rests for so many sessions.
 const RESTS: u64 = 10;
 /// So often in a life.
