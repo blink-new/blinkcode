@@ -65,8 +65,8 @@ pub use hooks::{CommandLine, Hook, HookAction, HookCommand, Hooks, StartHook, St
 pub use meter::{Limits, Spent};
 pub use own::PersonShell;
 pub use ports::{
-    Author, Does, Files, FromTill, HooksNow, Lending, Loan, MayUse, ModelCatalog, ModelInfo, Nothing, Parts,
-    PermissionCheck, Permissions, Price, RewindWish, Room, Servers, SessionLog, SkillText, Surcharge,
+    Author, Claim, Does, Files, FromTill, HooksNow, Lending, Loan, MayUse, ModelCatalog, ModelInfo, Nothing,
+    Parts, PermissionCheck, Permissions, Price, RewindWish, Room, Servers, SessionLog, SkillText, Surcharge,
     Surroundings, Till, ToolSource, Unrecorded, Verdict, Watch, WentBack,
 };
 pub use prompt::{Opening, SystemPrompt};

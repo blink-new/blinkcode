@@ -8,7 +8,7 @@ use std::{
 use blinkcode_protocol::{Cost, Usage};
 use tokio::sync::Notify;
 
-use crate::{FromTill, Price, Room, Surcharge, Till, lock};
+use crate::{Claim, FromTill, Price, Room, Surcharge, Till, lock};
 
 /// An answer with less room than this is not worth its money: a model that thinks would hardly begin.
 const LEAST_ANSWER: u64 = 2_000;
@@ -160,6 +160,8 @@ pub(crate) struct SetAside {
     pub most_output: Option<u32>,
     parts: Vec<Reservation>,
     from_till: Option<Box<dyn FromTill>>,
+    /// Goes with the rest when the call is counted.
+    _claim: Claim,
 }
 
 impl Purses {
@@ -211,7 +213,7 @@ impl Purses {
             aside.iter_mut().for_each(|part| part.hold_only(&wish));
         }
         let most_output = (wish.output < wished).then(|| u32::try_from(wish.output).unwrap_or(u32::MAX));
-        Ok(SetAside { most_output, parts: aside, from_till })
+        Ok(SetAside { most_output, parts: aside, from_till, _claim: Claim::default() })
     }
 
     async fn ask_till(&self, wish: Wish, tell: Tell<'_>) -> Result<Option<Box<dyn FromTill>>, String> {
@@ -246,6 +248,10 @@ impl Purses {
 }
 
 impl SetAside {
+    pub fn held_by(self, claim: Claim) -> Self {
+        Self { _claim: claim, ..self }
+    }
+
     /// A limit of a day, a month or a company holds for this call.
     pub fn is_limited(&self) -> bool {
         self.from_till.as_ref().is_some_and(|money| money.usd().is_some())
