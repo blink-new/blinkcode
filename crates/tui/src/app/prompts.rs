@@ -33,12 +33,13 @@ pub struct Prompt {
     again: Option<Words>,
 }
 
+pub(super) const SEND_AGAIN: &str = "Press Enter to send your message again.";
+
 impl App {
-    /// The turn ended because there is no network. What was asked stands in the empty line again. Where somebody
-    /// has written something else since, that goes on with it as well.
-    pub(super) fn offer_again(&mut self) {
+    /// Nobody answered what was asked. It stands in the line again, if that is empty.
+    pub(super) fn ask_once_more(&mut self) -> bool {
         let asked = self.transcript_of(None).last_prompt();
-        let is_back = self.in_main_prompt(|app| {
+        self.in_main_prompt(|app| {
             let is_free = app.draft.is_empty() && !app.draft.is_own() && app.sent.is_empty();
             let Some(asked) = asked.filter(|_| is_free && app.covered.is_none() && app.unsent.is_none())
             else {
@@ -48,12 +49,14 @@ impl App {
             app.given_back = Some(app.draft.words());
             app.again = app.given_back.clone();
             true
-        });
-        let how = if is_back {
-            "Press Enter to send your message again."
-        } else {
-            "Your next message takes the last one along."
-        };
+        })
+    }
+
+    /// The turn ended because there is no network. Where somebody has written something else since, that goes on with
+    /// what was asked as well.
+    pub(super) fn offer_again(&mut self) {
+        let how =
+            if self.ask_once_more() { SEND_AGAIN } else { "Your next message takes the last one along." };
         self.transcript_of(None).note(&format!("This computer is offline. {how}"), WARN);
     }
 

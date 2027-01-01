@@ -500,6 +500,48 @@ fn without_a_network_the_question_comes_back() {
     assert!(matches!(&sent[..], [Command::Prompt { parts }] if parts.len() == 1), "{sent:?}");
 }
 
+/// 4P13: the same when the person ends it, whatever it waited for. With an answer there is nothing to send again.
+#[test]
+fn whoever_stops_the_waiting_has_their_words_again() {
+    let stops = |person: &mut Person| {
+        person.press(Code::Escape);
+        person.sent();
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 2_400}),
+        );
+        person.screen()
+    };
+    let mut person = working();
+    loses_the_network(&mut person);
+    let screen = stops(&mut person);
+    assert!(screen.contains("Stopped after 2.4s. Press Enter to send your message again."), "{screen}");
+    assert_eq!(screen.matches("split the work").count(), 2, "above and in the line: {screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), [Command::Prompt { parts: Vec::new() }]);
+
+    let busy =
+        json!({"type": "retrying", "attempt": 1, "max_attempts": 5, "delay_ms": 9_000, "reason": "busy"});
+    let connects = json!({"type": "waiting", "provider": "a.example", "is_connecting": true});
+    for waits in [&busy, &connects] {
+        let mut person = working();
+        person.sees(None, waits.clone());
+        assert!(stops(&mut person).contains("Press Enter to send your message again."), "{waits}");
+    }
+
+    let mut person = working();
+    person.sees(None, busy.clone());
+    person.types("and another thing");
+    let screen = stops(&mut person);
+    assert!(!screen.contains("Press Enter") && screen.contains("and another thing"), "{screen}");
+
+    let mut person = working();
+    person.sees(None, busy);
+    person.sees(None, json!({"type": "text_delta", "text": "I see."}));
+    let screen = stops(&mut person);
+    assert!(!screen.contains("Press Enter") && screen.contains("Ask a follow-up"), "{screen}");
+}
+
 /// Whoever has written something else meanwhile keeps that.
 #[test]
 fn without_a_network_nothing_is_written_over() {

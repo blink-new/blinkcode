@@ -4,7 +4,7 @@
 
 mod support;
 
-use blinkcode_testkit::{FakeModel, Reply, look::is_idle};
+use blinkcode_testkit::{FakeModel, Key, Reply, look::is_idle};
 use serde_json::{Value, json};
 use support::{person::*, *};
 use tokio::{
@@ -13,6 +13,26 @@ use tokio::{
 };
 
 const STREAM: [&str; 2] = ["--output-format", "stream-json"];
+
+/// 4P13: nobody answered, and the person ends the waiting. Their words stand in the line, and the model gets them once.
+#[tokio::test(flavor = "multi_thread")]
+async fn whoever_ends_the_waiting_can_send_it_again() {
+    let busy = Reply::error(503, json!({"error": {"message": "Busy"}})).with_header("retry-after", "30");
+    let stage = Stage::new([busy]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "Count the plums");
+    terminal.wait_for("Trying again in").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Press Enter to send your message again.").unwrap();
+    let screen = terminal.screen();
+    assert_eq!(screen.matches("Count the plums").count(), 2, "above and in the line: {screen}");
+    stage.model.push(Reply::text("There are 12."));
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("There are 12.").unwrap();
+    assert_eq!(stage.asked().last().unwrap().to_string().matches("Count the plums").count(), 1);
+    assert_eq!(leave(terminal), 0);
+}
 
 /// Thinks, says something, and reads this file three times over.
 fn five_parts(path: &str, usage: Value) -> Reply {

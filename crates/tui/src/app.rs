@@ -36,6 +36,7 @@ use again::{Again, Once};
 pub(crate) use key_page::key_name;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
+use prompts::SEND_AGAIN;
 use reading::Reading;
 use reading_page::CallPlaces;
 pub use reading_page::{Call, Rest};
@@ -1187,9 +1188,11 @@ impl App {
 
     fn main_event(&mut self, body: EventBody) {
         let now = self.now;
-        if let Some(turn) = &mut self.turn
-            && !matches!(body, EventBody::Retrying { .. } | EventBody::Waiting { .. })
-        {
+        let leaves_the_wait = matches!(
+            body,
+            EventBody::Retrying { .. } | EventBody::Waiting { .. } | EventBody::TurnFinished { .. }
+        );
+        if let Some(turn) = self.turn.as_mut().filter(|_| !leaves_the_wait) {
             (turn.heard, turn.retry, turn.silent) = (now, None, None);
         }
         let is_answer = match &body {
@@ -1397,6 +1400,10 @@ impl App {
 
     fn end_turn(&mut self, outcome: TurnOutcome, ms: u64) {
         self.notify_about_turn(outcome, ms);
+        // Nobody was reached, and it was about to try again or still at it.
+        let was_waiting = self.turn.as_ref().is_some_and(|turn| {
+            turn.retry.is_some() || turn.silent.as_ref().is_some_and(|(_, is_connecting)| *is_connecting)
+        });
         (self.turn, self.goes_behind) = (None, None);
         let now = self.now;
         self.transcript_of(None).end_live(now);
@@ -1424,7 +1431,9 @@ impl App {
                     count if self.has_alt => format!(". {count} agents go on, alt+x twice stops them"),
                     count => format!(". {count} agents go on, ctrl+t shows them"),
                 };
-                self.transcript_of(None).note(&format!("Stopped after {took}{go_on}"), WARN);
+                let is_back = was_waiting && !self.goals.is_round() && self.ask_once_more();
+                let again = if is_back { format!(". {SEND_AGAIN}") } else { String::new() };
+                self.transcript_of(None).note(&format!("Stopped after {took}{go_on}{again}"), WARN);
             }
             TurnOutcome::Failed if std::mem::take(&mut self.is_offline) => self.offer_again(),
             TurnOutcome::Failed => self.transcript_of(None).note(&format!("Failed after {took}"), BAD),
