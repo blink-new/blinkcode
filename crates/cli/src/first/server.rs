@@ -100,9 +100,14 @@ impl Asking<'_> {
                 format!("That is {}. Go back and paste its key: it needs no address.", known.title())
             });
         }
-        let policy = self.here.config.policy();
-        policy.provider(&name_for(&address, &self.here.config)).map_err(|refused| refused.to_string())?;
-        Ok(address)
+        // Under which name it will be there nobody has said yet.
+        let name = name_for(&address, &self.here.config);
+        match self.here.config.policy().provider(&name) {
+            Ok(()) => Ok(address),
+            Err(refused) => Err(format!(
+                "{refused}. If it allows this server by another name: blinkcode connect {address} --name NAME"
+            )),
+        }
     }
 
     async fn look(&mut self, address: Url, typed: String, key: Option<Secret>) -> Result<Step, Failure> {
@@ -144,7 +149,10 @@ impl Asking<'_> {
         all: &[ModelInfo],
         mut ticked: Vec<String>,
     ) -> Result<Option<Vec<Chosen>>, Failure> {
-        let can_work = |model: &&ModelInfo| model.tools != Some(false) && !model.decides;
+        // One whose name can't be read as it is stays out of the settings.
+        let is_plain = |id: &str| blinkcode_tui::exact(id) == id && !id.contains(char::is_whitespace);
+        let can_work =
+            |model: &&ModelInfo| model.tools != Some(false) && !model.decides && is_plain(&model.id);
         let all: Vec<&ModelInfo> = all.iter().filter(can_work).collect();
         let named = |id: String| Chosen { id, window: None };
         let mut looked_for = String::new();

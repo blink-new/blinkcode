@@ -71,7 +71,7 @@ fn enter_until(terminal: &Terminal, next: &str) {
 /// From nothing to the first answer: where it is, its key, two of its models, and a name.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_pages_lead_to_an_answer_of_the_server() {
-    let (stage, server) = (Stage::new([]).await, server(&["small", "claude-large", "gpt-middle"]).await);
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
     server.route("/v1/models", no_key());
     let terminal = open(&stage, &[], &ALONE);
     terminal.wait_for("How do you want to connect?").unwrap();
@@ -81,11 +81,12 @@ async fn the_pages_lead_to_an_answer_of_the_server() {
     enter_until(&terminal, &format!("{} needs a key", address(&server)));
     terminal.paste(KEY_OF_SERVER).unwrap();
     terminal.wait_for("15 characters, not shown").unwrap();
-    server.route("/v1/models", list(&["small", "claude-large", "gpt-middle"]));
+    server.route("/v1/models", list(&["small", "claude-large", "gpt-middle", "bad\u{1b}[2Jone"]));
     is_looked_at(&server);
     enter_until(&terminal, "Which models do you want to use?");
     let screen = terminal.screen();
     assert!(screen.contains("Anthropic") && screen.contains("33k"), "{screen}");
+    assert!(!screen.contains("bad"), "{screen}");
     terminal.type_text("small ").unwrap();
     terminal.wait_for("1 chosen").unwrap();
     terminal.press(Key::Escape).unwrap();
@@ -184,6 +185,14 @@ async fn a_script_connects_it_in_one_line_and_takes_it_out_again() {
     assert_eq!(which.code, Some(2), "{}", which.stderr);
     assert!(which.stderr.contains("Choose with --model: small, large"), "{}", which.stderr);
     assert_eq!(saved(&stage), Value::Null);
+
+    // Without a keychain the key would be lost, and the script would go on without it.
+    is_looked_at(&server);
+    let lost = [&start[..], &["--model", "small", "--with-key"]].concat();
+    let lost = stage.run_with_stdin(&lost, KEY_OF_SERVER).await;
+    assert_eq!(lost.code, Some(1), "{}", lost.stderr);
+    assert!(lost.stderr.contains("add --save-in-file"), "{}", lost.stderr);
+    assert_eq!(saved(&stage)["providers"].get("llm"), None);
 
     is_looked_at(&server);
     let more = ["--model", "small", "--context", "32k", "--with-key", "--save-in-file"];

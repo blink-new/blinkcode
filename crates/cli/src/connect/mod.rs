@@ -5,7 +5,7 @@ pub mod own;
 
 use std::io::{IsTerminal, stderr, stdin, stdout};
 
-use blinkcode_account::{ProviderKeyError, ProviderKeys, usual_variable};
+use blinkcode_account::{ProviderKeyError, ProviderKeys};
 use blinkcode_config::{Edit, Level};
 use blinkcode_models::{
     Endpoint,
@@ -150,7 +150,7 @@ async fn without_questions(here: &Here, address: &str, arguments: &Arguments) ->
             Kind::NoAddress => Exit::Usage,
             _ => Exit::Unavailable,
         };
-        Failure::new(format!("{}{more}\nNothing was changed.", trouble.message), exit)
+        Failure::new(format!("{}{more}\nNothing was changed.", shown(&trouble.message)), exit)
     })?;
     let listed: Vec<&str> = seen.models.iter().map(|model| model.id.as_str()).collect();
     if arguments.model.is_empty() {
@@ -164,6 +164,13 @@ async fn without_questions(here: &Here, address: &str, arguments: &Arguments) ->
     let mut own = Own { name: name.clone(), key_env: variable, models: models.collect(), ..Own::default() };
     own.learn(&seen, key.is_some());
     let place = save(here, &own, key.filter(|_| arguments.with_key), arguments.save_in_file).await?;
+    if place == Kept::Nowhere {
+        // A script that goes on without its key would only hear refusals.
+        take_out(here, &name).await?;
+        let words = "This computer has no keychain. To keep the key in a private file, add --save-in-file.\n\
+             Nothing was changed.";
+        return Err(Failure::new(words, Exit::Failed));
+    }
     out::line(&connected(&own, place));
     for model in own.models.iter().filter(|model| !listed.is_empty() && !listed.contains(&model.id.as_str()))
     {
@@ -179,8 +186,8 @@ pub enum Kept {
     NoKey,
     Keychain,
     File,
-    /// This computer has no keychain, and it is gone with the program.
-    UntilTheEnd,
+    /// This computer has no keychain. It counts until the program ends.
+    Nowhere,
 }
 
 /// The key first: an address in the settings whose key is lost would only bring refusals.
@@ -215,9 +222,8 @@ pub fn place_of(kept: Kept, name: &str) -> String {
         Kept::NoKey => ".".into(),
         Kept::Keychain => ", its key in your keychain.".into(),
         Kept::File => ", its key in a file only you can read.".into(),
-        Kept::UntilTheEnd => format!(
-            ". This computer has no keychain, so its key counts until you leave. To keep it: blinkcode login {name} \
-             --save-in-file"
+        Kept::Nowhere => format!(
+            ". This computer has no keychain, so its key isn't saved. To save it: blinkcode login {name} --save-in-file"
         ),
     }
 }
@@ -268,9 +274,6 @@ pub async fn take_out(here: &Here, name: &str) -> Result<Vec<String>, Failure> {
     let is_gone = provider_key::drop_kept(here, name).await.is_ok();
     let key = if has_variable || !is_gone { "" } else { ", and its key from this computer" };
     let mut said = vec![format!("Removed {name} from your settings{key}.")];
-    if !has_variable && here.environment.get(&usual_variable(name)).is_some() {
-        said.push(format!("{} is still set.", usual_variable(name)));
-    }
     if was_usual {
         said.push("New sessions started with a model of it. They start with our choice again.".into());
     }

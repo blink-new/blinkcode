@@ -1,6 +1,8 @@
 //! A server of one's own, and its lines under `providers` in the settings. Nothing is asked here, and nothing
 //! is written.
 
+use std::collections::BTreeMap;
+
 use blinkcode_config::{Config, Edit, Protocol};
 use blinkcode_models::{Endpoint, Format, look::Seen};
 use serde_json::{Map, Value, json};
@@ -19,6 +21,8 @@ pub struct Own {
     pub protocol: Option<Protocol>,
     /// Only for one that wants its key in an unusual header.
     pub key_header: Option<String>,
+    /// What stood behind the address, such as `api-version`.
+    pub query: BTreeMap<String, String>,
     /// The variable with the key, for whoever keeps it there.
     pub key_env: Option<String>,
     /// Those the person wants. What the server says about them is asked each time.
@@ -45,6 +49,7 @@ impl Own {
         let endpoint = &seen.endpoint;
         let speaks =
             |format: &Format| endpoint.formats.contains(format) || endpoint.urls.contains_key(format);
+        self.query.clone_from(&endpoint.query);
         let format = [Format::Chat, Format::Responses, Format::Messages].into_iter().find(speaks);
         let format = format.unwrap_or(Format::Chat);
         self.address = endpoint
@@ -77,6 +82,7 @@ impl Own {
         put("baseUrl", Some(json!(self.address)));
         put("protocol", self.protocol.map(|protocol| json!(protocol)));
         put("keyHeader", self.key_header.as_ref().map(|header| json!(header)));
+        put("query", (!self.query.is_empty()).then(|| json!(self.query)));
         put("apiKeyEnv", self.key_env.as_ref().map(|variable| json!(variable)));
         let models = self.models.iter().map(|model| (model.id.clone(), model.known()));
         put("models", (!self.models.is_empty()).then(|| Value::Object(models.collect())));
@@ -190,9 +196,11 @@ mod tests {
             (&json!("https://llm.example.com/anthropic/v1"), &json!("messages"))
         );
         assert!(!entry.contains_key("keyHeader"), "it is the usual one there");
+        seen.endpoint.query.insert("api-version".into(), "3".into());
         seen.endpoint.key_header = None;
         own.learn(&seen, true);
         assert_eq!(own.entry()["keyHeader"], "Authorization: Bearer");
+        assert_eq!(own.entry()["query"], json!({"api-version": "3"}));
     }
 
     #[test]

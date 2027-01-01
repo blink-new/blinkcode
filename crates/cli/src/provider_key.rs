@@ -72,7 +72,7 @@ pub async fn keep_for(
         Ok(()) => Ok(Kept::Keychain),
         Err(ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept) => {
             use_in_this_run(provider, key.clone());
-            Ok(Kept::UntilTheEnd)
+            Ok(Kept::Nowhere)
         }
         Err(error) => Err(error),
     }

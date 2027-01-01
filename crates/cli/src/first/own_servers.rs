@@ -244,7 +244,7 @@ impl Asking<'_> {
         let mut moved = Own::default();
         moved.learn(seen, key.is_some() || is_same);
         let entry = moved.entry();
-        for field in ["baseUrl", "protocol", "keyHeader"] {
+        for field in ["baseUrl", "protocol", "keyHeader", "query"] {
             let path = vec!["providers".to_owned(), name.to_owned(), field.to_owned()];
             edits.push(
                 entry.get(field).map_or_else(
