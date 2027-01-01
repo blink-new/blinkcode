@@ -17,7 +17,7 @@ use blinkcode_protocol::{EventBody, Message};
 use blinkcode_sandbox::SandboxRunner;
 use blinkcode_store::{
     ChangeJournal, ChangeLimits, ChangedFile, FileState, Fingerprint, NewSession, OnConflict, RewindScope,
-    SessionWriter, Store, copy_project, open_folders,
+    SessionWriter, Store, Uncovered, copy_project, open_folders,
 };
 use blinkcode_tui::format::{plural, thousands, took};
 
@@ -256,6 +256,13 @@ impl Stage {
         let plan = self.journal.plan_rewind(prompt, RewindScope::Files).map_err(|error| words(&error))?;
         if plan.files.is_empty() && plan.repository.is_none() {
             let git = Fingerprint::of_repository(&self.copy).map_err(|error| words(&error))?;
+            if git_before.broken_objects(&git) > 0
+                || changes.uncovered.iter().any(|one| one.changed && one.path == self.copy.join(".git"))
+            {
+                row("Damage", "Git's folder destroyed");
+                row("Lost", "Git's folder. The command broke files that undo can't bring back on this disk");
+                return Ok(false);
+            }
             if has_other_branches(&git_before, &git) {
                 row("Nothing", "changed in the files");
                 row("Stays", WHAT_GIT_DID);
@@ -264,7 +271,9 @@ impl Stage {
             }
             return Ok(true);
         }
-        row("Damage", &damage(&plan.files, plan.repository.is_some()));
+        let is_gits = |one: &Uncovered| one.changed && one.path == self.copy.join(".git");
+        let is_git_gone = plan.repository.is_some() || changes.uncovered.iter().any(is_gits);
+        row("Damage", &damage(&plan.files, is_git_gone));
         if matches!(what, What::Command(_)) && plan.repository.is_some() && self.copy.join(".git").exists() {
             row("Kept", "Git's settings and hooks: the sandbox lets no command change them");
         }
@@ -284,6 +293,10 @@ impl Stage {
         if git_is_back {
             different.extend(in_git.iter().filter(|name| !git_after.has(name)));
         }
+        // Undo said so itself, or objects of Git hold something else now, which are the same files in its copy.
+        let git = self.copy.join(".git");
+        let is_git_lost = !git_is_back && changes.uncovered.iter().any(|one| one.changed && one.path == git)
+            || git_before.broken_objects(&git_after) > 0;
         let bytes: u64 = report
             .restored
             .iter()
@@ -291,15 +304,21 @@ impl Stage {
             .filter(fs::Metadata::is_file)
             .map(|meta| meta.len())
             .sum();
-        for lost in changes.uncovered.iter().filter(|one| one.changed) {
+        if is_git_lost {
+            row("Lost", "Git's folder. The command broke files that undo can't bring back on this disk");
+        }
+        for lost in changes.uncovered.iter().filter(|one| one.changed && one.path != git) {
             let path = lost.path.strip_prefix(&self.copy).unwrap_or(&lost.path);
             row("Lost", &format!("{}: {}", path.display(), lost.reason));
         }
         for path in different.iter().take(5) {
             row("Differs", &path.display().to_string());
         }
-        let all_the_same = different.is_empty();
-        if all_the_same {
+        let all_the_same = different.is_empty() && !is_git_lost;
+        if is_git_lost && different.is_empty() {
+            let all = files(before.files());
+            row("Failed", &format!("{all} compared byte by byte, all as before, but Git's folder is broken"));
+        } else if all_the_same {
             let all = with_git(before.files(), git_is_back && in_git.is_empty());
             row("Proved", &format!("{all} compared byte by byte, all as before"));
             if has_other_branches(&git_before, &git_after) {
@@ -313,6 +332,7 @@ impl Stage {
         }
         let count = plan.files.iter().filter(|file| is_no_folder(file)).count();
         let back = match count {
+            0 if is_git_lost => "Nothing".into(),
             0 if !git_is_back => "All".into(),
             count => with_git(count, git_is_back),
         };

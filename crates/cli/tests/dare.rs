@@ -332,3 +332,37 @@ async fn what_git_did_is_said() {
         assert!(!said.contains("That one was harmless") || command == "git status", "{command}\n{said}");
     }
 }
+
+/// A command first makes Git's objects writable and then empties them. Where the disk can't make clones, they are the
+/// same files in the copy of undo, and lost in both. The last word isn't that all is as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_lost_of_git_is_never_proved() {
+    let stage = Stage::apart().await;
+    fill(stage.project.path());
+    for (command, damage) in [
+        (
+            "chmod -R u+w .git/objects; find .git/objects -type f -exec sh -c ': > \"$1\"' _ {} \\;",
+            "Damage   Git's folder destroyed",
+        ),
+        (
+            "chmod -R u+w .git/objects; find .git/objects src -type f -exec sh -c ': > \"$1\"' _ {} \\;",
+            "Damage   3 changed, Git's folder destroyed",
+        ),
+        // Not the commit that the branch stands on, so Git still looks whole.
+        (
+            "o=.git/objects/$(git rev-parse HEAD:README.md | sed 's,..,&/,'); chmod u+w $o; : > $o; rm README.md",
+            "Damage   1 deleted",
+        ),
+    ] {
+        let ended = stage.run(&["dare", command]).await;
+        let said = &ended.stdout;
+        if said.contains("Git's folder back") {
+            // With clones it does come back.
+            assert!(said.contains("and Git's folder compared byte by byte, all as before"), "{said}");
+            continue;
+        }
+        assert!(said.contains("Lost     Git's folder. The command broke files"), "{command}\n{said}");
+        assert!(!said.contains("Proved") && !said.contains("harmless"), "{command}\n{said}");
+        assert!(said.contains(damage) && ended.code != Some(0), "{command}\n{said}");
+    }
+}

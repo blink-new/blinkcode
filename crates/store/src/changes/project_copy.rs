@@ -106,6 +106,22 @@ impl Fingerprint {
         self.parts.contains_key(name)
     }
 
+    /// Git's objects that are there and hold something else. Git itself never does that: their names say what is in them.
+    pub fn broken_objects(&self, now: &Self) -> usize {
+        let is_object = |name: &Path| {
+            let name = name.strip_prefix(".git/objects").ok().and_then(|name| name.to_str());
+            name.is_some_and(|name| !name.starts_with("info") && !name.contains("multi-pack-index"))
+        };
+        // Other rights break nothing.
+        let holds = |part: &Part| match part {
+            Part::File { hash, .. } => Some(hash.clone()),
+            _ => None,
+        };
+        let is_broken =
+            |name: &Path, part: &Part| now.parts.get(name).is_some_and(|now| holds(now) != holds(part));
+        self.parts.iter().filter(|(name, part)| is_object(name) && is_broken(name, part)).count()
+    }
+
     /// Files and links, without folders.
     pub fn files(&self) -> usize {
         self.parts.values().filter(|part| !matches!(part, Part::Folder { .. })).count()

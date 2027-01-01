@@ -1380,6 +1380,24 @@ mod shell {
         .join("\n")
     }
 
+    /// Git makes its objects read-only, and that is what keeps commits from commands that write over every file.
+    fn rights_of_objects(root: &Path) -> BTreeMap<PathBuf, u32> {
+        use std::os::unix::fs::PermissionsExt;
+        let mut all = BTreeMap::new();
+        let mut open = vec![root.join(".git/objects")];
+        while let Some(folder) = open.pop() {
+            for entry in fs::read_dir(folder).unwrap().map(Result::unwrap) {
+                if entry.file_type().unwrap().is_dir() {
+                    open.push(entry.path());
+                } else if !entry.path().starts_with(root.join(".git/objects/info")) {
+                    all.insert(entry.path(), entry.metadata().unwrap().permissions().mode() & 0o777);
+                }
+            }
+        }
+        assert!(!all.is_empty() && all.values().all(|mode| mode & 0o222 == 0), "{all:?}");
+        all
+    }
+
     /// F-0514: a command destroys the repository itself. It comes back with every commit, branch
     /// and stash, also when a sandbox kept a part of it.
     #[test]
@@ -1415,6 +1433,7 @@ mod shell {
             assert!(run("git branch other && git commit -qam second && git gc -q && echo x >> run.sh && git stash -q && git commit -q --allow-empty -m third").status.success());
             work.journal.prepare().unwrap();
             let (before, files) = (history(&work.root), work.picture());
+            let rights = rights_of_objects(&work.root);
             assert!(
                 before.contains("third") && before.contains("second") && before.contains("refs/stash"),
                 "{before}"
@@ -1434,6 +1453,7 @@ mod shell {
             let report = work.journal.rewind(&plan, OnConflict::Stop).unwrap();
             assert_eq!(report.restored[0], work.root.join(".git"));
             assert_eq!((history(&work.root), work.picture()), (before, files), "after `{command}`");
+            assert_eq!(rights_of_objects(&work.root), rights, "after `{command}`");
             // And it works: a commit, and the copy goes on from there.
             assert!(run("git commit -q --allow-empty -m after").status.success());
             let (now, prompt) = (history(&work.root), work.prompt());
@@ -1471,6 +1491,141 @@ mod shell {
             work.back(prompt);
             assert!(wanted.contains("by the agent"), "{wanted}");
             assert_eq!(history(&work.root), wanted, "after `{command}`");
+        }
+    }
+
+    /// Somebody works in another worktree and in a submodule, whose branches and index lie in the same folder. What they
+    /// did stays when the repository comes back.
+    #[test]
+    fn work_in_another_worktree_stays_when_the_repository_comes_back() {
+        let work = Work::with(ChangeLimits::default(), fill);
+        let who = "git -c user.name=t -c user.email=t@example.com -c protocol.file.allow=always";
+        let run = |command: &str| {
+            let command = command.replace("git ", &format!("{who} "));
+            let done = Command::new("sh").args(["-c", &command]).current_dir(&work.root).output().unwrap();
+            assert!(done.status.success(), "{command}: {done:?}");
+            String::from_utf8(done.stdout).unwrap()
+        };
+        run(
+            "git worktree add -q ../tree && git init -q ../part && git -C ../part commit -q --allow-empty -m part",
+        );
+        run("git submodule --quiet add ../part libs/part && git commit -qm 'with a part'");
+        work.journal.prepare().unwrap();
+        let prompt = work.prompt();
+        let asks =
+            "for at in ../tree libs/part; do git -C $at log --format=%s; git -C $at status --short; done";
+        let mut wanted = String::new();
+        work.command(|| {
+            run("echo x > ../tree/new.txt && git -C ../tree add new.txt");
+            run("git -C libs/part commit -q --allow-empty -m 'later in the part'");
+            run("git -C ../tree commit -q -m 'later in the tree' && echo y > ../tree/more.txt && git -C ../tree add more.txt");
+            wanted = run(asks);
+            run("rm .git/HEAD");
+        });
+        let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        assert!(plan.repository.is_some());
+        work.journal.rewind(&plan, OnConflict::Stop).unwrap();
+        assert!(wanted.contains("later in the tree") && wanted.contains("later in the part"), "{wanted}");
+        assert!(wanted.contains("A  more.txt"), "{wanted}");
+        assert_eq!(run(asks), wanted);
+    }
+
+    /// The person takes Git's folder away themselves, between two commands, and may begin again. No command of the agent
+    /// did that, so no undo brings the old one back.
+    #[test]
+    fn what_the_person_did_to_the_repository_stays() {
+        for (by_the_person, is_there) in [
+            ("rm -rf .git", false),
+            (
+                "rm -rf .git && git init -q && git add README.md && git remote add origin https://example.com/new.git",
+                true,
+            ),
+            (
+                "rm -rf .git && git init -q && git add README.md && git -c user.name=t -c user.email=t@example.com commit -qm new",
+                true,
+            ),
+        ] {
+            let work = Work::with(ChangeLimits::default(), fill);
+            let run = |command: &str| {
+                let done = Command::new("sh").args(["-c", command]).current_dir(&work.root).output().unwrap();
+                assert!(done.status.success(), "{done:?}");
+            };
+            let git = || {
+                let ask =
+                    |args: &[&str]| Command::new("git").args(args).current_dir(&work.root).output().unwrap();
+                let index = ask(&["ls-files", "--stage"]).stdout;
+                let config = fs::read_to_string(work.root.join(".git/config")).ok();
+                (work.exists(".git"), index, config, history(&work.root))
+            };
+            work.command(|| work.put("first.txt", "x"));
+            run(by_the_person);
+            let theirs = git();
+            assert_eq!(theirs.0, is_there);
+            let prompt = work.prompt();
+            let changes = work.command(|| work.put("README.md", "changed"));
+            assert!(changes.uncovered.iter().all(|one| !one.changed), "{:?}", changes.uncovered);
+            let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+            assert_eq!(plan.repository, None, "`{by_the_person}`");
+            work.back(prompt);
+            assert_eq!(work.get("README.md"), b"# App\n\nText.\n");
+            assert!(git() == theirs, "`{by_the_person}`");
+
+            // A command destroyed it before, and then the person began again.
+            if is_there {
+                let work = Work::with(ChangeLimits::default(), fill);
+                let prompt = work.prompt();
+                work.command(|| fs::remove_dir_all(work.root.join(".git")).unwrap());
+                let done =
+                    Command::new("sh").args(["-c", by_the_person]).current_dir(&work.root).output().unwrap();
+                assert!(done.status.success(), "{done:?}");
+                let theirs = (history(&work.root), work.get(".git/config"));
+                work.back(prompt);
+                assert_eq!((history(&work.root), work.get(".git/config")), theirs, "`{by_the_person}`");
+            }
+        }
+    }
+
+    /// One file of Git is written over, and the others say nothing of it. It comes back, and the copy never takes it over.
+    #[test]
+    fn garbage_in_one_file_of_git_comes_back() {
+        for (is_packed, command) in [
+            (false, "echo gone > .git/index"),
+            (false, ": > .git/index"),
+            (false, "echo gone > .git/refs/heads/other"),
+            (true, "echo gone > .git/refs/heads/other"),
+            (true, "echo gone > .git/packed-refs"),
+            (true, "rm .git/packed-refs"),
+        ] {
+            let work = Work::with(ChangeLimits::default(), fill);
+            let run = |command: &str| {
+                let all = format!(
+                    "export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com; {command}"
+                );
+                Command::new("sh").args(["-c", &all]).current_dir(&work.root).output().unwrap()
+            };
+            let pack = if is_packed { "git gc -q && " } else { "" };
+            assert!(
+                run(&format!("git branch other && {pack}git commit -q --allow-empty -m second"))
+                    .status
+                    .success()
+            );
+            let asks = || {
+                let status = Command::new("git")
+                    .args(["status", "--porcelain"])
+                    .current_dir(&work.root)
+                    .output()
+                    .unwrap();
+                (history(&work.root), format!("{status:?}"))
+            };
+            let before = asks();
+            work.journal.prepare().unwrap();
+            let prompt = work.prompt();
+            work.command(|| drop(run(command)));
+            assert_ne!(asks(), before, "`{command}` did nothing");
+            // Another command comes before anybody notices.
+            work.command(|| work.put("later.txt", "x"));
+            work.back(prompt);
+            assert_eq!(asks(), before, "after `{command}`, packed: {is_packed}");
         }
     }
 

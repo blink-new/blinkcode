@@ -145,7 +145,8 @@ impl Repository {
             fs::remove_file(&to)?;
         }
         if never_changes && share(&file, &meta, &from, &to).is_ok() {
-            return Ok(());
+            // A clone is a new file, which anybody of ours may write to.
+            return fs::set_permissions(&to, meta.permissions());
         }
         self.copied += meta.len();
         if self.copied > MOST_COPIED {
@@ -163,13 +164,59 @@ impl Repository {
         self.copy.join(WHOLE).exists() && is_whole(&self.copy) && self.is_destroyed()
     }
 
-    fn is_destroyed(&self) -> bool {
-        !is_whole(&self.git) || self.has_begun_anew()
+    /// It was whole once, and now Git can't work with it, or only without its branches or its index.
+    pub fn is_destroyed(&self) -> bool {
+        !is_whole(&self.git) || self.has_begun_anew() || self.has_garbage()
     }
 
     /// An empty repository is in the place of one with commits, as after `rm -rf .git && git init`.
-    fn has_begun_anew(&self) -> bool {
-        commit_of(&self.git).is_none() && !has_history(&self.git) && has_history(&self.copy)
+    pub fn has_begun_anew(&self) -> bool {
+        // Git can move the branches of a whole repository into another format, and takes their history away for it.
+        !has_tables(&self.git)
+            && head_of(&self.git).is_some()
+            && commit_of(&self.git).is_none()
+            && !has_history(&self.git)
+            && has_history(&self.copy)
+    }
+
+    /// Something stands in the place of a branch, the packed branches or the index that Git can't have written. Only
+    /// what isn't the same as in the copy is read.
+    fn has_garbage(&self) -> bool {
+        if !self.copy.join(WHOLE).exists() || has_tables(&self.git) {
+            return false;
+        }
+        let packed = |root: &Path| root.join("packed-refs").exists();
+        // Git never takes this file away, also when no branch is left in it.
+        packed(&self.copy) && !packed(&self.git) || self.has_garbage_in(Path::new(""))
+    }
+
+    fn has_garbage_in(&self, inside: &Path) -> bool {
+        let entries = fs::read_dir(self.git.join(inside)).into_iter().flatten().flatten();
+        entries.into_iter().any(|entry| {
+            let (name, Ok(kind)) = (entry.file_name(), entry.file_type()) else { return false };
+            let path = inside.join(&name);
+            let own = own_part(&path);
+            if kind.is_dir() {
+                let holds_others = ["worktrees", "modules"].iter().any(|others| path.starts_with(others));
+                return (own.starts_with("refs") || holds_others && !is_known(own))
+                    && self.has_garbage_in(&path);
+            }
+            let is_asked = own.starts_with("refs")
+                || ["HEAD", "packed-refs", "index"].iter().any(|one| own == Path::new(one));
+            kind.is_file()
+                && is_asked
+                && !is_no_name_of_git(&name)
+                && !self.is_the_same(&path)
+                && !can_be_of_git(own, &entry.path(), &self.copy.join(&path))
+        })
+    }
+
+    fn is_the_same(&self, inside: &Path) -> bool {
+        let about = |root: &Path| {
+            let meta = fs::symlink_metadata(root.join(inside)).ok()?;
+            Some((meta.len(), meta.modified().ok()?))
+        };
+        about(&self.git).is_some_and(|now| about(&self.copy) == Some(now))
     }
 
     /// Puts back what is missing, and what a command wrote over. What Git itself did in the same command, such as a
@@ -213,7 +260,7 @@ fn open_or_make(path: &Path) -> io::Result<Folder> {
 /// `at` is the real path of `to`, and `inside` the same from Git's folder on. A folder of it that was swapped for a link
 /// is refused when it is opened, and then nothing more is put back.
 fn put_back(from: &Path, to: &Folder, at: &Path, (inside, keeps): (&Path, Keeps)) -> io::Result<()> {
-    let are_objects = inside.starts_with("objects");
+    let are_objects = own_part(inside).starts_with("objects");
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (name, path) = (entry.file_name(), entry.path());
@@ -230,7 +277,13 @@ fn put_back(from: &Path, to: &Folder, at: &Path, (inside, keeps): (&Path, Keeps)
         let stays = match there {
             None => false,
             Some(Kind::Folder) => true,
-            Some(Kind::File) => stays(&inside.join(&name), &at.join(&name), &path, keeps),
+            Some(Kind::File) => {
+                let inside = inside.join(&name);
+                let own = own_part(&inside);
+                // An object is never another one under the same name, so it is right in every repository.
+                (keeps == Keeps::WhatIsGits || own.starts_with("objects"))
+                    && can_be_of_git(own, &at.join(&name), &path)
+            }
             Some(_) => false,
         };
         if name == WHOLE || stays {
@@ -239,19 +292,22 @@ fn put_back(from: &Path, to: &Folder, at: &Path, (inside, keeps): (&Path, Keeps)
         if there.is_some() {
             to.remove(&name)?;
         }
-        let mode = place::stat_of(&fs::symlink_metadata(&path)?).mode & 0o777;
+        let mut mode = place::stat_of(&fs::symlink_metadata(&path)?).mode & 0o777;
+        // Git makes its objects read-only, and copies of earlier versions have lost that.
+        if are_objects && !own_part(inside).starts_with("objects/info") {
+            mode &= !0o222;
+        }
         match put_file(to, &name, &path, mode, are_objects) {
             // Somebody was faster, and what is there stays.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             other => other?,
         }
     }
-    if inside.starts_with("refs") {
+    if own_part(inside).starts_with("refs") {
         // A branch that is packed has no file of its own, and a broken one beside it would hide it.
         for entry in fs::read_dir(at)?.flatten() {
             let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
-            let is_known =
-                from.join(entry.file_name()).exists() || is_passing(&entry.file_name().to_string_lossy());
+            let is_known = from.join(entry.file_name()).exists() || is_no_name_of_git(&entry.file_name());
             if is_file && !is_known && reference_in(&entry.path()).is_none() {
                 to.remove(&entry.file_name())?;
             }
@@ -313,34 +369,91 @@ fn is_commit(text: &str) -> bool {
     text.len() >= 40 && text.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Whether a file that is there stays when the repository comes back. It does when Git can have written it, also later
-/// than the copy: a branch can have gone on. What nobody can tell comes back as it was.
-fn stays(inside: &Path, at: &Path, copy: &Path, keeps: Keeps) -> bool {
+/// What Git keeps in its folder, by the first part of the path.
+const KNOWN: [&str; 11] = [
+    "HEAD",
+    "index",
+    "refs",
+    "packed-refs",
+    "logs",
+    "objects",
+    "config",
+    "hooks",
+    "reftable",
+    "worktrees",
+    "modules",
+];
+
+fn is_known(path: &Path) -> bool {
+    path.iter().next().and_then(OsStr::to_str).is_some_and(|first| KNOWN.contains(&first))
+}
+
+/// The same path as it is in a repository of its own: other worktrees and submodules have their own `HEAD`, index and
+/// branches in this folder. `modules/libs/one/refs/heads/main` is `refs/heads/main`.
+fn own_part(inside: &Path) -> &Path {
+    let mut parts = inside.components();
+    match inside.iter().next().and_then(OsStr::to_str) {
+        Some("worktrees") => {
+            parts.nth(1);
+            parts.as_path()
+        }
+        Some("modules") => {
+            parts.next();
+            // The name of a submodule can have several parts.
+            while !is_known(parts.as_path()) {
+                if parts.next().is_none() {
+                    return Path::new("");
+                }
+            }
+            own_part(parts.as_path())
+        }
+        _ => inside,
+    }
+}
+
+/// What other programs leave everywhere, and Git while it works.
+fn is_no_name_of_git(name: &OsStr) -> bool {
+    let name = name.to_string_lossy();
+    is_passing(&name) || name.starts_with('.') || name.eq_ignore_ascii_case("desktop.ini")
+}
+
+/// Branches in tables, and not in files of their own.
+fn has_tables(git: &Path) -> bool {
+    git.join("reftable").is_dir()
+}
+
+/// Whether Git can have written what is in this file, also later than the copy: a branch can have gone on. `own` is its
+/// path in the repository that it belongs to. What nobody can tell isn't Git's.
+fn can_be_of_git(own: &Path, at: &Path, copy: &Path) -> bool {
     let size = |path: &Path| fs::symlink_metadata(path).map(|meta| meta.len()).ok();
-    let first = inside.iter().next().and_then(OsStr::to_str).unwrap_or_default();
-    if first == "objects" {
+    let begins_with = |start: &[u8]| place::read_some(at, start.len() as u64).is_ok_and(|text| text == start);
+    let begins_with_commit = || {
+        place::read_some(at, 40).is_ok_and(|text| text.len() == 40 && text.iter().all(u8::is_ascii_hexdigit))
+    };
+    let first = own.iter().next().and_then(OsStr::to_str).unwrap_or_default();
+    let name = own.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    match (first, name) {
+        ("objects", "commit-graph") => begins_with(b"CGPH"),
+        ("objects", "multi-pack-index") => begins_with(b"MIDX"),
+        ("objects", "commit-graph-chain") => begins_with_commit(),
+        ("objects", "packs") => begins_with(b"P "),
         // Its name says what is in it, so only its size can be wrong.
-        return inside.starts_with("objects/info") || size(at) == size(copy);
-    }
-    if keeps == Keeps::Nothing {
-        return false;
-    }
-    match first {
-        "HEAD" | "refs" => reference_in(at).is_some(),
-        "packed-refs" => text_of(at).is_some_and(|text| {
+        ("objects", _) => size(at) == size(copy),
+        ("HEAD" | "refs", _) => reference_in(at).is_some(),
+        ("packed-refs", _) => text_of(at).is_some_and(|text| {
             let is_row =
                 |row: &str| row.starts_with(['#', '^']) || is_commit(row.split(' ').next().unwrap_or(""));
             !text.is_empty() && text.lines().all(is_row)
         }),
-        "logs" => place::read_some(at, 40)
-            .is_ok_and(|text| text.len() == 40 && text.iter().all(u8::is_ascii_hexdigit)),
-        "index" => place::read_some(at, 4).is_ok_and(|text| text == b"DIRC"),
-        "config" => text_of(at).is_some_and(|text| text.trim_start().starts_with(['[', '#', ';'])),
-        // A script of the person can begin with anything, and usually says what runs it.
-        "hooks" => {
-            let is_script = |path: &Path| place::read_some(path, 2).is_ok_and(|text| text == b"#!");
-            is_script(at) || !is_script(copy)
+        ("reftable", "tables.list") => {
+            text_of(at).is_some_and(|text| !text.is_empty() && text.lines().all(|row| row.ends_with(".ref")))
         }
+        ("reftable", _) => begins_with(b"REFT"),
+        ("logs", _) => begins_with_commit(),
+        ("index", _) => begins_with(b"DIRC"),
+        ("config", _) => text_of(at).is_some_and(|text| text.trim_start().starts_with(['[', '#', ';'])),
+        // A script of the person can begin with anything, and usually says what runs it.
+        ("hooks", _) => begins_with(b"#!") || !place::read_some(copy, 2).is_ok_and(|text| text == b"#!"),
         _ => false,
     }
 }
@@ -376,8 +489,10 @@ fn is_whole(git: &Path) -> bool {
     let (start, rest) = commit.split_at(2);
     let in_packs = || {
         let packs = fs::read_dir(git.join("objects/pack")).into_iter().flatten().flatten();
-        let mut packs = packs.filter(|entry| entry.path().extension().is_some_and(|e| e == "pack"));
-        packs.next().is_some()
+        let packs = packs.filter(|entry| entry.path().extension().is_some_and(|e| e == "pack"));
+        let sizes: Vec<u64> = packs.map(|entry| entry.metadata().map_or(0, |meta| meta.len())).collect();
+        // The least that Git calls a pack.
+        !sizes.is_empty() && sizes.iter().all(|size| *size >= 32)
     };
     // Objects can also be borrowed from another repository.
     fs::metadata(git.join("objects").join(start).join(rest)).is_ok_and(|meta| meta.len() > 0)
@@ -431,6 +546,25 @@ mod tests {
         assert!(!root.join("copy").exists());
     }
 
+    /// Other worktrees and submodules have a repository of their own in Git's folder, and the same files in it.
+    #[test]
+    fn what_belongs_to_another_worktree_is_judged_the_same() {
+        for (inside, own) in [
+            ("HEAD", "HEAD"),
+            ("refs/heads/modules/one", "refs/heads/modules/one"),
+            ("worktrees/tree/index", "index"),
+            ("worktrees/tree/logs/HEAD", "logs/HEAD"),
+            ("worktrees/tree", ""),
+            ("modules/one/refs/heads/main", "refs/heads/main"),
+            ("modules/libs/one/objects/ab/cd", "objects/ab/cd"),
+            ("modules/one/modules/two/index", "index"),
+            ("modules/one/worktrees/tree/HEAD", "HEAD"),
+            ("modules/libs", ""),
+        ] {
+            assert_eq!(own_part(Path::new(inside)), Path::new(own), "{inside}");
+        }
+    }
+
     /// What is in the file of the branch decides, also when that stands for another branch, and when a pack is there.
     #[test]
     fn a_branch_without_a_commit_is_broken() {
@@ -439,7 +573,7 @@ mod tests {
         repository(&root);
         let git = root.join(".git");
         fs::create_dir(git.join("objects/pack")).unwrap();
-        fs::write(git.join("objects/pack/pack-1.pack"), "x").unwrap();
+        fs::write(git.join("objects/pack/pack-1.pack"), "x".repeat(32)).unwrap();
         let commit = fs::read_to_string(git.join("refs/heads/main")).unwrap();
         let other = "c".repeat(40);
         for (main, is_whole_now) in [

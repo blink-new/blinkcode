@@ -48,6 +48,16 @@ const MOST_NAMES: usize = 1000;
 /// The agent, when it isn't the main one, and its id for the call.
 type CallOfAgent = (Option<String>, String);
 
+/// Whether the last command that destroyed Git's folder left an empty repository there.
+const GIT_BEGAN_ANEW: &str = "git_began_anew";
+
+/// Git's folder was whole before a command, and isn't any more.
+struct LossOfGit {
+    folder: PathBuf,
+    comes_back: bool,
+    has_begun_anew: bool,
+}
+
 pub(crate) struct Core {
     person: Person,
     /// What the last step back made of each file: its content, or none when it went. Until somebody reads or writes
@@ -68,6 +78,8 @@ pub(crate) struct Core {
     /// The project as it was when we last looked. Locked for as long as a look takes.
     catalog: Mutex<Option<Catalog>>,
     ready: AtomicBool,
+    /// Git's folder was whole when it was looked at last, which is before each command.
+    git_is_whole: AtomicBool,
     /// Looks that go on beside whoever began them.
     pending: AtomicUsize,
     looked_at: AtomicUsize,
@@ -150,6 +162,7 @@ impl Core {
         let repository = Repository::new(&project, dir.join("git"));
         let core = Self {
             ready: AtomicBool::new(db.fact("ready")? == 1),
+            git_is_whole: AtomicBool::new(false),
             dir,
             elsewhere,
             is_open,
@@ -241,7 +254,9 @@ impl Core {
     /// loss of it is one of the things that undo names as lost.
     pub fn save_repository(&self) {
         if let Ok(_alone) = Lock::wait(&self.dir.join("git.lock")) {
-            let _ = locked(&self.repository).save();
+            let mut repository = locked(&self.repository);
+            self.git_is_whole.store(!repository.is_destroyed(), SeqCst);
+            let _ = repository.save();
         }
     }
 
@@ -509,10 +524,8 @@ impl Core {
             }
             dropped.push(name);
         }
-        let repository = {
-            let repository = locked(&self.repository);
-            repository.can_come_back().then(|| repository.folder().to_owned())
-        };
+        let repository = self.loss_of_git(watch)?;
+        let is_lost = |path: &Path| repository.as_ref().is_some_and(|loss| loss.folder == path);
         let told: HashSet<PathBuf> = uncovered.iter().map(|u| u.path.clone()).collect();
         for (name, (reason, at)) in &now_left_out {
             if told.contains(&self.path(name)) {
@@ -521,7 +534,7 @@ impl Core {
             let path = self.path(name);
             // Git changes its own folder all the time. Only losing it matters here.
             let changed = if *reason == UncoveredReason::VersionControl {
-                repository.as_ref() == Some(&path)
+                is_lost(&path)
             } else {
                 catalog.left_out.get(name).is_none_or(|(_, before)| before != at)
             };
@@ -531,6 +544,9 @@ impl Core {
             catalog.left_out.iter().filter(|(name, _)| !now_left_out.contains_key(*name))
         {
             let path = self.path(name);
+            if path == self.project.join(".git") && !is_lost(&path) {
+                continue;
+            }
             if !own.has(&path) && (fs::symlink_metadata(&path).is_err() || links.lead_away(&path)) {
                 uncovered.push(Uncovered { path, reason: *reason, changed: true });
             }
@@ -554,6 +570,9 @@ impl Core {
                         .execute(params![absorbed, name, doubt])?;
                 }
                 db::put_uncovered(db, absorbed, &uncovered, |path| self.name(path))?;
+                if let Some(loss) = &repository {
+                    db::set_fact(db, GIT_BEGAN_ANEW, i64::from(loss.has_begun_anew))?;
+                }
             }
             for name in &dropped {
                 db::drop_known(db, name)?;
@@ -604,8 +623,8 @@ impl Core {
             })
             .collect();
         // It is written down as lost, and comes back all the same.
-        for one in uncovered.iter_mut().filter(|one| repository.as_ref() == Some(&one.path)) {
-            one.changed = false;
+        if repository.as_ref().is_some_and(|loss| loss.comes_back) {
+            uncovered.iter_mut().filter(|one| is_lost(&one.path)).for_each(|one| one.changed = false);
         }
         Ok(CommandChanges { files, uncovered })
     }
@@ -674,6 +693,25 @@ impl Core {
         // In the background it runs beside whatever else happens, so nothing is only its own.
         let doubts = names.map(|name| (name, behind + i64::from(theirs.contains(name))));
         Ok(doubts.filter(|(_, doubt)| *doubt > 0).collect())
+    }
+
+    /// What became of Git's folder by this command, or by the one that runs now. Only a command that found it whole can
+    /// have destroyed it: what the person does to it themselves is no loss, and no undo takes it back.
+    fn loss_of_git(&self, watch: Option<i64>) -> Result<Option<LossOfGit>> {
+        use rusqlite::OptionalExtension;
+        let query = "SELECT git, behind FROM watches WHERE id = ?1 OR ?1 IS NULL
+                     ORDER BY behind > 0, id DESC LIMIT 1";
+        let read = |row: &rusqlite::Row<'_>| Ok((row.get::<_, i64>(0)? == 1, row.get::<_, i64>(1)? > 0));
+        let found = locked(&self.db).db.query_row(query, [watch], read).optional()?;
+        let Some((true, is_behind)) = found else { return Ok(None) };
+        let repository = locked(&self.repository);
+        let has_begun_anew = repository.has_begun_anew();
+        // Beside a command in the background the person goes on working, and who begins anew does it on purpose.
+        if !repository.is_destroyed() || is_behind && has_begun_anew {
+            return Ok(None);
+        }
+        let (folder, comes_back) = (repository.folder().to_owned(), repository.can_come_back());
+        Ok(Some(LossOfGit { folder, comes_back, has_begun_anew }))
     }
 
     /// The command that runs now, for changes that show up while it does.
@@ -1281,9 +1319,12 @@ impl Core {
             reason,
             changed: true,
         }));
+        let left_an_empty_one = locked(&self.db).fact(GIT_BEGAN_ANEW)? == 1;
         let repository = locked(&self.repository);
         let is_repository = |one: &Uncovered| one.path == repository.folder();
-        if plan.uncovered.iter().any(is_repository) && repository.can_come_back() {
+        // When the command left no empty repository, one that is there now is the person's.
+        let is_theirs = repository.has_begun_anew() && !left_an_empty_one;
+        if plan.uncovered.iter().any(is_repository) && repository.can_come_back() && !is_theirs {
             plan.uncovered.retain(|one| !is_repository(one));
             plan.repository = Some(repository.folder().to_owned());
         }
@@ -1779,8 +1820,8 @@ impl Core {
     pub fn watch_behind(&self, watch: i64, began_there: bool) -> Result<i64> {
         let db = locked(&self.db);
         db.db.execute(
-            "INSERT INTO watches(session, event, call, agent, command, began, behind)
-             SELECT session, event, call, agent, command, began, ?2 FROM watches WHERE id = ?1",
+            "INSERT INTO watches(session, event, call, agent, command, began, git, behind)
+             SELECT session, event, call, agent, command, began, git, ?2 FROM watches WHERE id = ?1",
             params![watch, if began_there { 2 } else { 1 }],
         )?;
         Ok(db.db.last_insert_rowid())
@@ -1788,10 +1829,11 @@ impl Core {
 
     pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {
         let db = locked(&self.db);
-        let began = fsio::now_ms() as i64;
+        let (began, git) = (fsio::now_ms() as i64, self.git_is_whole.load(SeqCst));
         db.db.execute(
-            "INSERT INTO watches(session, event, call, agent, command, began) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![origin.session, origin.event as i64, origin.call, origin.agent, command, began],
+            "INSERT INTO watches(session, event, call, agent, command, began, git)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![origin.session, origin.event as i64, origin.call, origin.agent, command, began, git],
         )?;
         Ok(db.db.last_insert_rowid())
     }
