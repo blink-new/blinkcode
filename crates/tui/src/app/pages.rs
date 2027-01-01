@@ -268,6 +268,7 @@ impl App {
             About::Calls => self.calls_sheet(),
             About::Call(call) => self.call_sheet(call, width),
             About::InBackground(one) => self.command_sheet(one, width),
+            About::Beside(aside) => self.beside_sheet(aside, width),
             About::Skills(filter) => self.skills_sheet(filter, width),
             About::Rules(rules) => self.rules_sheet(rules, marked, width),
         }
@@ -357,6 +358,7 @@ impl App {
                 self.effects.extend(page.map(Effect::Open));
             }
             (About::InBackground(_), did) => self.command_does(did),
+            (About::Beside(_), did) => self.beside_does(did),
             (About::Skills(_), Did::Choice(at)) => self.take_skill(at),
             (About::Rules(rules), Did::Choice(at)) if rules.adding.is_some() => {
                 self.effects.extend(rules.choose(at).map(Effect::ChangeRules));

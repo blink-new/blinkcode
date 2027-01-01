@@ -1007,6 +1007,7 @@ impl App {
             }
             Asked::Engine(Command::Context) => self.open_context(),
             Asked::Engine(command) => self.commands.push(command),
+            Asked::Beside(question) => self.ask_beside(question),
             Asked::Goal if self.goals.is_set() => self.open_page(Page::new("Goal", About::Goal)),
             Asked::Goal => self.say(goals::NO_GOAL),
             Asked::Planned { only_loops } if self.goals.plans(only_loops).is_empty() => {
@@ -2383,6 +2384,7 @@ fn needs_session(asked: &Asked) -> bool {
             | Asked::Agents
             | Asked::Kinds
             | Asked::Goal
+            | Asked::Beside(_)
             | Asked::Planned { .. }
             | Asked::Engine(_)
     )

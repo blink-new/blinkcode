@@ -157,6 +157,9 @@ impl Plain {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
                 }
             }
+            EventBody::Beside { answer, .. } => {
+                self.say(format!("Beside the work: {}", text::prose(answer.trim_end())));
+            }
             EventBody::OwnStarted { id, command } => {
                 self.say(format!("You run: {}. /stop stops it.", one_line(command)));
                 self.titles.push((id.clone(), one_line(command)));
@@ -574,6 +577,10 @@ impl Plain {
                     }
                     return;
                 }
+                Asked::Beside(question) if question.is_empty() => {
+                    return self.say("Ask something beside the work, as in /btw why is this file here?");
+                }
+                Asked::Beside(question) => return self.commands.push(Command::Beside { question }),
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
                 asked @ (Asked::Status | Asked::Doctor | Asked::Hooks | Asked::Rules | Asked::Usage) => {

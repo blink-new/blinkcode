@@ -87,6 +87,7 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),
     builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Change a keyboard shortcut"),
     builtin("plan", &[], "what", "Plan first, or show the last plan"),
+    builtin("btw", &["side"], "question", "Ask something beside the work"),
     builtin("goal", &[], "for 2h max $3 what", "Work toward a goal and verify it with a command"),
     builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
     builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or list them"),
@@ -121,7 +122,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
     (&["import"], "Bring over what OpenCode and Codex are set up with"),
-    (&["btw", "side"], "enter add to the current task    tab queue a follow-up"),
     (&["background", "bg"], "ctrl+b run in background"),
     (&["stop", "clean"], "esc stop    alt+x twice stop all agents"),
     (&["ultraplan"], "shift+tab switch to Plan mode"),
@@ -383,7 +383,9 @@ pub fn only_shows(text: &str) -> bool {
         | Asked::Goal
         | Asked::Planned { .. }
         | Asked::Engine(Command::Context) => true,
-        Asked::Config(words) | Asked::Search(words) | Asked::Plan(words) => words.is_empty(),
+        Asked::Config(words) | Asked::Search(words) | Asked::Plan(words) | Asked::Beside(words) => {
+            words.is_empty()
+        }
         _ => false,
     }
 }
@@ -428,6 +430,8 @@ pub enum Asked {
     Rules,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
+    /// A question beside the work, or nothing for the last one again.
+    Beside(String),
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -554,6 +558,7 @@ pub fn read(line: &str) -> Asked {
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
+        "btw" => Asked::Beside(rest.to_owned()),
         "goal" if rest.is_empty() => Asked::Goal,
         "goal" => Asked::Engine(Command::Goal { words: rest.to_owned() }),
         "loop" | "schedule" if rest.is_empty() => Asked::Planned { only_loops: builtin.name == "loop" },

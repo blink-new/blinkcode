@@ -15,6 +15,7 @@ use serde::Deserialize;
 
 mod again;
 mod agent_keys;
+mod beside;
 mod clicking;
 mod draw;
 mod in_background;
@@ -34,6 +35,7 @@ mod steady;
 mod waiting;
 
 use again::{Again, Once};
+pub use beside::Aside;
 pub(crate) use key_page::key_name;
 pub use keys::{OWN_LEVEL, RESULTS};
 pub use prompts::Prompt;
@@ -300,6 +302,8 @@ pub struct App {
     turn: Option<Turn>,
     agents: Agents,
     background: Background,
+    /// Questions beside the work, in their order.
+    beside: Vec<beside::Beside>,
     goals: Goals,
     /// The list of agents and commands is on screen.
     agent_list: Option<WorkList>,
@@ -767,6 +771,7 @@ impl App {
             turn: None,
             agents: Agents::default(),
             background: Background::default(),
+            beside: Vec::new(),
             goals: Goals::default(),
             agent_list: None,
             shown_agent: None,
@@ -1384,6 +1389,9 @@ impl App {
                 } else {
                     self.transcript_of(None).note(&text, SOFT);
                 }
+            }
+            EventBody::Beside { question, answer, is_error } => {
+                self.beside_answered(&question, answer, is_error);
             }
             EventBody::WaitsForMoney { reason: Some(why) } => self.transcript_of(None).note(&why, SOFT),
             EventBody::Context { report } => self.knows_context(report),
