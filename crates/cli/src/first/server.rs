@@ -17,7 +17,7 @@ use super::{
 use crate::{
     account::Failure,
     connect::{
-        self,
+        self, Keep,
         own::{Chosen, Own, name_for, read_tokens},
     },
     out, provider_key,
@@ -224,7 +224,7 @@ impl Asking<'_> {
         let Found { key, seen, .. } = found;
         let mut own = Own { name, models, ..Own::default() };
         own.learn(&seen, key.is_some());
-        let kept = connect::save(self.here, &own, key, false).await?;
+        let kept = connect::save(self.here, &own, key, Keep::OrTell).await?;
         self.window = None;
         out::note(&connect::connected(&own, kept));
         let first = own.models.first().map_or("", |model| &model.id);

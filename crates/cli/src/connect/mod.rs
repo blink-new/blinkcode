@@ -163,14 +163,8 @@ async fn without_questions(here: &Here, address: &str, arguments: &Arguments) ->
     let models = arguments.model.iter().map(|id| Chosen { id: id.clone(), window: arguments.context });
     let mut own = Own { name: name.clone(), key_env: variable, models: models.collect(), ..Own::default() };
     own.learn(&seen, key.is_some());
-    let place = save(here, &own, key.filter(|_| arguments.with_key), arguments.save_in_file).await?;
-    if place == Kept::Nowhere {
-        // A script that goes on without its key would only hear refusals.
-        take_out(here, &name).await?;
-        let words = "This computer has no keychain. To keep the key in a private file, add --save-in-file.\n\
-             Nothing was changed.";
-        return Err(Failure::new(words, Exit::Failed));
-    }
+    let wish = if arguments.save_in_file { Keep::InFile } else { Keep::OrFail };
+    let place = save(here, &own, key.filter(|_| arguments.with_key), wish).await?;
     out::line(&connected(&own, place));
     for model in own.models.iter().filter(|model| !listed.is_empty() && !listed.contains(&model.id.as_str()))
     {
@@ -190,17 +184,32 @@ pub enum Kept {
     Nowhere,
 }
 
+/// Where a key is to be kept.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Keep {
+    InFile,
+    /// In the keychain. Without one nothing is saved: a script that goes on without its key would only hear refusals.
+    OrFail,
+    /// In the keychain. Without one it counts until the program ends, and the person is told.
+    OrTell,
+}
+
 /// The key first: an address in the settings whose key is lost would only bring refusals.
 pub async fn save(
     here: &Here,
     own: &Own,
     key: Option<blinkcode_protocol::Secret>,
-    in_file: bool,
+    wish: Keep,
 ) -> Result<Kept, Failure> {
     let kept = match &key {
         None => Kept::NoKey,
-        Some(key) => provider_key::keep_for(here, &own.name, key, in_file).await?,
+        Some(key) => provider_key::keep_for(here, &own.name, key, wish == Keep::InFile).await?,
     };
+    if kept == Kept::Nowhere && wish == Keep::OrFail {
+        let words = "This computer has no keychain. To keep the key in a private file, add --save-in-file.\n\
+             Nothing was changed.";
+        return Err(Failure::new(words, Exit::Failed));
+    }
     if let Err(error) = here.config.write(Level::User, &own.edits()) {
         if matches!(kept, Kept::Keychain | Kept::File) {
             // What can't be taken back was never kept.

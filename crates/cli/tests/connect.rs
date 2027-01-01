@@ -192,7 +192,7 @@ async fn a_script_connects_it_in_one_line_and_takes_it_out_again() {
     let lost = stage.run_with_stdin(&lost, KEY_OF_SERVER).await;
     assert_eq!(lost.code, Some(1), "{}", lost.stderr);
     assert!(lost.stderr.contains("add --save-in-file"), "{}", lost.stderr);
-    assert_eq!(saved(&stage)["providers"].get("llm"), None);
+    assert_eq!(saved(&stage), Value::Null);
 
     is_looked_at(&server);
     let more = ["--model", "small", "--context", "32k", "--with-key", "--save-in-file"];
