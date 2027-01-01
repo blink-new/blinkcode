@@ -50,7 +50,7 @@ async fn usage_shows_what_is_left_in_credits() {
     say(&terminal, "/cost");
     let screen = terminal.wait_for("38% used").unwrap();
     for words in
-        ["Blink Max", "930 of 1,500 left, resets Jan 14, + 40 extra", "% full", "0.1 credits   1 prompt"]
+        ["Blink Max", "930 of 1,500 left, resets Jan 14, and 40 extra", "% full", "0.1 credits   1 prompt"]
     {
         assert!(screen.contains(words), "{words}: {screen}");
     }

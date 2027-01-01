@@ -12,25 +12,25 @@ expression: "screen_after(\"receipt\", (120, 36), ask)"
 
           Model                                   Good for                     Context           Input        Output
           Used lately                                                                      361 models from 41 makers
-      ›   DeepSeek V4.1 Flash  in use             low cost                          1M          $0.25        $1.00
-          Claude Opus 4.8                                                           1M          $5.00       $25.00
+      ›   DeepSeek V4.1 Flash  in use             low cost                          1M            $0.3          $1.0
+          Claude Opus 4.8                                                           1M            $5.0         $25.0
 
           Recommended
-          Claude Opus 5.6                         long tasks                        1M          $4.00       $20.00
-          Claude Sonnet 5.6                       everyday work                     1M          $2.00       $10.00
-          GPT-6.3 Astra                           hard problems                     1M          $8.00       $40.00
-          GPT-6 Luna                              small tasks                       1M          $0.056       $0.2248
-          Gemini 4 Neon                           fast answers                      1M          $3.00       $15.00
-          Kimi K3.2 Flash                         fast, low cost                    1M          $0.30        $1.20
-          GLM 5.4                                 coding                            1M          $1.40        $4.40
+          Claude Opus 5.6                         long tasks                        1M            $4.0         $20.0
+          Claude Sonnet 5.6                       everyday work                     1M            $2.0         $10.0
+          GPT-6.3 Astra                           hard problems                     1M            $8.0         $40.0
+          GPT-6 Luna                              small tasks                       1M           <$0.1          $0.2
+          Gemini 4 Neon                           fast answers                      1M            $3.0         $15.0
+          Kimi K3.2 Flash                         fast, low cost                    1M            $0.3          $1.2
+          GLM 5.4                                 coding                            1M            $1.4          $4.4
 
           Anthropic
-          Claude Opus 4.8                                                           1M          $5.00       $25.00
-          Claude Opus 5.6                         long tasks                        1M          $4.00       $20.00
-          Claude Sonnet 5.6                       everyday work                     1M          $2.00       $10.00
+          Claude Opus 4.8                                                           1M            $5.0         $25.0
+          Claude Opus 5.6                         long tasks                        1M            $4.0         $20.0
+          Claude Sonnet 5.6                       everyday work                     1M            $2.0         $10.0
           +2 older
 
-          deepseek/deepseek-v4.1-flash   1M context   sees pictures and PDFs
+          deepseek/deepseek-v4.1-flash   1M context   $0.25 in, $1.00 out   sees pictures and PDFs
           In use
           Thinking   off  low  high  max                                                              tab changes it
 

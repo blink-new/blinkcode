@@ -146,7 +146,9 @@ impl Spent {
                         // How many dollars the balance gave for the rest isn't said.
                         self.has_unknown |= !paid.whole;
                     }
-                    None => self.in_dollars += cost.usd,
+                    None if cost.reported => self.in_dollars += cost.usd,
+                    // We worked the price out ourselves, and nobody said who paid.
+                    None => self.unrecorded += cost.usd,
                 }
             }
             None => self.has_unknown = true,
@@ -155,7 +157,7 @@ impl Spent {
 
     /// The same for a call to another provider than Blink. It takes no credits, whatever its answers say.
     pub fn add_of_another(&mut self, cost: Option<Cost>) {
-        self.add(cost.map(|cost| Cost { paid: None, ..cost }));
+        self.add(cost.map(|cost| Cost { paid: None, reported: true, ..cost }));
     }
 
     pub fn add_all(&mut self, other: Self) {

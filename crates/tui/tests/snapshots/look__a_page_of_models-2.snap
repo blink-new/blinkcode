@@ -6,21 +6,21 @@ expression: "screen_after(\"receipt\", (80, 24), ask)"
       ›    Type a model, its maker or its provider
           Model                              Good for        Input    Output
           Used lately                              361 models from 41 makers
-      ›   DeepSeek V4.1 Flash  in use        low cost       $0.25    $1.00
-          Claude Opus 4.8                                   $5.00   $25.00
+      ›   DeepSeek V4.1 Flash  in use        low cost         $0.3      $1.0
+          Claude Opus 4.8                                     $5.0     $25.0
           Recommended
-          Claude Opus 5.6                    long tasks     $4.00   $20.00
-          Claude Sonnet 5.6                  everyday work  $2.00   $10.00
-          GPT-6.3 Astra                      hard problems  $8.00   $40.00
-          GPT-6 Luna                         small tasks    $0.056   $0.2248
-          Gemini 4 Neon                      fast answers   $3.00   $15.00
-          Kimi K3.2 Flash                    fast, low cost $0.30    $1.20
-          GLM 5.4                            coding         $1.40    $4.40
+          Claude Opus 5.6                    long tasks       $4.0     $20.0
+          Claude Sonnet 5.6                  everyday work    $2.0     $10.0
+          GPT-6.3 Astra                      hard problems    $8.0     $40.0
+          GPT-6 Luna                         small tasks     <$0.1      $0.2
+          Gemini 4 Neon                      fast answers     $3.0     $15.0
+          Kimi K3.2 Flash                    fast, low cost   $0.3      $1.2
+          GLM 5.4                            coding           $1.4      $4.4
           Anthropic
-          Claude Opus 4.8                                   $5.00   $25.00
-          Claude Opus 5.6                    long tasks     $4.00   $20.00
+          Claude Opus 4.8                                     $5.0     $25.0
+          Claude Opus 5.6                    long tasks       $4.0     $20.0
 
-          deepseek/deepseek-v4.1-flash   1M context   sees pictures and PDFs
+          deepseek/deepseek-v4.1-flash   1M context   $0.25 in, $1.00 out
           In use
           Thinking   off  low  high  max                      tab changes it
           ↑↓ move    ←→ maker    ctrl+f favorite    enter use    esc cancel

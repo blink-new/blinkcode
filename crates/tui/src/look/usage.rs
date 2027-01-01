@@ -82,7 +82,7 @@ impl Page<'_> {
         name_of(allowance, self.names < NAMES)
     }
 
-    /// Always two rows.
+    /// Two rows, and one more for extra credits that have no room beside the others.
     fn plan(&self) -> Vec<Line> {
         let name = self.name_of_plan();
         let asks = || vec![self.bar(name, 0.0, ""), self.below("Asking your account", SOFT)];
@@ -108,16 +108,40 @@ impl Page<'_> {
         let left = (allowance.limit - allowance.used).max(0.0);
         let left = format!("{} of {} left", credits(left), credits(allowance.limit));
         let day = allowance.new_on.as_ref().map(|day| format!(", resets {day}")).unwrap_or_default();
-        let extra = extra_words(*extra).map(|extra| format!(", + {extra}")).unwrap_or_default();
+        let extra = extra_words(*extra).unwrap_or_default();
+        let and_extra = if extra.is_empty() { String::new() } else { format!(", and {extra}") };
         // Old numbers say so in every window. Why there are no newer ones goes first, and then the day.
         let [why, age] = self.how_old();
         let alone = age.replacen(", ", GAP, 1);
-        let all = [(&*day, why + &age), (&*day, alone.clone()), ("", alone)];
+        let all = [
+            (&*day, &*and_extra, why.clone() + &age),
+            (&*day, &*and_extra, alone.clone()),
+            (&*day, "", why + &age),
+            (&*day, "", alone.clone()),
+            ("", "", alone),
+        ];
         let room = self.width.saturating_sub(self.names + text::width(&left));
-        let fits = all.iter().find(|(day, old)| text::width(day) + text::width(old) <= room);
-        let (day, old) = fits.unwrap_or(&all[1]);
-        let words = [(left, TEXT), ((*day).to_owned(), SOFT), (old.clone(), SOFT), (extra, SOFT)];
-        vec![self.bar(name, allowance.used / allowance.limit, "used"), self.fitting("", &words)]
+        let width = |parts: &(&str, &str, String)| {
+            text::width(parts.0) + text::width(parts.1) + text::width(&parts.2)
+        };
+        // Where not even the age has room there, it stands in the row below.
+        let (fits, below) = match all.iter().find(|parts| width(parts) <= room) {
+            Some(parts) => (parts, ""),
+            None => (&(&*day, "", String::new()), &*all[4].2),
+        };
+        let (day, beside, old) = fits;
+        let words =
+            [(left, TEXT), ((*day).to_owned(), SOFT), ((*beside).to_owned(), TEXT), (old.clone(), SOFT)];
+        let mut out =
+            vec![self.bar(name, allowance.used / allowance.limit, "used"), self.fitting("", &words)];
+        // Who has used up the week lives on these, so they are never left out.
+        let extra =
+            if beside.is_empty() && !extra.is_empty() { format!("and {extra}") } else { String::new() };
+        if !(extra.is_empty() && below.is_empty()) {
+            let below = if extra.is_empty() { below.trim_start() } else { below };
+            out.push(self.fitting("", &[(extra, TEXT), (below.to_owned(), SOFT)]));
+        }
+        out
     }
 
     /// Why nothing newer is there, and `as of 5 min ago`. Both are empty for new numbers.
@@ -463,7 +487,11 @@ fn in_short(usage: &Usage, spent: Spent, mark: &str) -> String {
         _ => mark,
     };
     if is_of_plan {
-        return format!("{mark}{}", in_credits(spent.credits + in_dollars / CREDIT_USD));
+        // Of so little it doesn't matter how much it is, and the unit stays the same.
+        return match spent.credits + in_dollars / CREDIT_USD {
+            little if little < 0.1 - 1e-9 => "under 0.1 credits".to_owned(),
+            all => format!("{mark}{}", in_credits(all)),
+        };
     }
     match spent.usd {
         0.0 if spent.has_unknown => "no price".to_owned(),
@@ -749,7 +777,7 @@ mod tests {
             let text = text(&usage, &meter(150_000), width);
             for (part, whole) in [
                 (", re", "resets Jan 14"),
-                ("+", "+ 40 extra"),
+                ("extra", "and 40 extra"),
                 ("/c", "/compact makes room"),
                 ("from", "from your plan"),
                 ("pays", "pays next while it lasts"),
@@ -946,6 +974,11 @@ mod tests {
         let fresh = page(&usage, 5 * MINUTE);
         assert!(!fresh.contains("ago") && fresh.lines().count() == first.lines().count(), "{fresh}");
         assert!(!usage.may_ask_again(5 * MINUTE) && usage.may_ask_again(7 * MINUTE));
+        // Everything else has an answer, and the plan has not.
+        let kept = Account { plan_at: Some(0), ..known.clone() };
+        usage.learn(News::Account(Some(kept)), 5 * MINUTE);
+        assert!(page(&usage, 5 * MINUTE).contains("as of 5 min ago") && usage.may_ask_again(5 * MINUTE));
+        usage.learn(News::Account(Some(known.clone())), 5 * MINUTE);
         // It is asked again and says nothing.
         for (news, words) in
             [(News::Account(None), "   as of 3 hours ago"), (News::Offline, "   offline, as of 3 hours ago")]
@@ -958,6 +991,50 @@ mod tests {
         let month = Account { allowance: Some(allowance(Period::Month)), ..known };
         let text = |width| rows(&self::usage(Some(month.clone())), &meter(0), 0, width)[0].text.clone();
         assert!(text(88).starts_with("This month's credits  ") && text(50).starts_with("This month  "));
+    }
+
+    /// Extra credits are seen without a key in every window, and with old numbers too: when the week is used up, they are
+    /// what counts.
+    #[test]
+    fn extra_credits_are_always_in_sight() {
+        let allowance = Allowance {
+            limit: 214_494.0,
+            used: 91.0,
+            period: Some(Period::Week),
+            new_on: Some("Jan 4".into()),
+        };
+        let account = Account { allowance: Some(allowance), extra: Some(841_731.0), ..account() };
+        let usage = usage(Some(account));
+        assert!(
+            text(&usage, &meter(19_000), 88)
+                .contains("214,403 of 214,494 left, resets Jan 4, and 841,731 extra\n")
+        );
+        for (width, now) in [(66, 0), (50, 0), (36, 0), (88, 300_000), (66, 300_000), (50, 300_000)] {
+            let page = rows(&usage, &meter(19_000), now, width);
+            let page: String = page.iter().map(|row| row.text.clone() + "\n").collect();
+            assert!(page.contains("and 841,731 extra"), "{width}: {page}");
+            assert!(now == 0 || page.contains("as of 5 min ago"), "{width}: {page}");
+        }
+    }
+
+    /// Where the plan pays, every amount on the page is in credits, however small and whoever worked it out.
+    #[test]
+    fn the_page_has_one_unit() {
+        let little = Spent { usd: 0.0001, credits: 0.0004, ..Spent::default() };
+        let worked_out = Spent { usd: 0.0013, unrecorded: 0.0013, ..Spent::default() };
+        let of = |account: Account, spent: Spent| {
+            received(&usage(Some(account)), &Receivers { blink: spent, others: Vec::new() }, "")
+        };
+        for spent in [little, worked_out] {
+            assert_eq!(of(account(), spent), "under 0.1 credits");
+        }
+        // The balance has paid, or more of it than the plan did.
+        let balance = Account { balance: Some(12.5), ..account() };
+        let paid = Spent { usd: 0.0013, in_dollars: 0.0013, ..Spent::default() };
+        assert_eq!(of(balance.clone(), paid), "less than a cent");
+        let both = Spent { usd: 3.0, credits: 4.0, in_dollars: 2.0, ..Spent::default() };
+        assert_eq!(of(balance.clone(), both), "$3.00");
+        assert_eq!(of(balance, Spent { usd: 3.0, credits: 8.0, in_dollars: 1.0, ..both }), "12 credits");
     }
 
     /// An account that has only said a part is still asked for the rest, and nothing is said to be missing.

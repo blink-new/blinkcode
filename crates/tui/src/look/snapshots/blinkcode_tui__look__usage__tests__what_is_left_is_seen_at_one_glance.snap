@@ -3,7 +3,7 @@ source: crates/tui/src/look/usage.rs
 expression: "text(&usage(Some(account())), &meter(19_000), 88)"
 ---
 Plan credits          ███████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   38% used
-                      930 of 1,500 left, resets Jan 14, + 40 extra
+                      930 of 1,500 left, resets Jan 14, and 40 extra
 
 Context               █████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   10% full
                       19k of 200k

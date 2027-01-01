@@ -362,7 +362,7 @@ async fn the_list_has_what_the_person_picked() {
     let places = ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"].map(place);
     assert!(places.is_sorted(), "{screen}");
     let special = screen.lines().find(|line| line.contains("Lab/Special_1")).unwrap();
-    assert!(special.contains("$3.00") && special.contains("$9.00"), "{special}");
+    assert!(special.contains("$3.0") && special.contains("$9.0"), "{special}");
     for unwanted in ["test/unwanted", "deepseek", "kimi"] {
         assert!(!screen.contains(unwanted), "{unwanted}: {screen}");
     }

@@ -157,10 +157,11 @@ impl Usage {
         }
     }
 
-    /// How old the numbers of the account are, from a minute on. Nobody has to know it before.
+    /// How old the numbers of the plan are, from a minute on. Nobody has to know it before. They can be older than the
+    /// others, when only that question had no answer.
     pub fn age(&self, now: u64) -> Option<u64> {
-        self.known_account()?;
-        self.said_at.map(|at| now.saturating_sub(at)).filter(|age| *age >= 60_000)
+        let at = self.known_account()?.plan_at.or(self.said_at);
+        at.map(|at| now.saturating_sub(at)).filter(|age| *age >= 60_000)
     }
 
     /// Asking again can change something.

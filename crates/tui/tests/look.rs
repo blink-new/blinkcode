@@ -1100,9 +1100,10 @@ fn prices_are_in_credits_where_credits_pay() {
     let screen = screen_after("receipt", (120, 36), ask(false, Some(40.0 / 3.0)));
     assert!(screen.contains("Credits per million tokens") && !screen.contains('$'), "{screen}");
     // DeepSeek for $0.25 and $1.00.
-    assert!(screen.contains("3.33") && screen.contains("13.33"), "{screen}");
+    assert!(screen.contains("  3.3 ") && screen.contains("  13.3\n"), "{screen}");
+    assert!(screen.contains("3.33 in, 13.33 out"), "the marked one in full: {screen}");
     let screen = screen_after("receipt", (120, 36), ask(true, Some(40.0 / 3.0)));
-    for words in ["Credits or $ per million tokens", "$1.50", "$6.00", "3.33"] {
+    for words in ["Credits or $ per million tokens", "$1.5", "$6.0", "3.3"] {
         assert!(screen.contains(words), "{words}: {screen}");
     }
     let screen = screen_after("receipt", (120, 36), ask(true, None));
@@ -1122,7 +1123,7 @@ fn prices_are_in_credits_where_credits_pay() {
     assert!(screen.contains("3.33 credits in, 13.33 out") && !screen.contains('$'), "{screen}");
     for size in [(80, 24), (60, 24), (50, 24)] {
         let screen = screen_after("receipt", size, ask(false, Some(40.0 / 3.0)));
-        assert!(screen.contains("3.33") && !screen.contains('$'), "{size:?}: {screen}");
+        assert!(screen.contains("3.3") && !screen.contains('$'), "{size:?}: {screen}");
     }
 }
 
@@ -1459,7 +1460,7 @@ fn a_model_that_goes_faster_has_one_row() {
         assert!(screen.contains("ctrl+s fast: 2x the price") && !screen.contains("(Fast)"), "{screen}");
         app.input(ctrl_s.clone());
         let screen = shown(&mut app, size.0, size.1);
-        assert!(screen.marks("GPT-6.3 Astra (Fast)") && screen.contains("$16.00"), "{screen}");
+        assert!(screen.marks("GPT-6.3 Astra (Fast)") && screen.contains("$16.0"), "{screen}");
         assert!(screen.contains("ctrl+s as usual") && screen.contains("1 found"), "{screen}");
         press(&mut app, Code::Enter);
         let asked = blinkcode_protocol::Command::SetModel { model: "openai/gpt-6.3-astra-fast".into() };

@@ -212,12 +212,6 @@ impl Page<'_> {
             push_to(&mut head, place.width, &where_it_is, SOFT);
         }
         put_row(screen, place, top, &head.shortened(place.width, SOFT));
-        // All prices of a column have their points below each other.
-        let longest = |at: usize| {
-            let prices = self.rows.iter().filter_map(|row| self.price_of(row));
-            prices.map(|price| digits_of(price.each[at])).max().unwrap_or(2).max(2)
-        };
-        let digits = [longest(0), longest(1)];
         for (on, row) in (top + 1..top + room).zip(&shown[from + 1..]) {
             match row {
                 Shown::Blank => {}
@@ -227,7 +221,7 @@ impl Page<'_> {
                 }
                 Shown::Model(at) => {
                     let is_marked = *at == self.selected;
-                    let line = self.row_of(&self.rows[*at], is_marked, (place.width, digits), columns);
+                    let line = self.row_of(&self.rows[*at], is_marked, place.width, columns);
                     put_row(screen, place, on, &line);
                     if is_marked {
                         choose(screen, place, on, signs::CHOSEN);
@@ -310,7 +304,11 @@ impl Page<'_> {
                 .and_then(|model| model.window)
                 .map(|window| format!("{} context", format::count(window)));
             about.push(&text::exact(model.map_or(row.value, |model| &model.id)), TEXT);
-            for part in [window.as_deref().unwrap_or(""), model.map_or("", |model| &model.about)] {
+            // In the list a price has one digit behind the point.
+            let price = self.price_of(row);
+            let price = price.map(|price| format!("{} in, {} out", price.in_full(0), price.in_full(1)));
+            let about_it = model.map_or("", |model| &*model.about);
+            for part in [window.as_deref().unwrap_or(""), price.as_deref().unwrap_or(""), about_it] {
                 if !part.is_empty() && about.width() + text::width(part) + GAP.len() <= room {
                     about.push(&format!("{GAP}{part}"), SOFT);
                 }
@@ -385,21 +383,14 @@ impl Page<'_> {
         fits.map_or_else(Line::default, |at| all[at].clone())
     }
 
-    fn row_of(
-        &self,
-        row: &Row<'_>,
-        is_marked: bool,
-        (width, digits): (usize, [usize; 2]),
-        columns: &Columns,
-    ) -> Line {
+    fn row_of(&self, row: &Row<'_>, is_marked: bool, width: usize, columns: &Columns) -> Line {
         let style = if is_marked { TEXT.bold() } else { TEXT };
         if row.is_older {
             return Line::new(row.value, if is_marked { style } else { SOFT });
         }
         // Without a column behind it the name may go up to the price.
         let price = self.price_of(row);
-        let first =
-            price.as_ref().map_or(0, |price| price.in_full(0).len() + behind(price.each[0], digits[0]));
+        let first = price.as_ref().map_or(0, |price| in_column(price.each[0], price.sign).len());
         let room = columns.good_for.map_or(width - columns.prices[0] - first - 1, |from| from - 2);
         let name = row.model.map_or(row.value, |model| &model.name);
         let mut line = Line::new(&text::shorten(&text::exact(name), room), style);
@@ -424,8 +415,8 @@ impl Page<'_> {
             push_to(&mut line, width - end, &format::count(window), style);
         }
         if let Some(price) = price {
-            for (at, (end, digits)) in columns.prices.iter().zip(digits).enumerate() {
-                push_to(&mut line, width - end - behind(price.each[at], digits), &price.in_full(at), style);
+            for (end, each) in columns.prices.iter().zip(price.each) {
+                push_to(&mut line, width - end, &in_column(each, price.sign), style);
             }
         }
         line
@@ -484,22 +475,18 @@ fn push_to(line: &mut Line, end: usize, words: &str, style: Style) {
     line.push(words, style);
 }
 
-/// The empty cells behind a price, so that the points of a column stand below each other. Without one it ends before it.
-fn behind(price: f64, digits: usize) -> usize {
-    match digits_of(price) {
-        0 => digits + 1,
-        own => digits - own,
+/// As it stands in a column of the list: one digit behind the point is enough to compare them by.
+fn in_column(price: f64, sign: &str) -> String {
+    match price {
+        0.0 => format!("{sign}0.0"),
+        ..0.1 => format!("<{sign}0.1"),
+        // Half a digit goes up: nothing looks cheaper than it is.
+        _ => format!("{sign}{:.1}", (price * 10.0 + 1e-6).round() / 10.0),
     }
 }
 
-/// From here on nobody decides by what stands behind the point.
-const LARGE: f64 = 100.0;
-
-/// How many digits a price has behind the point: `$0.30`, `$0.006`, `$533`.
+/// How many digits a price has behind the point: `$0.30`, `$0.006`.
 fn digits_of(usd: f64) -> usize {
-    if usd >= LARGE {
-        return 0;
-    }
     let is_enough = |digits: &i32| {
         let unit = 10f64.powi(*digits);
         ((usd * unit).round() / unit - usd).abs() < 1e-9
@@ -536,16 +523,24 @@ mod tests {
     fn a_price_has_as_many_digits_as_it_needs() {
         for (usd, words) in [(0.25, "$0.25"), (0.005, "$0.005"), (10.0, "$10.00"), (0.1375, "$0.1375")] {
             assert_eq!(Cost { each: [usd, 0.0], sign: "$" }.in_full(0), words);
-            assert_eq!(behind(usd, 4) + words.split('.').nth(1).map_or(0, |digits| digits.len() + 1), 5);
         }
-        for (credits, words) in [
-            (3.333_33, "3.33"),
-            (13.333_3, "13.33"),
-            (0.066_66, "0.067"),
-            (20.0, "20.00"),
-            (1_066.67, "1067"),
-        ] {
+        for (credits, words) in
+            [(3.333_33, "3.33"), (13.333_3, "13.33"), (0.066_66, "0.067"), (20.0, "20.00")]
+        {
             assert_eq!(Cost { each: [rounded(credits), 0.0], sign: "" }.in_full(0), words);
         }
+        // In the list they stand below each other.
+        for (price, words) in [
+            (3.333, "3.3"),
+            (0.25, "0.3"),
+            (266.67, "266.7"),
+            (1_066.67, "1066.7"),
+            (0.05, "<0.1"),
+            (0.1, "0.1"),
+            (0.0, "0.0"),
+        ] {
+            assert_eq!(in_column(price, ""), words);
+        }
+        assert_eq!(in_column(0.056, "$"), "<$0.1");
     }
 }
