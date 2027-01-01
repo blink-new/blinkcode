@@ -189,9 +189,11 @@ impl Page<'_> {
         let before = if is_beside { String::new() } else { format!("{total}{GAP}") };
         // As many of them as fit together with what is left for the others, so that it is always the whole.
         let room = self.width.saturating_sub(self.names + text::width(&before));
-        let most_used = (1..=MOST_MODELS).rev().map(|count| most_used(models, count).join(GAP));
-        let most_used = most_used.into_iter().find(|words| text::width(words) <= room).unwrap_or_default();
-        let used = self.fitting("", &[(before, TEXT.bold()), (most_used, SOFT)]);
+        let wide = (1..=MOST_MODELS).rev().map(|count| most_used(models, count).join(GAP));
+        // In a narrow window one of them alone still says more than nothing.
+        let mut all = wide.chain(most_used(models, 1).into_iter().next());
+        let named = all.find(|words| text::width(words) <= room).unwrap_or_default();
+        let used = self.fitting("", &[(before, TEXT.bold()), (named, SOFT)]);
         vec![self.named(name, &bars), self.named("", &labels), used]
     }
 
@@ -717,7 +719,7 @@ mod tests {
         let mut meter = meter(19_000);
         let little = blinkcode_protocol::Usage { input: 8_100, output: 64, ..Default::default() };
         let paid = Some(PaidInCredits { credits: 0.004, whole: true });
-        meter.add(None, "work:quick", little, Some(Cost { paid, ..Cost::reported(0.001) }));
+        meter.add(None, "c/three", little, Some(Cost { paid, ..Cost::reported(0.001) }));
         let details = Usage { has_details: true, ..usage(Some(account())) };
         let text = text(&details, &meter, 88);
         let rows: Vec<&str> =
@@ -726,10 +728,8 @@ mod tests {
             let at: Vec<_> = rows.iter().map(|row| row.find(word)).collect();
             assert!(at[0].is_some() && at.iter().all(|one| *one == at[0]), "{word}: {text}");
         }
-        let models: Vec<_> = ["one", "two", "work:quick"]
-            .iter()
-            .map(|name| rows.iter().find_map(|row| row.find(name)))
-            .collect();
+        let models: Vec<_> =
+            ["one", "two", "three"].iter().map(|name| rows.iter().find_map(|row| row.find(name))).collect();
         assert!(models[0].is_some() && models.iter().all(|at| *at == models[0]), "{text}");
     }
 
