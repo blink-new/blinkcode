@@ -75,9 +75,8 @@ const NAMES: &[(&str, Means)] = &[
     ("network.deniedDomains", Means::Is("network.deniedDomains")),
     ("network.allowLocalBinding", Means::Is("network.local")),
     ("network.allowUnixSockets", Means::Places("network.unixSockets")),
-    // No command in the sandbox reaches any host in this version.
-    ("network.strictAllowlist", Means::Holds),
-    ("network.allowManagedDomainsOnly", Means::Holds),
+    ("network.strictAllowlist", Means::Is("network.onlyAllowed")),
+    ("network.allowManagedDomainsOnly", Means::Is("network.onlyCompany")),
     ("network.allowAllUnixSockets", Means::Opens),
     ("network.allowMachLookup", Means::Opens),
     ("network.httpProxyPort", Means::Opens),
@@ -282,7 +281,8 @@ fn closes(name: &str, means: Means) -> bool {
             means,
             Means::Places("readOnly" | "unreadable") | Means::Is("failIfUnavailable" | "autoAllow")
         )
-        || name == "network.deniedDomains"
+        || ["network.deniedDomains", "network.strictAllowlist", "network.allowManagedDomainsOnly"]
+            .contains(&name)
 }
 
 /// `standard` is the strict one.

@@ -3,15 +3,16 @@
 use std::path::{Path, PathBuf};
 
 use blinkcode_config::{
-    Behavior, Config, Level, Origin, Severity, THEIRS, TOOLS, has_parameter, is_elsewhere, is_pattern,
-    with_our_name,
+    Behavior, Config, Level, Origin, PermissionRule, Severity, THEIRS, TOOLS, has_parameter, is_elsewhere,
+    is_pattern, with_our_name,
 };
 use blinkcode_protocol::{McpName, names_a_server};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    Places,
+    Places, deeds,
+    engine::OtherHosts,
     facts::{Part, Word},
     glob::{HostPattern, Letter, PathPattern, Pattern, ReadyPattern},
     judge::Judged,
@@ -26,10 +27,17 @@ pub struct Rule {
     /// As it was written.
     pub text: String,
     pub origin: Origin,
+    /// The person said yes to it here, so that it is theirs wherever it stands.
+    pub(crate) is_given: bool,
     pub(crate) covers: Covers,
 }
 
 impl Rule {
+    /// Whether whoever wrote the project can have brought it. Starts Git for a rule of the person's file there.
+    pub(crate) fn is_brought(&self) -> bool {
+        !self.is_given && self.origin.is_of_project()
+    }
+
     /// Whether it is about commands, or about reading or changing files.
     pub fn is_about_files_or_commands(&self) -> bool {
         match &self.covers {
@@ -55,6 +63,14 @@ pub(crate) enum Covers {
     File {
         changes: bool,
         path: PathRule,
+    },
+    /// Other computers that commands may reach, and ports of this one: `Bash(network:example.com)`.
+    Hosts(Vec<String>),
+    /// A command, as long as the files that decide what it starts are the same:
+    /// `Bash(unchanged:compose.yaml=1a2b… docker compose up:*)`.
+    Unchanged {
+        files: Vec<Unchanged>,
+        command: CommandRule,
     },
     /// Web pages by domain.
     Site {
@@ -121,6 +137,20 @@ pub(crate) struct AsksFor {
     more: bool,
 }
 
+/// A file and the sum it had when somebody said yes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unchanged {
+    /// From the project, or in full for one outside.
+    pub name: String,
+    pub sum: String,
+}
+
+/// The rule that lasts as long as these files are the same.
+pub(crate) fn while_unchanged(files: &[Unchanged], command: &str) -> String {
+    let files: Vec<String> = files.iter().map(|file| format!("{}={}", file.name, file.sum)).collect();
+    format!("Bash(unchanged:{} {command})", files.join(","))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathRule {
     pub start: Start,
@@ -184,7 +214,33 @@ impl RuleSet {
         let company_is_careful = config.problems().iter().any(is_of_company);
         let mut set = Self { careful: config.cautious(), company_is_careful, ..Self::default() };
         for rule in config.permission_rules() {
+            if let Some(message) = opens_no_host(config, &rule) {
+                set.problems.push(RuleProblem {
+                    message,
+                    behavior: rule.behavior,
+                    text: rule.rule,
+                    origin: rule.origin,
+                    suggestion: None,
+                    severity: Severity::Hint,
+                    no_tool: None,
+                });
+                continue;
+            }
+            let is_given = config.is_given(&rule);
+            if let Some(message) = opens_a_host_for_itself(config, &rule) {
+                set.problems.push(RuleProblem {
+                    message,
+                    behavior: rule.behavior,
+                    text: rule.rule.clone(),
+                    origin: rule.origin.clone(),
+                    suggestion: None,
+                    severity: Severity::Hint,
+                    no_tool: None,
+                });
+            }
+            let before = set.rules.len();
             set.add(rule.behavior, &rule.rule, rule.origin);
+            set.rules[before..].iter_mut().for_each(|rule| rule.is_given = is_given);
         }
         let sandbox = &config.settings().sandbox;
         set.rules.extend(of_places(config, "unreadable", &sandbox.unreadable, "Read"));
@@ -307,9 +363,15 @@ impl RuleSet {
                 self.say_where_it_begins(behavior, text, &origin, &covers);
                 if let Some(covers) = parameter_too(behavior, text) {
                     let (text, origin) = (text.trim().to_owned(), origin.clone());
-                    self.rules.push(Rule { behavior, text, origin, covers });
+                    self.rules.push(Rule { behavior, text, origin, is_given: false, covers });
                 }
-                self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, covers });
+                self.rules.push(Rule {
+                    behavior,
+                    text: text.trim().to_owned(),
+                    origin,
+                    is_given: false,
+                    covers,
+                });
                 return;
             }
             Err(wrong) => wrong,
@@ -339,7 +401,7 @@ impl RuleSet {
             no_tool: None,
         });
         if let Some(covers) = meant {
-            self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, covers });
+            self.rules.push(Rule { behavior, text: text.trim().to_owned(), origin, is_given: false, covers });
         }
     }
 
@@ -413,7 +475,13 @@ fn of_places<'c>(
             "./"
         };
         let covers = read(&format!("{tool}({start}{text})")).ok()?;
-        Some(Rule { behavior: Behavior::Deny, text: format!("sandbox.{name}: {text}"), origin, covers })
+        Some(Rule {
+            behavior: Behavior::Deny,
+            text: format!("sandbox.{name}: {text}"),
+            origin,
+            is_given: false,
+            covers,
+        })
     })
 }
 
@@ -496,7 +564,7 @@ pub(crate) fn new_rule(behavior: Behavior, text: &str) -> Result<Rule, NotTaken>
     if let Some(name) = names_nothing(&covers) {
         return Err(NotTaken::Wrong(format!("There is no tool {name} here")));
     }
-    Ok(Rule { behavior, text: text.trim().to_owned(), origin: Origin::default(), covers })
+    Ok(Rule { behavior, text: text.trim().to_owned(), origin: Origin::default(), is_given: false, covers })
 }
 
 /// Names that a rule can have beside those of our tools. What two of them read, `Read` reads here.
@@ -573,7 +641,7 @@ fn read(text: &str) -> Result<Covers, Wrong> {
             asks_for: None,
             before: None,
         })),
-        ("Bash" | "PowerShell", Some(inside)) => command(inside),
+        ("Bash" | "PowerShell", Some(inside)) => command(tool, inside),
         ("Read" | "Edit", None) => Ok(Covers::File {
             changes: tool == "Edit",
             path: PathRule { start: Start::Disk, path: "**".into(), except: false },
@@ -606,6 +674,42 @@ fn read(text: &str) -> Result<Covers, Wrong> {
         },
         _ => Ok(Covers::Tool(Pattern::read(tool))),
     }
+}
+
+/// Why a permission for a host opens none. Trust in a project is no yes to where its scripts may send what they read, and
+/// the person never saw such a rule.
+fn opens_no_host(config: &Config, rule: &PermissionRule) -> Option<String> {
+    let is_about_hosts = rule.behavior == Behavior::Allow && matches!(read(&rule.rule), Ok(Covers::Hosts(_)));
+    if !is_about_hosts {
+        return None;
+    }
+    let text = rule.rule.trim();
+    if OtherHosts::from_config(config) == OtherHosts::RefusedByCompany && rule.origin.level != Level::Company
+    {
+        return Some(format!("Only your company opens hosts for commands, so `{text}` allows nothing here."));
+    }
+    (rule.origin.level.is_project() && config.is_brought(rule)).then(|| {
+        format!(
+            "A file of the project opens no host for commands, so `{text}` allows nothing here. It counts in your own \
+             settings."
+        )
+    })
+}
+
+/// What a permission of the project for a command with an address in it opens.
+fn opens_a_host_for_itself(config: &Config, rule: &PermissionRule) -> Option<String> {
+    if rule.behavior != Behavior::Allow || !rule.origin.level.is_project() {
+        return None;
+    }
+    let Ok(Covers::Command(command)) = read(&rule.rule) else { return None };
+    let hosts: Vec<String> = command.words.iter().filter_map(|word| deeds::host(word)).collect();
+    (!hosts.is_empty() && config.is_brought(rule)).then(|| {
+        let text = rule.rule.trim();
+        format!(
+            "A file of the project says `{text}`. It opens {} for that command alone.",
+            hosts.join(" and ")
+        )
+    })
 }
 
 /// A permission with a star for the tool, or for the server, would also be one for tools that nobody knows yet. So it
@@ -730,6 +834,55 @@ fn is_theirs(covers: &Covers) -> bool {
     matches!(covers, Covers::Tool(pattern) if THEIRS.iter().any(|tool| pattern.matches(tool, false)))
 }
 
+/// `registry.npmjs.org`, `*.example.com`, `localhost:5432`, or several of them.
+fn hosts(tool: &str, inside: &str) -> Result<Covers, Wrong> {
+    let names: Vec<String> = inside
+        .split([' ', ','])
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    let is_right =
+        |name: &String| name == "*" || crate::ways::is_host(name.strip_prefix("*.").unwrap_or(name));
+    if let Some(name) = names.iter().find(|name| !is_right(name)) {
+        let host = name
+            .split_once("://")
+            .map_or(name.as_str(), |(_, rest)| rest)
+            .split('/')
+            .next()
+            .unwrap_or_default();
+        let meant = host.contains('.').then(|| format!("{tool}(network:{host})"));
+        return wrong(
+            "after `network:` comes a host such as `registry.npmjs.org`, or a port as in `localhost:5432`",
+            meant,
+        );
+    }
+    if names.is_empty() {
+        return wrong("after `network:` comes a host such as `registry.npmjs.org`", None);
+    }
+    Ok(Covers::Hosts(names))
+}
+
+/// `compose.yaml=1a2b…,.env=3c4d… docker compose up:*`
+fn unchanged(tool: &str, inside: &str) -> Result<Covers, Wrong> {
+    let read = |file: &str| {
+        let (name, sum) = file.split_once('=')?;
+        let is_sum = sum.len() == 32 && sum.chars().all(|c| c.is_ascii_hexdigit());
+        (is_sum && !name.is_empty()).then(|| Unchanged { name: name.to_owned(), sum: sum.to_owned() })
+    };
+    let found = inside.split_once(' ').and_then(|(files, line)| {
+        let files: Option<Vec<Unchanged>> = files.split(',').map(read).collect();
+        match command(tool, line).ok()? {
+            Covers::Command(command) if !command.everything && command.pattern.is_none() => {
+                Some(Covers::Unchanged { files: files?, command })
+            }
+            _ => None,
+        }
+    });
+    let why = "after `unchanged:` come files with their sums and a command. We write such rules ourselves";
+    found.map_or_else(|| wrong(why, None), Ok)
+}
+
 fn mcp(tool: &str) -> Result<Covers, Wrong> {
     if tool == "mcp__" {
         return wrong("the name of the MCP server is missing", None);
@@ -737,7 +890,13 @@ fn mcp(tool: &str) -> Result<Covers, Wrong> {
     Ok(Covers::OfServer { written: tool.to_owned(), with: None })
 }
 
-fn command(inside: &str) -> Result<Covers, Wrong> {
+fn command(tool: &str, inside: &str) -> Result<Covers, Wrong> {
+    if let Some(names) = inside.strip_prefix("network:") {
+        return hosts(tool, names);
+    }
+    if let Some(rest) = inside.strip_prefix("unchanged:") {
+        return unchanged(tool, rest);
+    }
     let (start, more) = match inside.strip_suffix(":*").or(inside.strip_suffix(" *")) {
         Some(start) => (start.trim_end(), true),
         None => (inside, false),
@@ -794,7 +953,7 @@ fn meant_widely(covers: Covers, text: &str) -> Covers {
             Some(start) => format!("{start} :**"),
             None => part.trim().to_owned(),
         };
-        let Ok(Covers::Command(mut rule)) = command(&part) else {
+        let Ok(Covers::Command(mut rule)) = command("Bash", &part) else {
             return Covers::Command(rule);
         };
         rule.asks_for = AsksFor::read(&part, is_alone);

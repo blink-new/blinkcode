@@ -307,6 +307,7 @@ dependencies = [
  "image",
  "jiff 1.1.1",
  "jsonschema",
+ "libc",
  "rcgen",
  "rusqlite",
  "rustix",
@@ -321,6 +322,8 @@ dependencies = [
  "toml",
  "tracing",
  "url",
+ "zeroize",
+ "zstd",
 ]
 
 [[package]]
@@ -540,6 +543,7 @@ dependencies = [
  "icu_properties",
  "serde",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
@@ -641,6 +645,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
@@ -662,6 +667,7 @@ dependencies = [
  "unicode-width",
  "vt100",
  "windows-sys 0.61.2",
+ "zeroize",
 ]
 
 [[package]]

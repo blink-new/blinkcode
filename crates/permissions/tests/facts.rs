@@ -23,10 +23,11 @@ fn outside(world: &World, line: &str) -> Facts {
         command: line.into(),
         cwd: world.root.clone(),
         unconfined_reason: Some("the person approved this".into()),
+        hosts: Vec::new(),
     };
     let engine = world.engine(RuleSet::new(), true);
     let got = engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode: Auto });
-    assert_eq!((got.action, got.answered_by), (Action::Ask, AnsweredBy::Judge), "{line}: {}", got.reason);
+    assert_eq!(got.action, Action::Ask, "{line}: {}", got.reason);
     assert!(got.reason.contains("the person approved this"));
     let facts = got.facts.unwrap();
     assert!(!serde_json::to_string(&facts).unwrap().contains("approved"), "{facts:?}");

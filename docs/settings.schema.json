@@ -487,6 +487,14 @@
               },
               "description": "Domains commands may never reach."
             },
+            "onlyAllowed": {
+              "type": "boolean",
+              "description": "Let commands in the sandbox reach only `allowedDomains` and the hosts that your rules allow. Any other is refused, and nobody is asked. Ignored in a project's file."
+            },
+            "onlyCompany": {
+              "type": "boolean",
+              "description": "The same with only the hosts that the company allows. Only for the company's managed.json."
+            },
             "local": {
               "type": "boolean",
               "description": "Let commands open ports on this computer and connect to them. In a project's file it counts once you trust it. A project can't take back your own `false`."

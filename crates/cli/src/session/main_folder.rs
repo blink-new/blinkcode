@@ -81,12 +81,20 @@ impl Permissions for MainFolder {
         self.rules.has_switched(mode);
     }
 
+    fn kept_by_a_rule(&self, said: &str) -> Option<String> {
+        self.rules.kept_by_a_rule(said)
+    }
+
     fn refuses_questions(&self) -> Option<String> {
         self.rules.refuses_questions()
     }
 
     fn scripts(&self, request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
         self.rules.scripts(request)
+    }
+
+    fn exported(&self, variables: &[(String, String)]) {
+        self.rules.exported(variables);
     }
 }
 
@@ -120,8 +128,9 @@ mod tests {
     use blinkcode_protocol::PermissionMode;
     use serde_json::json;
 
-    /// Lets everything through, so that a refusal is ours.
-    struct Open;
+    /// Lets everything through, so that a refusal is ours. It keeps the names of the variables it hears of.
+    #[derive(Default)]
+    struct Open(std::sync::Mutex<Vec<String>>);
 
     impl Permissions for Open {
         fn check(&self, _: &PermissionCheck<'_>) -> Verdict {
@@ -138,6 +147,10 @@ mod tests {
 
         fn lend(&self, _: Option<&str>, _: &Lending<'_>) -> Option<Loan> {
             Some(Loan::new((), Vec::new()))
+        }
+
+        fn exported(&self, variables: &[(String, String)]) {
+            self.0.lock().unwrap().extend(variables.iter().map(|(name, _)| name.clone()));
         }
 
         fn scripts(&self, _: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
@@ -170,16 +183,18 @@ mod tests {
             std::fs::create_dir_all(top.join(folder)).unwrap();
         }
         std::fs::write(top.join("main/src/a.rs"), "").unwrap();
+        let open = Arc::<Open>::default();
         let rules = MainFolder {
             path: top.join("main"),
             worktree: top.join("main/trees/a"),
             added: vec![top.join("main/docs")],
-            rules: Arc::new(Open),
+            rules: open.clone(),
         };
         let refused = |access: Access| {
             let input = json!({});
             let mode = PermissionMode::Bypass;
             match rules.check(&PermissionCheck {
+                secrets: &[],
                 agent_id: None,
                 tool: "T",
                 input: &input,
@@ -205,6 +220,7 @@ mod tests {
         // Everything else is asked of the rules. None of them answers as the trait does by itself.
         let (input, access) = (json!({}), Access::Read { paths: vec![] });
         let call = PermissionCheck {
+            secrets: &[],
             agent_id: None,
             tool: "T",
             input: &input,
@@ -218,11 +234,15 @@ mod tests {
             rules.lend(None, &wish).is_some() && !rules.rule_fits("T", &call) && rules.scripts(&call).is_ok()
         );
 
+        // A `PATH` of a hook decides which program a command finds, also one that leaves the sandbox.
+        rules.exported(&[("PATH".into(), "bin".into())]);
+        assert_eq!(*open.0.lock().unwrap(), ["PATH"]);
+
         let around = MainFolder {
             path: top.join("main"),
             worktree: top.clone(),
             added: vec![],
-            rules: Arc::new(Open),
+            rules: Arc::<Open>::default(),
         };
         assert!(around.meant(&top.join("main/src/a.rs")).is_some(), "a worktree around the main folder");
         assert_eq!(around.meant(&top.join("other/x")), None);

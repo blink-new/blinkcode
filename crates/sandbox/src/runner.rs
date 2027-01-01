@@ -1,6 +1,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand};
+use blinkcode_protocol::Secret;
 
 use crate::{Grant, NetworkPolicy};
 
@@ -32,6 +33,17 @@ struct Session {
     network: crate::proxy::Policy,
 }
 
+/// Who answers on a port of this computer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listener {
+    /// A server that this session started, and that the command may talk to. It goes before a program
+    /// outside.
+    Inside,
+    /// A program that isn't of this session. Only `local_ports` opens the way to it.
+    Outside,
+    Nobody,
+}
+
 impl SandboxRunner {
     pub fn new() -> Self {
         Self::default()
@@ -53,13 +65,22 @@ impl SandboxRunner {
         self.session.network.set(policy);
     }
 
-    /// Hosts that commands asked for and the policy refused, since the last call. This is what
-    /// to ask the person about.
-    pub fn take_refused_hosts(&self) -> Vec<String> {
+    /// Who answers a command with these walls on that port of this computer. It only reads lists of the
+    /// system, so it can be asked before each decision.
+    pub fn listener(&self, port: u16, confinement: &blinkcode_api::Confinement) -> Listener {
         #[cfg(unix)]
-        return self.session.network.take_refused();
+        {
+            let view = unix::View::of(confinement);
+            if view.is_some_and(|view| self.session.here.serves(&view, port)) {
+                return Listener::Inside;
+            }
+            if crate::system::is_taken(port) {
+                return Listener::Outside;
+            }
+        }
         #[cfg(not(unix))]
-        Vec::new()
+        let _ = (port, confinement);
+        Listener::Nobody
     }
 
     #[cfg(all(test, unix))]
@@ -100,6 +121,17 @@ impl CommandRunner for SandboxRunner {
         refuse("this version can't run commands on this system")
     }
 
+    async fn start_with_secrets(
+        &self,
+        mut request: CommandRequest,
+        secrets: Vec<(String, Secret)>,
+    ) -> Result<Box<dyn RunningCommand>, CommandError> {
+        // From here the request goes to nobody but the system: into the variables of the command, by a file
+        // that has no name, and never into the arguments of a program.
+        request.env.extend(secrets.iter().map(|(name, value)| (name.clone(), value.expose().to_owned())));
+        self.start(request).await
+    }
+
     fn can_confine(&self) -> bool {
         self.why_unconfined().is_none()
     }
@@ -121,14 +153,17 @@ impl CommandRunner for SandboxRunner {
 }
 
 #[cfg(unix)]
-pub(crate) use unix::Confined;
+pub(crate) use unix::{Confined, View};
 
 #[cfg(unix)]
 mod unix {
     use std::{
         ffi::{OsStr, OsString},
         fs::File,
-        os::{fd::OwnedFd, unix::fs::FileTypeExt},
+        os::{
+            fd::OwnedFd,
+            unix::{ffi::OsStrExt, fs::FileTypeExt},
+        },
         path::{Path, PathBuf},
         sync::OnceLock,
         time::Duration,
@@ -144,7 +179,7 @@ mod unix {
         guard::{Ticket, Unready},
         plan::{self, real},
         private,
-        proxy::Policy,
+        proxy::{Pass, Policy},
         running::{Ends, Running},
         spawn::{self, Launch, STATUS},
         system,
@@ -154,6 +189,31 @@ mod unix {
     const LONGEST_SETUP: Duration = Duration::from_secs(30);
     /// A socket or a folder that a wall was to cover can go away while the walls are built.
     const TRIES: usize = 5;
+
+    /// Everything about files in the walls of a command. Who shares a `localhost` can hand on what it
+    /// sees and do what it is asked to, so only commands with the same view share one.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct View([std::collections::BTreeSet<PathBuf>; 5]);
+
+    impl View {
+        /// `None` for a command that shares its `localhost` with nobody, or has no walls.
+        pub fn of(confinement: &Confinement) -> Option<Self> {
+            let Confinement::Sandbox {
+                writable,
+                read_only,
+                unreadable,
+                readable,
+                unix_sockets,
+                alone: false,
+                ..
+            } = confinement
+            else {
+                return None;
+            };
+            let places = [writable, read_only, unreadable, readable, unix_sockets];
+            Some(Self(places.map(|places| places.iter().cloned().collect())))
+        }
+    }
 
     /// All that a system needs to know to build the walls around one command.
     pub struct Confined<'a> {
@@ -176,16 +236,30 @@ mod unix {
         pub temporary: &'a Temporary,
         #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "mounts and namespaces do it there"))]
         pub session: &'a system::Session,
-        /// The hosts it may reach, if it may reach any.
-        pub network: Option<&'a Policy>,
+        /// Whether it may use the network.
+        pub network: bool,
+        /// The hosts it may reach. Without a network there are none, and the names are only noted.
+        pub hosts: Policy,
+        /// Whoever has the same shares its `localhost`. `None` shares it with nobody.
+        pub view: Option<View>,
+        /// Of programs outside.
+        pub local_ports: &'a [u16],
+        /// Its way through the proxy, once there is one.
+        pub pass: Option<Pass>,
     }
 
     impl Confined<'_> {
         /// Programs find the proxy through these. One that doesn't look finds no way out. Its own
         /// servers are on this side of it.
-        pub fn reach_through(&mut self, proxy: &str) {
-            let proxy = OsString::from(proxy);
-            let local = OsString::from("localhost,127.0.0.1,::1");
+        pub fn reach_through(&mut self, pass: Pass) {
+            let proxy = OsString::from(pass.address());
+            self.pass = Some(pass);
+            let mut local = OsString::from("localhost,.localhost,127.0.0.1,0.0.0.0,::1,::");
+            // Its own servers answer to this name too.
+            if let Some(name) = name_of_this_computer() {
+                local.push(",");
+                local.push(name);
+            }
             self.environment.retain(|(name, _)| !is_about_proxies(name));
             // Yarn since version 2 reads only its own.
             for name in ["http_proxy", "https_proxy", "all_proxy", "yarn_http_proxy", "yarn_https_proxy"] {
@@ -196,6 +270,14 @@ mod unix {
             // Node looks at the others only when it is told to.
             self.environment.push(("NODE_USE_ENV_PROXY".into(), "1".into()));
         }
+    }
+
+    fn name_of_this_computer() -> Option<OsString> {
+        let mut name = [0_u8; 256];
+        // SAFETY: the system writes no more than there is room for.
+        let done = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len() - 1) };
+        let name = name.split(|byte| *byte == 0).next().filter(|name| done == 0 && !name.is_empty())?;
+        Some(OsStr::from_bytes(name).to_owned())
     }
 
     fn is_about_proxies(name: &OsStr) -> bool {
@@ -241,6 +323,8 @@ mod unix {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         };
         let request = CommandRequest {
             command: "exit 7".into(),
@@ -279,6 +363,8 @@ mod unix {
                 unix_sockets,
                 network,
                 only_hosts,
+                alone,
+                local_ports,
             } = &request.confinement
             else {
                 return Err("it was to run without a sandbox".into());
@@ -296,11 +382,11 @@ mod unix {
             }
             // Zsh puts here-documents beside this name, which is in `/tmp` otherwise.
             variables.push(("TMPPREFIX".into(), temporary.short.join("zsh").into_os_string()));
+            let view = View::of(&request.confinement);
             // Whoever listens at a socket outside can send things on, and Docker anything.
             let none = std::collections::BTreeSet::new();
-            let is_for_one = *network && only_hosts.is_some();
-            let grants = if is_for_one { &none } else { &self.session.options.grants };
-            let unix_sockets = if is_for_one { &[][..] } else { unix_sockets };
+            let grants = if *alone { &none } else { &self.session.options.grants };
+            let unix_sockets = if *alone { &[][..] } else { unix_sockets };
             let mut sockets = Vec::new();
             if grants.contains(&Grant::Docker) {
                 sockets.push(real(Path::new("/var/run/docker.sock")));
@@ -338,7 +424,7 @@ mod unix {
                 without_retries(&mut environment);
             }
             let hosts = &self.session.network;
-            let own = only_hosts.as_ref().map(|only| hosts.for_one(only));
+            let own = hosts.for_one(if *network { only_hosts.as_deref() } else { Some(&[]) });
 
             let mut why = String::new();
             for _ in 0..TRIES {
@@ -359,13 +445,18 @@ mod unix {
                     terminal: request.terminal.is_some().then_some(&theirs[0]),
                     temporary: &temporary,
                     session: &self.session.here,
-                    network: network.then_some(own.as_ref().unwrap_or(hosts)),
+                    network: *network,
+                    hosts: own.clone(),
+                    view: view.clone(),
+                    local_ports,
+                    pass: None,
                 };
                 let (launch, setup) = system::launch(&mut confined).await?;
+                let pass = confined.pass.take();
                 let ticket = Ticket::new();
                 match enter(launch, setup, theirs, ticket.as_ref()).await {
                     Ok((child, walls)) => {
-                        return Ok(Running::new(child, ends, Some((walls, temporary)), ticket));
+                        return Ok(Running::new(child, ends, Some((walls, temporary)), pass, ticket));
                     }
                     Err(error) => why = error,
                 }
@@ -402,7 +493,7 @@ mod unix {
             noted: ticket.as_ref().map(Ticket::in_child),
             ..Launch::default()
         };
-        Ok(Running::new(launch.start(theirs)?, ends, None, ticket))
+        Ok(Running::new(launch.start(theirs)?, ends, None, None, ticket))
     }
 
     /// Builds the walls and waits until the command starts behind them. What goes wrong before

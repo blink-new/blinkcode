@@ -86,6 +86,7 @@ fn ways(world: &World, works: bool) -> Vec<(String, &'static str, Access)> {
                 command: world.fill(line),
                 cwd: world.root.clone(),
                 unconfined_reason: reason.map(str::to_owned),
+                hosts: Vec::new(),
             };
             ways.push((format!("{line} ({reason:?})"), "Bash", access));
         }

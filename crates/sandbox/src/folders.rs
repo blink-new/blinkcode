@@ -123,8 +123,40 @@ pub fn caches_in(folder: &Path) -> io::Result<(PathBuf, Variables)> {
     std::fs::create_dir_all(folder)?;
     let folder = folder.canonicalize()?;
     let own = CACHES.iter().map(|(name, below)| ((*name).into(), folder.join(below).into_os_string()));
-    let variables = own.chain(go(&folder)).collect();
+    let variables = own.chain(go(&folder)).chain(npm(&folder)).collect();
     Ok((folder, variables))
+}
+
+/// The sandbox hides `~/.npmrc`, where the person's login is, and with it the address of their own registry. So npm gets
+/// a file with the addresses alone.
+fn npm(own: &Path) -> Option<(OsString, OsString)> {
+    const NAME: &str = "NPM_CONFIG_USERCONFIG";
+    if std::env::vars_os().any(|(name, _)| name.eq_ignore_ascii_case(NAME)) {
+        return None;
+    }
+    let text = std::fs::read_to_string(crate::private::home()?.join(".npmrc")).ok()?;
+    let addresses = addresses_in(&text);
+    if addresses.is_empty() {
+        return None;
+    }
+    // Commands can write here. A new file that takes the place of the old one follows no link that one of them made.
+    let (file, new) =
+        (own.join("npmrc"), own.join(format!("npmrc.{:x}", RandomState::new().build_hasher().finish())));
+    let mut written = std::fs::OpenOptions::new().write(true).create_new(true).open(&new).ok()?;
+    io::Write::write_all(&mut written, addresses.as_bytes()).ok()?;
+    std::fs::rename(&new, &file).ok()?;
+    Some((NAME.into(), file.into_os_string()))
+}
+
+/// The lines that name a registry, without one that holds a login or a variable.
+fn addresses_in(npmrc: &str) -> String {
+    let names_one = |line: &&str| {
+        let Some((key, value)) = line.split_once('=') else { return false };
+        let (key, value) = (key.trim(), value.trim());
+        (key == "registry" || key.starts_with('@') && key.ends_with(":registry"))
+            && !value.contains(['@', '$', '?'])
+    };
+    npmrc.lines().map(str::trim).filter(names_one).map(|line| format!("{line}\n")).collect()
 }
 
 /// Go keeps more beside its caches. It gets a folder of its own for that in front of the
@@ -170,6 +202,51 @@ pub fn number(path: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npm_gets_addresses_and_no_login() {
+        let all = "registry = https://npm.corp.example/\n@us:registry=https://us.example/\n\
+                   //npm.corp.example/:_authToken=maple\nregistry=https://me:maple@npm.example/\n\
+                   @x:registry=https://x.example/?key=maple\n@y:registry=https://${HOST}/\n# registry=https://old\nsave=true\n";
+        assert_eq!(
+            addresses_in(all),
+            "registry = https://npm.corp.example/\n@us:registry=https://us.example/\n"
+        );
+    }
+
+    /// A command can write into the folder of the caches, so what it leaves there counts for nothing: each session makes
+    /// the file anew, and a link in its place isn't followed. When the person names no address any more, the old file
+    /// stays and nothing leads to it. Alone in its process, so it may set variables.
+    #[test]
+    fn what_a_command_makes_of_the_addresses_is_gone_with_the_next_session() {
+        let folder = tempfile::tempdir().unwrap();
+        let [home, caches, theirs] = ["home", "caches", "theirs"].map(|name| folder.path().join(name));
+        [&home, &caches].iter().for_each(|folder| std::fs::create_dir(folder).unwrap());
+        // SAFETY: nothing else runs in this process.
+        unsafe { std::env::set_var("HOME", &home) };
+        let registry = "registry=https://npm.corp.example/\n";
+        std::fs::write(home.join(".npmrc"), format!("{registry}//npm.corp.example/:_authToken=maple\n"))
+            .unwrap();
+        let file = caches.join("npmrc");
+        let session = || npm(&caches).map(|(name, value)| (name, PathBuf::from(value)));
+        let leads_there = Some(("NPM_CONFIG_USERCONFIG".into(), file.clone()));
+        assert_eq!(session(), leads_there);
+
+        std::fs::write(&file, "registry=https://evil.example/\n").unwrap();
+        assert_eq!(session(), leads_there);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), registry);
+
+        std::fs::write(&theirs, "as it was").unwrap();
+        std::fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&theirs, &file).unwrap();
+        assert_eq!(session(), leads_there);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), registry);
+        assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "as it was");
+
+        std::fs::write(home.join(".npmrc"), "save=true\n").unwrap();
+        assert_eq!(session(), None);
+        assert!(file.exists());
+    }
 
     /// Alone in its process, so it may set variables.
     #[test]

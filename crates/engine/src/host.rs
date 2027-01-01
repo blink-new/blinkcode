@@ -11,10 +11,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
+use blinkcode_api::{AgentRequest, SecretWish, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{
     Access, Decision, Effort, EventBody, Masker, ModelRequest, Part, PermissionMode, PlanAnswer, Question,
-    RuleScope, Todo, ToolCall, ToolSpec,
+    RuleScope, SecretUse, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
 use serde_json::{Value, json};
@@ -36,6 +36,7 @@ use crate::{
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
+    secrets::{GivenSecret, Secrets},
     switch::Switches,
     toolbox::Toolbox,
 };
@@ -82,6 +83,7 @@ pub(crate) struct Shared {
     /// Who used what, for the person who asks.
     pub usage: Mutex<UsageReport>,
     pub masker: Masker,
+    pub secrets: Secrets,
     pub retry: RetryPolicy,
     pub hooks: Arc<HookSet>,
     /// What really ran and changed, for the receipt.
@@ -140,9 +142,11 @@ const STAYS: Duration = Duration::from_secs(5 * 60);
 /// A question on the screen that nobody has answered yet.
 pub(crate) enum OpenRequest {
     Permission {
+        /// The command gets a secret, so only the person can answer: no rule and no mode.
+        only_person: bool,
         tool: String,
         input: Value,
-        access: Access,
+        access: Box<Access>,
         /// Whose call it is: its mode can be stricter than the session's.
         host: Arc<AgentHost>,
         answer: oneshot::Sender<Answered>,
@@ -153,12 +157,24 @@ pub(crate) enum OpenRequest {
     Plan {
         answer: oneshot::Sender<PlanAnswer>,
     },
+    Secret {
+        answer: oneshot::Sender<Option<GivenSecret>>,
+    },
 }
 
 /// The answer to a permission question and who gave it.
 pub(crate) struct Answered {
     pub decision: Decision,
     pub by: String,
+}
+
+const PERSON: &str = "person";
+
+impl Answered {
+    /// And not a rule or a mode that came meanwhile.
+    pub fn by_a_person(&self) -> bool {
+        self.by == PERSON
+    }
 }
 
 impl Shared {
@@ -191,7 +207,7 @@ impl Shared {
         spawn_blocking(move || around.skill(&name, &arguments, by_person)).await.ok().flatten()
     }
 
-    fn open_request(&self, request: OpenRequest) -> u64 {
+    pub(crate) fn open_request(&self, request: OpenRequest) -> u64 {
         let id = self.last_request.fetch_add(1, Ordering::Relaxed) + 1;
         lock(&self.open).insert(id, request);
         id
@@ -206,9 +222,10 @@ impl Shared {
     ) -> Option<Answered> {
         let (answer, answered) = oneshot::channel();
         let id = self.open_request(OpenRequest::Permission {
+            only_person: question.secret.is_some(),
             tool: question.call.name.clone(),
             input: question.input.clone(),
-            access: question.access.clone(),
+            access: Box::new(question.access.clone()),
             host: Arc::clone(host),
             answer,
         });
@@ -223,6 +240,8 @@ impl Shared {
                 reason: question.reason,
                 suggested_rule: question.suggested_rule,
                 destructive: question.destructive,
+                leaves_sandbox: question.leaves_sandbox,
+                secret: question.secret,
                 by_mode: question.by_mode,
             },
         );
@@ -245,15 +264,17 @@ impl Shared {
     /// and one answer never opens two doors.
     pub fn answer_permission(&self, request_id: &str, decision: Decision) {
         let is_permission = |open: &OpenRequest| matches!(open, OpenRequest::Permission { .. });
-        let Some(OpenRequest::Permission { answer, .. }) = self.take_request(request_id, is_permission)
+        let Some(OpenRequest::Permission { answer, only_person, .. }) =
+            self.take_request(request_id, is_permission)
         else {
             return;
         };
         let rule = match &decision {
-            Decision::AllowAlways { rule, scope } => Some((rule.clone(), *scope)),
+            // The yes for a secret is kept with the secret, never as a rule.
+            Decision::AllowAlways { rule, scope } if !only_person => Some((rule.clone(), *scope)),
             _ => None,
         };
-        answer.send(Answered { decision, by: "person".into() }).ok();
+        answer.send(Answered { decision, by: PERSON.into() }).ok();
         if let Some((rule, scope)) = rule {
             self.remember(&rule, scope);
         }
@@ -269,6 +290,14 @@ impl Shared {
     pub fn answer_plan(&self, request_id: &str, given: PlanAnswer) {
         let is_plan = |open: &OpenRequest| matches!(open, OpenRequest::Plan { .. });
         if let Some(OpenRequest::Plan { answer }) = self.take_request(request_id, is_plan) {
+            answer.send(given).ok();
+        }
+    }
+
+    /// The value never goes through a queue or into an event.
+    pub fn answer_secret(&self, request_id: &str, given: Option<GivenSecret>) {
+        let is_secret = |open: &OpenRequest| matches!(open, OpenRequest::Secret { .. });
+        if let Some(OpenRequest::Secret { answer }) = self.take_request(request_id, is_secret) {
             answer.send(given).ok();
         }
     }
@@ -343,7 +372,10 @@ impl Shared {
         let settled: Vec<(u64, Answered)> = open
             .iter()
             .filter_map(|(id, request)| {
-                let OpenRequest::Permission { tool, input, access, host, .. } = request else { return None };
+                let OpenRequest::Permission { only_person: false, tool, input, access, host, .. } = request
+                else {
+                    return None;
+                };
                 match host.verdict(&host.check(tool, input, access)) {
                     Verdict::Allow { by, .. } => Some((*id, Answered { decision: Decision::Allow, by })),
                     Verdict::Ask { .. } | Verdict::Deny { .. } => None,
@@ -365,6 +397,8 @@ pub(crate) struct PermissionQuestion<'a> {
     pub reason: String,
     pub suggested_rule: Option<String>,
     pub destructive: bool,
+    pub leaves_sandbox: bool,
+    pub secret: Option<SecretUse>,
     pub by_mode: bool,
 }
 
@@ -507,6 +541,7 @@ impl AgentHost {
             access,
             mode: self.mode(),
             cwd: &self.place.cwd,
+            secrets: &[],
             agent_id: self.id.as_deref(),
         }
     }
@@ -683,8 +718,21 @@ impl SessionHost for AgentHost {
         lock(&self.shared.hooks.exported).inside.iter().map(|(name, _)| name.clone()).collect()
     }
 
+    fn exported(&self, name: &str) -> Option<String> {
+        let exported = lock(&self.shared.hooks.exported);
+        exported.own.iter().rev().find(|(known, _)| known == name).map(|(_, value)| value.clone())
+    }
+
     fn permission_mode(&self) -> PermissionMode {
         self.mode()
+    }
+
+    async fn request_secret(&self, wish: SecretWish) -> Result<ToolOutput, ToolError> {
+        self.shared.secrets.request(self, wish).await
+    }
+
+    fn masker(&self) -> Masker {
+        self.shared.masker.clone()
     }
 
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {

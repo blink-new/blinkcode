@@ -541,10 +541,12 @@ impl Report {
         match &event.body {
             EventBody::PermissionRequested { .. }
             | EventBody::QuestionAsked { .. }
-            | EventBody::PlanProposed { .. } => self.questions += 1,
+            | EventBody::PlanProposed { .. }
+            | EventBody::SecretRequested { .. } => self.questions += 1,
             EventBody::PermissionResolved { .. }
             | EventBody::QuestionAnswered { .. }
-            | EventBody::PlanAnswered { .. } => self.questions = self.questions.saturating_sub(1),
+            | EventBody::PlanAnswered { .. }
+            | EventBody::SecretAnswered { .. } => self.questions = self.questions.saturating_sub(1),
             EventBody::BackgroundStarted { id, title, late: true } => {
                 self.late.insert(id.clone(), title.clone());
             }

@@ -14,6 +14,7 @@
 //! folder or a project, writing where programs are started from, and leaving the sandbox.
 
 mod code;
+mod compose;
 mod deeds;
 mod engine;
 mod facts;
@@ -27,13 +28,18 @@ mod policy;
 mod project;
 mod rules;
 mod scripts;
+mod starts;
 mod sums;
 mod syntax;
 mod table;
+mod ways;
 mod windows;
 
 pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
-pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, RefusedFiles, Sandbox, Shell};
+pub use engine::{
+    Action, Busy, Call, Evaluation, Hold, Listener, Listeners, Offer, Opens, PermissionEngine, RefusedFiles,
+    Sandbox, Shell, Variables, only_for_pages, open_hosts, refused_hosts,
+};
 pub use facts::{CommandFacts, Place, Word};
 pub use made::Made;
 pub use paths::{Outside, Places, common_at_home};

@@ -64,6 +64,7 @@ const GROUPS: [(&str, &[&str]); 8] = [
             "disallowed_tools",
             "tools",
             "add_dir",
+            "secret_env",
             "trust",
         ],
     ),

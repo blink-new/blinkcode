@@ -17,6 +17,7 @@ use crate::{
     Places,
     judge::{Effect, Judged, Where},
     paths::{self, Repository, Text},
+    starts::files_beside,
     table::{Names, table},
 };
 
@@ -58,6 +59,11 @@ pub(crate) fn look(all: &mut [Judged], places: &Places) {
         }
         part.why = found.why;
     }
+}
+
+/// Why a program of the project starts with this command, whatever else the command does. Git isn't looked at.
+pub(crate) fn named(part: &Judged, places: &Places) -> Option<String> {
+    Look { places, written: &[] }.part(part, &mut HashMap::new()).err().map(|found| found.why)
 }
 
 /// The program that a name stands for in the settings of this repository.
@@ -175,7 +181,7 @@ fn holds(text: &str, word: &str) -> bool {
 }
 
 /// A file as the person knows it: from the folder they are in when it is there.
-fn shown(file: &Path, folder: &Path) -> String {
+pub(crate) fn shown(file: &Path, folder: &Path) -> String {
     format!("`{}`", short(&file.strip_prefix(folder).unwrap_or(file).display().to_string()))
 }
 
@@ -194,15 +200,15 @@ fn short(text: &str) -> String {
 
 /// One line of a settings file of Git.
 #[derive(Debug, PartialEq, Eq)]
-struct Setting {
+pub(crate) struct Setting {
     /// `diff`, in small letters.
-    section: String,
+    pub section: String,
     /// `x` in `diff.x.textconv`.
-    of: Option<String>,
+    pub of: Option<String>,
     /// In small letters.
-    key: String,
+    pub key: String,
     /// `None` for a key alone, which means yes.
-    value: Option<String>,
+    pub value: Option<String>,
 }
 
 impl Setting {
@@ -215,7 +221,7 @@ impl Setting {
     }
 
     /// `core.fsmonitor = ./evil`
-    fn shown(&self) -> String {
+    pub(crate) fn shown(&self) -> String {
         let of = self.of.as_ref().map(|of| format!("{of}.")).unwrap_or_default();
         let value = self.value.as_ref().map(|value| format!(" = {value}")).unwrap_or_default();
         short(&format!("{}.{of}{}{value}", self.section, self.key))
@@ -223,7 +229,7 @@ impl Setting {
 
     /// Whether a command that only reads can start a program because of this. Editors, tools for
     /// merging and what only sends or commits aren't among them.
-    fn names_a_program(&self, command: &str) -> bool {
+    pub(crate) fn names_a_program(&self, command: &str) -> bool {
         let value = self.value.as_deref().unwrap_or("true").trim();
         let is_yes_or_no = value.parse::<i64>().is_ok()
             || value.is_empty()
@@ -360,16 +366,8 @@ impl Git<'_> {
         Ok(())
     }
 
-    /// A path in the settings, or `None` when only Git knows where it leads: `%(prefix)/x`,
-    /// `~somebody/x`, `:(optional)x`.
     fn path(&self, text: &str, folder: &Path) -> Option<PathBuf> {
-        if text.starts_with(['%', ':']) {
-            return None;
-        }
-        match text.strip_prefix('~') {
-            Some(rest) => Some(self.places.home.as_ref()?.join(rest.strip_prefix('/')?)),
-            None => paths::join(folder, text),
-        }
+        path_in_settings(text, folder, self.places)
     }
 
     /// `~/.gitconfig-work` and what is in `~/.config/git`.
@@ -381,11 +379,23 @@ impl Git<'_> {
     }
 }
 
+/// A path in the settings, or `None` when only Git knows where it leads: `%(prefix)/x`,
+/// `~somebody/x`, `:(optional)x`.
+pub(crate) fn path_in_settings(text: &str, folder: &Path, places: &Places) -> Option<PathBuf> {
+    if text.starts_with(['%', ':']) {
+        return None;
+    }
+    match text.strip_prefix('~') {
+        Some(rest) => Some(places.home.as_ref()?.join(rest.strip_prefix('/')?)),
+        None => paths::join(folder, text),
+    }
+}
+
 /// Git may find a repository that we can't follow.
-struct Unclear;
+pub(crate) struct Unclear;
 
 /// The folder with the repository that Git finds from here, and where that keeps its own files.
-fn repository(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>, Unclear> {
+pub(crate) fn repository(cwd: &Path) -> Result<Option<(PathBuf, PathBuf)>, Unclear> {
     for folder in cwd.ancestors() {
         match paths::git_folder(folder) {
             Repository::None => {}
@@ -474,12 +484,40 @@ pub(crate) fn addresses(arguments: &[String], cwd: Option<&Path>, places: &Place
     found.into_iter().map(|address| Some(rewritten(address))).collect()
 }
 
+/// Where a push goes on this computer: the folders of the repositories that take it.
+pub(crate) fn pushes_to(arguments: &[String], cwd: &Path, places: &Places) -> Vec<PathBuf> {
+    // Git reads such a path from the folder of the repository, wherever the command was given.
+    let Ok(Some((top, _))) = repository(cwd) else { return Vec::new() };
+    let found = addresses(arguments, Some(cwd), places).into_iter().flatten();
+    found.filter_map(|address| Some(paths::real(&top.join(folder_in(&address)?)))).collect()
+}
+
+/// Whether all it pushes to are repositories in the project or in a folder for temporary files.
+pub(crate) fn pushes_only_here(arguments: &[String], cwd: Option<&Path>, places: &Places) -> bool {
+    let all = addresses(arguments, cwd, places).len();
+    let here = cwd.map(|cwd| pushes_to(arguments, cwd, places)).unwrap_or_default();
+    all > 0
+        && here.len() == all
+        && here.iter().all(|folder| places.in_project(folder) || places.in_temp(folder))
+}
+
+/// The folder in an address of Git, if it is one: `../x.git`, `/srv/x.git` or `file:///srv/x.git`.
+fn folder_in(address: &str) -> Option<&str> {
+    if let Some(path) = address.strip_prefix("file://") {
+        return path.find('/').map(|at| &path[at..]);
+    }
+    let is_elsewhere =
+        address.contains("://") || address.split_once(':').is_some_and(|(place, _)| !place.contains('/'));
+    (!is_elsewhere).then_some(address)
+}
+
 /// The settings of this repository and of the person. `None`: some of them can't be read here.
 fn settings_with_remotes(cwd: &Path, places: &Places) -> Option<Vec<Setting>> {
     let (_, git) = repository(cwd).ok().flatten()?;
     let common = paths::common_folder(&git)?;
-    let home = places.home.iter().flat_map(|home| [home.join(".config/git/config"), home.join(".gitconfig")]);
-    let files = home.chain([common.join("config"), git.join("config.worktree")]);
+    let beside = files_beside(|name| std::env::var_os(name), places.home.as_deref());
+    let beside = beside.into_iter().map(|(file, _)| file);
+    let files = beside.chain([common.join("config"), git.join("config.worktree")]);
     let mut all = Vec::new();
     for file in files {
         match paths::small_text(&file) {
@@ -500,7 +538,7 @@ fn settings_with_remotes(cwd: &Path, places: &Places) -> Option<Vec<Setting>> {
 
 /// The folders of submodules in Git's index, or `None` when there can be some that we don't see.
 /// Git goes into each of them, whether `.gitmodules` names it or not.
-fn submodules(git: &Path, folder: &Path) -> Option<Vec<PathBuf>> {
+pub(crate) fn submodules(git: &Path, folder: &Path) -> Option<Vec<PathBuf>> {
     /// The kind of an entry that is a commit of another repository.
     const COMMIT: &[u8] = b"\0\0\xe0\0";
     /// What stands before it, and from there to the name: with the two lengths a hash has, and
@@ -545,7 +583,7 @@ fn path_of(name: &[u8]) -> Option<&Path> {
 }
 
 /// The settings in a file, or `None` when Git may read it in another way than we do.
-fn read_settings(text: &str) -> Option<Vec<Setting>> {
+pub(crate) fn read_settings(text: &str) -> Option<Vec<Setting>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text).replace("\r\n", "\n");
     let mut chars = text.chars().peekable();
     let mut settings = Vec::new();

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use blinkcode_protocol::{PermissionMode, Question, Todo, ToolSpec};
+use blinkcode_protocol::{Access, Masker, PermissionMode, Question, Todo, ToolSpec};
 
 use crate::{ToolError, ToolOutput};
 
@@ -67,10 +67,44 @@ pub trait SessionHost: Send + Sync {
         Vec::new()
     }
 
+    /// A variable that a hook of the person has set for commands.
+    fn exported(&self, _name: &str) -> Option<String> {
+        None
+    }
+
+    /// Whether the person themselves gave the command, and no agent. It runs as in their own terminal.
+    fn is_of_the_person(&self) -> bool {
+        false
+    }
+
+    /// Ask the person for a key or a password. The text for the model says whether it is there,
+    /// and never what it is.
+    async fn request_secret(&self, _wish: SecretWish) -> Result<ToolOutput, ToolError> {
+        Err(ToolError::Failed("This session can't take a secret.".into()))
+    }
+
+    /// Hides the secrets of this session, also those that are still to come. Whoever stands between a tool and the
+    /// session passes it on: what a tool saves is searched with it.
+    fn masker(&self) -> Masker;
+
     /// The mode that holds now. It can change while the session runs.
     fn permission_mode(&self) -> PermissionMode {
         PermissionMode::Default
     }
+}
+
+/// A key or a password an agent needs. All texts are its own words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretWish {
+    /// Of the variable.
+    pub name: String,
+    pub label: String,
+    pub why: String,
+    pub page: Option<String>,
+    /// The command it is for: an [`Access::Execute`].
+    pub command: Option<Access>,
+    /// The one there is did not work.
+    pub replace: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

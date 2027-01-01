@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
     time::Instant,
 };
 
@@ -99,7 +99,7 @@ pub fn open(path: &Path) -> std::io::Result<File> {
 }
 
 /// Knows every Blink key by its form, and other keys because a variable says that it holds one.
-pub fn masker() -> Masker {
+fn masker() -> Masker {
     let secret = |name: &str| {
         let name = name.to_uppercase();
         ["KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL"].iter().any(|word| name.contains(word))
@@ -107,6 +107,25 @@ pub fn masker() -> Masker {
     let values = std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
     Masker::new(values.filter(|(name, _)| secret(name)).map(|(_, value)| Secret::new(value)))
+}
+
+static OF_THE_SESSION: OnceLock<Masker> = OnceLock::new();
+
+/// A text for a file of ours without the keys of the environment and the secrets of the session, which aren't in the
+/// environment any more.
+pub fn hide(text: &str) -> String {
+    hide_with(&masker(), text)
+}
+
+fn hide_with(masker: &Masker, text: &str) -> String {
+    let text = masker.mask(text);
+    OF_THE_SESSION.get().map_or_else(|| text.to_string(), |more| more.mask(&text).into_owned())
+}
+
+/// From now on the log and a report leave out what this one knows too, also what it learns later.
+pub fn hide_too(masker: &Masker) {
+    // A program has one session, and a second one would share what is hidden.
+    OF_THE_SESSION.set(masker.clone()).ok();
 }
 
 struct DebugLog {
@@ -133,7 +152,7 @@ impl Subscriber for DebugLog {
         }
         let line = format!("{seconds:9.3} {:<7}{}", if is_of_library { "net" } else { target }, said.0);
         // One line for each event, whatever is in it.
-        let text = self.masker.mask(&line).replace(['\n', '\r'], " ") + "\n";
+        let text = hide_with(&self.masker, &line).replace(['\n', '\r'], " ") + "\n";
         // A full disk must not end the work, and there is no better place to say it.
         self.file.lock().unwrap_or_else(PoisonError::into_inner).write_all(text.as_bytes()).ok();
     }

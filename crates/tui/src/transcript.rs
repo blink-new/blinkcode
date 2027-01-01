@@ -2303,6 +2303,7 @@ pub fn describe(call: &ToolCall, title: &str, folder: &str) -> (String, String) 
         "WebSearch" => ("Web", argument(&["query"])),
         "TodoWrite" => ("Plan", None),
         "AskUserQuestion" => ("Ask", None),
+        "RequestSecret" => ("Ask", argument(&["name"]).map(|name| format!("for ${name}"))),
         "ExitPlanMode" => ("Plan", arguments.get("plan").and_then(Value::as_str).map(heading)),
         "Task" => ("Agent", argument(&["description", "prompt"])),
         "Skill" => ("Skill", argument(&["skill"])),
@@ -2379,8 +2380,12 @@ mod tests {
         let command = "cd /work/shop && make test";
         let arguments = serde_json::json!({"command": command}).to_string();
         let call = ToolCall { id: "c".into(), name: "Bash".into(), arguments };
-        let access =
-            Access::Execute { command: command.into(), cwd: "/work/shop".into(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: command.into(),
+            cwd: "/work/shop".into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         transcript.tool_started(&call, &access, command, 1);
         let check =
             |command: &str| Check { command: command.into(), exit_code: 0, summary: None, duration_ms: None };

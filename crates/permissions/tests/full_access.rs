@@ -35,6 +35,7 @@ fn command(world: &World, line: &str, reason: Option<&str>) -> Access {
         command: world.fill(line),
         cwd: world.root.clone(),
         unconfined_reason: reason.map(str::to_owned),
+        hosts: Vec::new(),
     }
 }
 

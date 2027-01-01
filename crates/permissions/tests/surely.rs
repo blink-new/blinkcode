@@ -427,6 +427,10 @@ fn check(world: &World, (rule, is, only_looks): &Case, behavior: Behavior, wrong
                     Plan => got.action != Action::Allow,
                     // Over a disk nothing writes in these modes, whatever a rule asks.
                     Default | AcceptEdits | Auto if line.contains("of=/dev/sd") => got.action == Action::Deny,
+                    // What fetches code must not go out with what runs it. That refuses more than the rule.
+                    Default | AcceptEdits | Auto if got.reason.contains("Run them as two commands") => {
+                        sandbox && got.action == Action::Deny
+                    }
                     _ => got.action == wanted,
                 };
                 let is_told = got.reason.contains(told) || got.reason.contains("writes to the disk");

@@ -63,7 +63,12 @@ impl AgentHost {
             return Ok(());
         }
         let input = json!({"command": command});
-        let access = Access::Execute { command: command.into(), cwd: cwd.into(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: command.into(),
+            cwd: cwd.into(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let mode = self.mode();
         let check = PermissionCheck {
             tool: "Bash",
@@ -71,6 +76,7 @@ impl AgentHost {
             access: &access,
             mode,
             cwd,
+            secrets: &[],
             agent_id: self.id.as_deref(),
         };
         let fits = |rule: &str| self.shared.parts.permissions.rule_fits(rule, &check);

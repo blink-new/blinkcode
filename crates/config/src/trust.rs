@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Paths, files,
-    jsonc::Node,
+    jsonc::{Kind, Node},
     origin::{Origin, Problem, Severity},
     project::Project,
 };
@@ -115,6 +115,11 @@ impl Trust {
 /// A fingerprint of one thing at one place in the settings.
 pub(crate) fn fingerprint(key: &str, node: &Node) -> String {
     files::hash(format!("{key}\0{}", node.to_value()).as_bytes())[..32].to_owned()
+}
+
+/// Of a permission that the person gave for this project. Trust in the folder is no such yes.
+pub(crate) fn fingerprint_of_given(rule: &str) -> String {
+    fingerprint("given here", &Node::new(Kind::Text(rule.to_owned())))
 }
 
 fn read(path: &Path) -> io::Result<TrustFile> {

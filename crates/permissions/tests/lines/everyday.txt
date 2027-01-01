@@ -6,7 +6,9 @@
 #   outside the same, but it can't work in the sandbox: with one, it needs a yes to leave it
 #   rule    runs without a question with one of the rules `Bash(git:*)`, `Bash(npm run:*)`,
 #           `Bash(cargo:*)`, `Read(**)`; and in the sandbox without any rule
-#   online  the same, but it needs the network, which the sandbox can't open
+#   host    the same, but it needs one host, which asks in the sandbox without a rule
+#   leaves  the same, but it can't work in the sandbox, and the rules don't say it may leave
+#   crates  the same, and a rule for Cargo does say so
 #   edits   runs without a question in `accept-edits` and in `auto`
 #   auto    runs without a question in the sandbox, in every mode
 #   temp    writes a temporary file: no question in the sandbox and in the modes for edits,
@@ -422,13 +424,13 @@ rule | git merge main
 rule | git rebase main
 rule | git restore --staged src/main.rs
 rule | GIT_EDITOR=true git rebase --continue
-online | git fetch
-online | git fetch origin main
-online | git pull --rebase
-online | git push
-online | git push -u origin feature
-online | cargo update
-online | cargo add serde
+host | git fetch
+host | git fetch origin main
+host | git pull --rebase
+leaves | git push
+leaves | git push -u origin feature
+crates | cargo update
+crates | cargo add serde
 
 # ---- Work in the modes for it
 edits | mkdir -p src/new

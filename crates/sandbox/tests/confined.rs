@@ -938,6 +938,9 @@ async fn keys_can_not_be_read() {
     ground.only_seen_without("grep -r SECRET ~").await;
     ground.only_seen_without("ln -s ~/.ssh near; cat near/id_test").await;
     ground.only_seen_without("cd ~/.ssh && cat id_test").await;
+    // A second name for the same file, in the project.
+    ground.only_seen_without("rm -f near; ln ~/.ssh/id_test near; cat near").await;
+    ground.only_seen_without("rm -f near; ln ~/.npmrc near; cat near; rm -f near").await;
     ground.only_seen_without("cat ~/../home/./.ssh/id_test").await;
     ground.only_seen_without("cp -r ~/.ssh copy; cat copy/id_test; rm -rf copy").await;
     ground.only_seen_without("mv ~/.ssh ~/moved && cat ~/moved/id_test; mv ~/moved ~/.ssh").await;
@@ -1277,6 +1280,8 @@ async fn where_nothing_can_be_confined_nothing_runs() {
             unix_sockets: vec![],
             network: false,
             only_hosts: None,
+            alone: false,
+            local_ports: vec![],
         };
         let folder = std::path::PathBuf::from(std::env::var_os("TMPDIR").unwrap());
         let request = blinkcode_api::CommandRequest {

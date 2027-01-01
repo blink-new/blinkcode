@@ -1,15 +1,20 @@
+//! Which hosts a command may reach. The sandbox goes by it, and whoever says so to a person asks the same.
+
 /// The hosts a command may reach once it may use the network. A refusal beats a permission,
 /// also when only a parent of the domain is refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkPolicy {
     allowed: Vec<String>,
     denied: Vec<String>,
+    /// Each of these by itself, without what is below it.
+    denied_alone: Vec<String>,
 }
 
 impl NetworkPolicy {
     /// `example.com` stands for the domain and everything below it, as does `*.example.com`.
     /// `*` stands for every domain, but not for addresses: by its number any host could be
-    /// reached, also a refused one. An address counts when it is named itself.
+    /// reached, also a refused one. An address counts when it is named itself. In a refusal `*` is
+    /// everything, addresses too.
     pub fn new(allowed: impl IntoIterator<Item = impl Into<String>>) -> Self {
         Self::with_denied_domains(allowed, std::iter::empty::<String>())
     }
@@ -18,19 +23,33 @@ impl NetworkPolicy {
         allowed: impl IntoIterator<Item = impl Into<String>>,
         denied: impl IntoIterator<Item = impl Into<String>>,
     ) -> Self {
-        Self { allowed: domains(allowed), denied: domains(denied) }
+        Self { allowed: domains(allowed), denied: domains(denied), denied_alone: Vec::new() }
+    }
+
+    /// Refuses these too. Here a name means that host alone, as in a rule, and `*.example.com` the domain with all
+    /// below it.
+    pub fn refusing(mut self, hosts: impl IntoIterator<Item = String>) -> Self {
+        let (wide, alone): (Vec<_>, Vec<_>) = hosts.into_iter().partition(|name| is_wide(name));
+        self.denied.extend(domains(wide));
+        self.denied_alone.extend(domains(alone));
+        self
     }
 
     pub fn allows_domain(&self, domain: &str) -> bool {
         let domain = plain(domain);
-        let any = |rules: &[String]| rules.iter().any(|rule| covers(rule, &domain));
-        !domain.is_empty() && any(&self.allowed) && !any(&self.denied)
+        !domain.is_empty() && self.allowed.iter().any(|rule| covers(rule, &domain)) && !self.denies(&domain)
+    }
+
+    /// Whether a rule closes it. Then no yes opens it.
+    pub fn denies(&self, domain: &str) -> bool {
+        let domain = plain(domain);
+        self.denied.iter().any(|rule| rule == "*" || covers(rule, &domain))
+            || self.denied_alone.contains(&domain)
     }
 
     /// Whether `*` can be meant to allow it, or a rule of its own does. A single word, and an
     /// ending that the internet doesn't have, belong to the network of a company or a home.
-    #[cfg(unix)]
-    pub(crate) fn means(&self, domain: &str) -> bool {
+    pub fn means(&self, domain: &str) -> bool {
         const INSIDE: &[&str] =
             &["corp", "home", "home.arpa", "internal", "intranet", "lan", "local", "localdomain", "private"];
         let domain = plain(domain);
@@ -41,18 +60,15 @@ impl NetworkPolicy {
 
 /// The hosts of one command. A name means that host alone: who gives a key to `github.io` doesn't
 /// mean every page below it. `*.example.com` says that all of them are meant.
-#[cfg(unix)]
 #[derive(Debug, Default)]
-pub(crate) struct OnlyHosts {
+pub struct OnlyHosts {
     hosts: Vec<String>,
     domains: NetworkPolicy,
 }
 
-#[cfg(unix)]
 impl OnlyHosts {
     pub fn new(named: &[String]) -> Self {
-        let is_wide = |name: &&String| name.trim() == "*" || name.trim().starts_with("*.");
-        let (domains, hosts): (Vec<_>, Vec<_>) = named.iter().partition(is_wide);
+        let (domains, hosts): (Vec<_>, Vec<_>) = named.iter().partition(|name| is_wide(name));
         let hosts = hosts.into_iter().map(|host| plain(host)).filter(|host| !host.is_empty()).collect();
         Self { hosts, domains: NetworkPolicy::new(domains) }
     }
@@ -60,10 +76,21 @@ impl OnlyHosts {
     pub fn allows(&self, host: &str) -> bool {
         self.hosts.contains(&plain(host)) || self.domains.allows_domain(host)
     }
+
+    /// Whether a name that nobody thought of gets through. Then this list says nothing about where something
+    /// can go, whatever it was written as.
+    pub fn lets_everything_through(&self) -> bool {
+        self.allows("a-name-that-nobody-thought-of.invalid")
+    }
 }
 
 fn domains(domains: impl IntoIterator<Item = impl Into<String>>) -> Vec<String> {
     domains.into_iter().map(|domain| plain(&domain.into())).filter(|domain| !domain.is_empty()).collect()
+}
+
+/// It means more than one host.
+fn is_wide(name: &str) -> bool {
+    name.trim() == "*" || name.trim().starts_with("*.")
 }
 
 fn plain(domain: &str) -> String {
@@ -87,7 +114,6 @@ fn is_address(host: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_host_of_one_command_is_that_host_alone() {
         let only =
@@ -105,6 +131,12 @@ mod tests {
         }
         assert!(only(&["*"]).allows("a.test") && !only(&["*"]).allows("1.1.1.1"));
         assert!(!only(&[]).allows("a.test"));
+        for everything in [&["*"][..], &[" * "], &["*."], &["api.example.com", "*"]] {
+            assert!(only(everything).lets_everything_through(), "{everything:?}");
+        }
+        for some in [&[][..], &["*.com"], &["*:443"], &["1.1.1.1"], &["api.example.com"]] {
+            assert!(!only(some).lets_everything_through(), "{some:?}");
+        }
     }
 
     #[test]
@@ -126,11 +158,26 @@ mod tests {
         }
         assert!(!NetworkPolicy::default().allows_domain("example.com"));
         assert!(!NetworkPolicy::with_denied_domains(["*"], ["evil.test"]).allows_domain("a.evil.test"));
+        // Whoever refuses everything means addresses too, also one that is allowed by itself.
+        let offline = NetworkPolicy::with_denied_domains(["*", "1.1.1.1", "a.test"], ["*"]);
+        for refused in ["a.test", "1.1.1.1", "2606:4700::1111", "intranet"] {
+            assert!(!offline.allows_domain(refused) && offline.denies(refused), "{refused}");
+        }
+        let alone = NetworkPolicy::new(["*", "1.1.1.1"])
+            .refusing(["a.test", "*.b.test", "1.1.1.1"].map(str::to_owned));
+        for (host, may) in [
+            ("a.test", false),
+            ("x.a.test", true),
+            ("b.test", false),
+            ("x.B.test.", false),
+            ("1.1.1.1", false),
+        ] {
+            assert_eq!((alone.allows_domain(host), alone.denies(host)), (may, !may), "{host}");
+        }
         let policy = NetworkPolicy::new(["*", "1.1.1.1", "2606:4700::1111", "0.1"]);
         for allowed in ["a.test", "1.1.1.1", "2606:4700::1111", "4.example.com", "3com.com"] {
             assert!(policy.allows_domain(allowed), "{allowed}");
         }
-        #[cfg(unix)]
         {
             let policy = NetworkPolicy::new(["*", "wiki.corp", "printer"]);
             for meant in ["a.test", "corp.example.com", "wiki.corp", "de.wiki.corp.", "PRINTER"] {

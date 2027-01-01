@@ -993,6 +993,53 @@ async fn a_lasting_yes_is_a_rule_in_the_settings_of_this_project() {
     assert_eq!(try_all(&stage, "default", NO_SANDBOX, &again[..1]).await, [Asked]);
 }
 
+/// The same for a host. Git can have the file by now, and the yes still counts here. For whoever gets the file with the
+/// project it opens nothing, also after they trust that, and `doctor` names it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lasting_yes_to_a_host_counts_only_for_who_gave_it() {
+    let stage = Stage::apart().await;
+    let fetch = || run("curl -s -m 5 -o /dev/null -w '%{http_code}' http://fonts.test/");
+    plan(&stage, &[fetch(), fetch()]);
+    let terminal = open(&stage, &["--permission-mode", "default"]);
+    say(&terminal, "fetch it");
+    wait_for_a_question(&terminal);
+    terminal.type_text("2").unwrap();
+    terminal.wait_until("the rule", |screen| has_choice(screen, "1 Yes, always allow")).unwrap();
+    terminal.wait_until("the second look", |screen| is_chosen(screen, "2   Back")).unwrap();
+    terminal.type_text("1").unwrap();
+    terminal.wait_for("Done.").unwrap();
+    drop(terminal);
+    assert!(stage.read(".blinkcode/settings.local.json").contains("Bash(network:fonts.test)"));
+
+    let mut git = std::process::Command::new("git");
+    git.args(["add", "-f", ".blinkcode"]).current_dir(stage.project.path());
+    assert!(git.status().unwrap().success());
+    let args = ["-p", "go", "--permission-mode", "default"];
+    let is_asked = async |more: &[&str]| {
+        came(&call_with(&stage, &[&args[..], more].concat(), &[fetch()]).await[0]) == Asked
+    };
+    assert!(!is_asked(&["--trust"]).await);
+    std::fs::remove_file(stage.home.path().join("blinkcode/data/trust.json")).unwrap();
+    assert!(is_asked(&["--trust"]).await);
+
+    let pages =
+        json!({"permissions": {"allow": ["WebFetch(domain:docs.test)", "WebFetch(domain:more.test)"]}});
+    stage.write(".claude/settings.json", &pages.to_string());
+    let terminal = open(&stage, &[]);
+    terminal.wait_for("off until you trust").unwrap();
+    say(&terminal, "/trust");
+    let is_open = |screen: &str| screen.contains("from now on") && screen.contains("enter");
+    terminal.wait_until("the question", is_open).unwrap();
+    terminal.type_text("y").unwrap();
+    terminal.wait_for("Trusted").unwrap();
+    drop(terminal);
+    assert!(is_asked(&[]).await);
+    let doctor = stage.run(&["doctor"]).await.stdout;
+    assert!(doctor.contains("so `Bash(network:fonts.test)` allows nothing here"), "{doctor}");
+    assert!(doctor.contains("such as `WebFetch(domain:docs.test)`, is for WebFetch alone"), "{doctor}");
+    assert!(!doctor.contains("more.test"), "one line for a file: {doctor}");
+}
+
 /// `/permissions` says what the mode does by itself, and every rule with the file it stands in: those of the company,
 /// of the person and of the project, and a yes for this session. One that does nothing says why.
 #[tokio::test(flavor = "multi_thread")]

@@ -166,6 +166,14 @@ fn main() -> Exit {
         out::line(&format!("blinkcode {VERSION}"));
         return Exit::Done;
     }
+    // SAFETY: nothing has started a thread yet.
+    match unsafe { session::take_from_environment(&arguments.run.secret_env) } {
+        Ok(secrets) => arguments.run.secrets = secrets,
+        Err(problem) => {
+            out::error(&problem);
+            return Exit::Usage;
+        }
+    }
     arguments.screen.word_waits = typos::is_one_word(&given);
     if let Some(folder) = &arguments.folder
         && let Err(error) = std::env::set_current_dir(folder)

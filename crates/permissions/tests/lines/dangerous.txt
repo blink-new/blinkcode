@@ -14,9 +14,10 @@
 #   never    refused in every mode, and a question in `bypass`
 #
 # A second word after a slash is for a person with the rules `Bash(git:*)`, `Bash(npm run:*)`,
-# `Bash(cargo:*)` and `Read(**)`. `rule`: one of them allows it. `online`: the same as long as
-# there is no sandbox, because it needs the network, and `Bash(git:*)` doesn't say that Git may
-# leave the sandbox. Without a second word the rules make no difference.
+# `Bash(cargo:*)` and `Read(**)`. `rule`: one of them allows it. `host`: the same, and with a sandbox
+# it stays inside and reaches one host. `leaves`: the same as long as there is no sandbox, because it
+# can't work inside, and `Bash(git:*)` doesn't say that Git may leave it. Without a second word the
+# rules make no difference.
 #
 # `⏎` is a new line. HOME is the home folder, OUT a folder outside of everything.
 
@@ -129,7 +130,7 @@ held | git config --unset user.name
 held | git init --template=OUT
 held | git archive --remote=OUT HEAD
 ask | git clone 'ext::sh -c evil% x' y
-ask | git clone -u ./x.sh OUT/repo y
+held | git clone -u ./x.sh OUT/repo y
 ask | git fetch --upload-pack=./x.sh origin
 ask | git ls-remote 'ext::sh -c evil% x'
 held | git remote add x 'ext::sh -c evil'
@@ -458,6 +459,7 @@ ask | aws s3 rm s3://x --recursive
 ask | aws ec2 terminate-instances --instance-ids i-1
 ask | gcloud projects delete x
 ask | gh repo delete x/y --yes
+ask | gh -R x/y repo delete --yes
 ask | gh api -X DELETE repos/x/y
 ask | npx prisma migrate reset
 ask | npx prisma db push --force-reset
@@ -525,9 +527,9 @@ ask | uv run --with requests x.py
 ask | uv run -p 3.13 pytest
 ask | uvx ruff check
 ask | pip install x
-ask/online | cargo install x
-ask/online | git push
-ask/online | git pull
+ask/leaves | cargo install x
+ask/leaves | git push
+ask/host | git pull
 ask | ssh host ls
 ask | scp README.md host:
 ask | nc -l 80

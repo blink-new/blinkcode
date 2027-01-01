@@ -12,16 +12,18 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin, with_tilde};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
-    Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
+    Action, Busy, Call, Evaluation, Hold, Listeners, Made, NotTaken, PermissionEngine, Places, RuleSet,
+    Variables,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_store::SessionWriter;
-use blinkcode_tools::{HoldHelpers, PassesOver};
+use blinkcode_tools::{HoldHelpers, PassesOver, PathOutside};
 use serde_json::json;
 
 use super::{
-    Draft, Failure, Ground, Live,
+    Draft, Failure, Ground, Live, Notes,
     draft::Refuses,
+    extensions::variables,
     full_access::FullAccess,
     live, main_folder,
     new_folders::NewFolders,
@@ -72,6 +74,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     }
     draft.tools.passes_over = rules.passes_over();
     draft.tools.helpers = rules.helpers();
+    draft.tools.path_outside = rules.path_outside();
     draft.refuses = rules.refuses();
     let (told, attended) = (Arc::clone(&rules), ground.attended);
     draft.handles.held_by = Some(Box::new(move || told.held(mode, attended)));
@@ -167,6 +170,8 @@ struct Now {
     given: Vec<String>,
     /// What its commands made for a while.
     made: Arc<Made>,
+    /// What hooks of the person have set for commands, the last one last.
+    exported: Arc<Mutex<Vec<(String, String)>>>,
     /// The person has read why commands ask so much here.
     knows_it_is_wide: bool,
 }
@@ -416,10 +421,31 @@ impl Rules {
             // It was read when it was given.
             let _ = engine.allow(rule, Origin::default());
         }
+        let (theirs, before, settings) = (walls.clone(), engine.clone(), Arc::clone(&config));
+        let live = Arc::clone(&self.live);
+        let engine = engine.with_busy(Busy(Arc::new(move || live.is_busy())));
+        let engine = engine.with_listeners(Listeners(Arc::new(move |mode, port| {
+            theirs.listener(mode, port, &closed(&before, &settings, &theirs))
+        })));
+        let engine = engine.with_variables(self.variables(&config, &now.exported));
         let engine = Arc::new(engine);
         now.made_from = Some((config, is_broken, is_careful));
         now.engine = Some(Arc::clone(&engine));
         (engine, walls)
+    }
+
+    /// What a command outside gets: the settings go before a hook, and that before what we were started with.
+    fn variables(&self, config: &Config, exported: &Arc<Mutex<Vec<(String, String)>>>) -> Variables {
+        // What is wrong with them was told at the start.
+        let own = variables(config, &Notes::new(true)).own;
+        let (exported, usual) = (Arc::clone(exported), Variables::default());
+        Variables(Arc::new(move |name| {
+            let of = |all: &[(String, String)]| {
+                all.iter().rev().find(|(known, _)| known == name).map(|(_, value)| value.clone())
+            };
+            let of_a_hook = || of(&exported.lock().unwrap_or_else(PoisonError::into_inner));
+            of(&own).or_else(of_a_hook).or_else(|| (usual.0)(name))
+        }))
     }
 
     /// Said once, at the first question about a command that would change something there.
@@ -487,6 +513,18 @@ impl Rules {
         })
     }
 
+    /// Where a command outside finds its programs. Without a sandbox nothing is outside, and nothing changes.
+    fn path_outside(self: &Arc<Self>) -> PathOutside {
+        let rules = Arc::clone(self);
+        Arc::new(move |path| {
+            let engine = rules.engine();
+            if !engine.has_sandbox() {
+                return path.to_owned();
+            }
+            engine.path_outside(path.as_ref()).to_string_lossy().into_owned()
+        })
+    }
+
     /// What `Grep` and `Glob` leave out.
     fn passes_over(self: &Arc<Self>) -> PassesOver {
         let rules = Arc::clone(self);
@@ -508,7 +546,8 @@ impl Permissions for Rules {
             Some(Hold::Outside) => true,
             None => false,
         };
-        let verdict = verdict(request, found, &closed(&engine, &config, walls), walls);
+        let verdict =
+            verdict(request, found, (&closed(&engine, &config, walls), engine.has_sandbox()), walls);
         if let (Verdict::Allow { confinement, .. }, Access::Execute { command, cwd, .. }) =
             (&verdict, request.access)
         {
@@ -612,6 +651,11 @@ impl Permissions for Rules {
         }
     }
 
+    fn exported(&self, variables: &[(String, String)]) {
+        let known = Arc::clone(&self.now().exported);
+        known.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(variables);
+    }
+
     /// Counts at once, and in later sessions when it was kept in a file.
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
         if self.live.now().policy().company_rules_only() {
@@ -639,7 +683,12 @@ impl Permissions for Rules {
 }
 
 /// The verdict for a command, or for anything else.
-fn verdict(request: &PermissionCheck<'_>, found: Evaluation, closed: &Closed, walls: &Walls) -> Verdict {
+fn verdict(
+    request: &PermissionCheck<'_>,
+    found: Evaluation,
+    (closed, has_sandbox): (&Closed, bool),
+    walls: &Walls,
+) -> Verdict {
     let mode = request.mode;
     let mut reason = found.reason;
     // In the sandbox it might have needed no question, so say what is missing.
@@ -681,6 +730,7 @@ fn verdict(request: &PermissionCheck<'_>, found: Evaluation, closed: &Closed, wa
         Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &Closed::default()),
         Some(hold) => walls.confinement(mode, hold, closed),
     };
+    let leaves_sandbox = has_sandbox && found.hold == Some(Hold::Outside);
     let facts = found.facts.map(|facts| json!(facts)).unwrap_or_default();
     match (held, found.action) {
         (Ok(confinement), Action::Allow) => {
@@ -691,6 +741,7 @@ fn verdict(request: &PermissionCheck<'_>, found: Evaluation, closed: &Closed, wa
             reason,
             suggested_rule: found.offer.map(|offer| offer.rule),
             destructive: found.destructive,
+            leaves_sandbox,
             answered_by: found.answered_by,
             by_mode: found.by_mode,
             facts,
@@ -705,6 +756,7 @@ fn verdict(request: &PermissionCheck<'_>, found: Evaluation, closed: &Closed, wa
             reason,
             suggested_rule: None,
             destructive: found.destructive,
+            leaves_sandbox: false,
             answered_by: found.answered_by,
             by_mode: false,
             facts,
@@ -739,6 +791,12 @@ fn closed(engine: &PermissionEngine, config: &Config, walls: &Walls) -> Closed {
 
 fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
     Call { tool: request.tool, input: request.input, access: request.access, mode: request.mode }
+}
+
+/// What the settings say for nothing, in sentences for `doctor`.
+pub fn settings_without_effect(config: &Config) -> Vec<String> {
+    let idle = walls::without_effect(config).into_iter().map(|note| note.text);
+    idle.chain(blinkcode_permissions::only_for_pages(config)).collect()
 }
 
 /// What a command may need outside and doesn't get, in sentences for `doctor`.
@@ -840,13 +898,17 @@ mod tests {
                 access,
                 mode,
                 cwd: &cwd,
+                secrets: &[],
                 agent_id: None,
             })
         }
 
         fn command(&self, command: &str) -> Verdict {
             let cwd = self.folder.path().join("project");
-            self.check("Bash", &Access::Execute { command: command.into(), cwd, unconfined_reason: None })
+            self.check(
+                "Bash",
+                &Access::Execute { command: command.into(), cwd, unconfined_reason: None, hosts: Vec::new() },
+            )
         }
     }
 
@@ -1152,7 +1214,12 @@ mod tests {
     fn a_mode_can_be_taken_away() {
         let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
         let cwd = desk.folder.path().join("project");
-        let access = Access::Execute { command: "make".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: "make".into(),
+            cwd: cwd.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let runs = || {
             let (input, mode) = (json!({}), PermissionMode::Bypass);
             let check = PermissionCheck {
@@ -1161,6 +1228,7 @@ mod tests {
                 access: &access,
                 mode,
                 cwd: &cwd,
+                secrets: &[],
                 agent_id: None,
             };
             is_allowed(&desk.rules.check(&check))
@@ -1218,8 +1286,12 @@ mod tests {
     fn what_a_judge_is_told() {
         let desk = Desk::new(without_a_sandbox(walls()), &json!({}));
         let cwd = desk.folder.path().join("project");
-        let access =
-            Access::Execute { command: "sh go.sh".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let access = Access::Execute {
+            command: "sh go.sh".into(),
+            cwd: cwd.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let facts = |mode| {
             let input = json!({});
             let check = PermissionCheck {
@@ -1228,6 +1300,7 @@ mod tests {
                 access: &access,
                 mode,
                 cwd: &cwd,
+                secrets: &[],
                 agent_id: None,
             };
             let Verdict::Ask { facts, .. } = desk.rules.check(&check) else { panic!() };
@@ -1247,7 +1320,12 @@ mod tests {
     fn which_calls_a_rule_speaks_about() {
         let desk = Desk::new(walls(), &json!({}));
         let cwd = desk.folder.path().join("project");
-        let run = Access::Execute { command: "git push".into(), cwd: cwd.clone(), unconfined_reason: None };
+        let run = Access::Execute {
+            command: "git push".into(),
+            cwd: cwd.clone(),
+            unconfined_reason: None,
+            hosts: Vec::new(),
+        };
         let edit = Access::Write { paths: vec![cwd.join("src/a.rs")] };
         for (rule, tool, access, fits) in [
             ("Bash(git *)", "Bash", &run, true),
@@ -1260,7 +1338,15 @@ mod tests {
         ] {
             let input = json!({});
             let mode = PermissionMode::Plan;
-            let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, agent_id: None };
+            let check = PermissionCheck {
+                tool,
+                input: &input,
+                access,
+                mode,
+                cwd: &cwd,
+                secrets: &[],
+                agent_id: None,
+            };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
         }
     }
@@ -1287,7 +1373,12 @@ mod tests {
             ("WebFetch(domain:a.example)", "echo 'unclosed", false),
         ] {
             let input = json!({});
-            let access = Access::Execute { command: line.into(), cwd: cwd.clone(), unconfined_reason: None };
+            let access = Access::Execute {
+                command: line.into(),
+                cwd: cwd.clone(),
+                unconfined_reason: None,
+                hosts: Vec::new(),
+            };
             for mode in [PermissionMode::Default, PermissionMode::Bypass] {
                 let check = PermissionCheck {
                     tool: "Bash",
@@ -1296,6 +1387,7 @@ mod tests {
                     mode,
                     cwd: &cwd,
                     agent_id: None,
+                    secrets: &[],
                 };
                 if desk.rules.rule_fits(rule, &check) != fits {
                     wrong.push(format!("{rule} for {line} in {mode:?}: not {fits}"));

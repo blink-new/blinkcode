@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     PermissionCheck, Verdict,
+    calls::masked,
     host::{AgentHost, PermissionQuestion},
 };
 
@@ -47,7 +48,8 @@ impl AgentHost {
             return Err(kept("These file changes need approval, and this run can't ask for it.", &asked));
         }
         let files: Vec<&Delivered> = asked.iter().map(|(file, _)| *file).collect();
-        let input = shown(&files);
+        // A command of a worker can have written the value of a secret into a file.
+        let input = masked(shown(&files), &self.shared.masker);
         let question = PermissionQuestion {
             call: &ToolCall { id: "swarm-apply".into(), name: "Write".into(), arguments: input.to_string() },
             input: &input,
@@ -55,6 +57,8 @@ impl AgentHost {
             reason: format!("The swarm would change these files. {}", reasons(&asked)),
             suggested_rule: None,
             destructive,
+            leaves_sandbox: false,
+            secret: None,
             by_mode: false,
         };
         // It has no turn that could be interrupted. A no ends it.

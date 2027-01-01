@@ -49,6 +49,7 @@ mod retry;
 mod review;
 mod rules;
 mod schedule;
+mod secrets;
 mod session;
 mod steps;
 mod swarm;
@@ -73,6 +74,7 @@ pub use ports::{
 pub use prompt::{Opening, SystemPrompt};
 pub use retry::RetryPolicy;
 pub use review::{ReviewOptions, ReviewWhen};
+pub use secrets::{Allowed, GivenSecret, KeptSecret, Safe, SecretInfo, SecretOptions, StartAgain};
 pub use session::{Agents, EarlierAgent, EarlierCommand, Resume, Session, SessionOptions};
 pub use swarm::SwarmSetup;
 

@@ -275,6 +275,11 @@ settings! {
         allowed_domains "allowedDomains": Vec<String> = Join, Trusted;
         /// Domains commands may never reach.
         denied_domains "deniedDomains": Vec<String> = Join, Anyone;
+        /// Let commands in the sandbox reach only `allowedDomains` and the hosts that your rules allow. Any other is
+        /// refused, and nobody is asked.
+        only_allowed "onlyAllowed": bool = TrueWins, Person;
+        /// The same with only the hosts that the company allows.
+        only_company "onlyCompany": bool = TrueWins, Company;
         /// Let commands open ports on this computer and connect to them.
         local "local": Option<bool> = FalseCloses, Trusted;
         /// Unix sockets commands may use.

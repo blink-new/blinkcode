@@ -39,6 +39,7 @@ use crate::{
     record::{rules_carried_in, server_of, words_in},
     retry::{Failures, Next, random, wait},
     review::{self, NoReview, REVIEW, ReviewWhen},
+    secrets::hide_in,
     unseen,
 };
 
@@ -257,7 +258,9 @@ impl Agent {
     /// Takes over an earlier conversation.
     pub fn resume(&mut self, messages: Vec<Message>, turn: u64) {
         self.opening_due = messages.is_empty();
-        for message in messages {
+        for mut message in messages {
+            // It can be from another program, or from before the person gave the secret.
+            self.hide(&mut message);
             if message.role == Role::User {
                 self.words.extend(words_in(&message));
                 self.rules.extend(rules_carried_in(&message));
@@ -872,6 +875,7 @@ impl Agent {
         let parts = self.before_the_words().into_iter().chain(prompt).collect();
         let mut message = Message { role: Role::User, parts };
         let begins_with_ours = self.opening_due && self.opening.is_some();
+        self.hide(&mut message);
         // Nothing is saved for it either, so a text that is cut names no file.
         fit_message(&mut message, begins_with_ours.into(), self.room_for_prompt(), &Unrecorded::default());
         let info = self.info();
@@ -885,6 +889,8 @@ impl Agent {
     /// and can open the file with all of it. Returns what the person should hear then.
     fn fit_prompt(&self, message: &mut Message) -> Option<String> {
         let begins_with_ours = self.opening_due && self.opening.is_some();
+        // What is too long is kept whole in a file, so secrets are taken out before that.
+        self.hide(message);
         let log = &*self.host.shared.parts.log;
         let texts = |message: &Message| message.words_of_person().map(str::len).sum::<usize>();
         let sent = texts(message);
@@ -900,7 +906,21 @@ impl Agent {
         })
     }
 
-    pub fn add(&mut self, message: Message) {
+    /// What is too long is kept whole in a file, so secrets are taken out before that.
+    fn fit(&self, message: &mut Message, skip: usize) -> usize {
+        self.hide(message);
+        fit_message(message, skip, self.room_for_unread(), &*self.host.shared.parts.log)
+    }
+
+    /// Files the person named, their own words and notes. Everything else was searched before.
+    fn hide(&self, message: &mut Message) {
+        if self.host.shared.masker.knows_of_commands() {
+            hide_in(message, &self.host.shared.masker);
+        }
+    }
+
+    pub fn add(&mut self, mut message: Message) {
+        self.hide(&mut message);
         let number = self.host.record(EventBody::MessageAdded { message: message.clone() });
         self.history.push(message, Some(number));
     }
@@ -1249,6 +1269,9 @@ impl Agent {
         if let Some(text) = lock(&self.host.stopped).take() {
             return Step::Stop(Stop::Hook(text));
         }
+        if let Some(message) = self.host.shared.secrets.why_it_ends() {
+            return Step::Stop(Stop::Failed { kind: ErrorKind::BadRequest, message, url: None });
+        }
         tries.held = 0;
         tries.unreadable = if done.all_unreadable { tries.unreadable + 1 } else { 0 };
         if tries.unreadable >= UNREADABLE_AGAIN {
@@ -1274,7 +1297,7 @@ impl Agent {
         let parts = results.into_iter().map(Part::ToolResult).collect();
         let mut message = Message { role: Role::Tool, parts };
         // Each has a size of its own that fits; all of them together may not.
-        fit_message(&mut message, 0, self.room_for_unread(), &*self.host.shared.parts.log);
+        self.fit(&mut message, 0);
         self.add(message);
     }
 

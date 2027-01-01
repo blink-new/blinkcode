@@ -20,11 +20,12 @@ use super::before;
 use super::{
     Failure, Ground, Switch, around, cash_desk, extensions, facts, failed,
     files::{ProjectFiles, Work},
+    hosts,
     parts::{Log, Models},
     payer::Payer,
     plan_model, prompt, rules,
     saved::undo_limits,
-    servers, stand_ins, start, swarm, tools,
+    secrets, servers, stand_ins, start, swarm, tools,
     walls::Held,
     who_pays::WhoPays,
 };
@@ -84,6 +85,7 @@ pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failu
     stand_ins::add(ground, draft).await;
     plan_model::add(ground, draft).await;
     cash_desk::add(ground, draft);
+    secrets::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
     tools::add(ground, draft);
@@ -117,7 +119,7 @@ impl Draft {
                 who_pays: Arc::clone(&who_pays),
                 stands_in_at_blink: Arc::clone(&stands_in_at_blink),
             }),
-            Arc::new(ground.trial.runner()),
+            Arc::new(hosts::Runner::new(ground.trial.runner(), Arc::clone(&ground.live))),
             Arc::new(ProjectFiles {
                 journal,
                 session: saved.writer.clone(),

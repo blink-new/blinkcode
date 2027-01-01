@@ -14,7 +14,8 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{CommandError, CommandOutput, LetGo, RunningCommand, Stream};
+use blinkcode_api::{CommandError, CommandOutput, LetGo, RunningCommand, Stream, Unreached};
+use blinkcode_protocol::Secret;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, unix::AsyncFd},
     net::unix::pipe,
@@ -27,7 +28,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::{folders::Temporary, guard::Ticket, spawn, system};
+use crate::{folders::Temporary, guard::Ticket, proxy::Pass, spawn, system};
 
 const CHUNK: usize = 64 * 1024;
 const CHUNKS_WAITING: usize = 16;
@@ -176,6 +177,8 @@ pub struct Running {
     walls: Option<system::Walls>,
     /// The temporary folder is there as long as a command may use it.
     temporary: Option<Arc<Temporary>>,
+    /// Its way through the proxy.
+    pass: Option<Pass>,
     /// It ends with us as long as this is there.
     ticket: Option<Ticket>,
 }
@@ -185,12 +188,13 @@ impl Running {
         shell: Child,
         ends: Ends,
         walls: Option<(system::Walls, Arc<Temporary>)>,
+        pass: Option<Pass>,
         ticket: Option<Ticket>,
     ) -> Self {
         let first = shell.id().and_then(|id| i32::try_from(id).ok()).unwrap_or_default();
         let (walls, temporary) = walls.unzip();
         let group = walls.as_ref().and_then(system::Walls::group).unwrap_or(first);
-        Self { shell, ends, group, gone: first == 0, walls, temporary, ticket }
+        Self { shell, ends, group, gone: first == 0, walls, temporary, pass, ticket }
     }
 
     /// The process groups that are ours.
@@ -233,6 +237,7 @@ impl Running {
     /// From now on dropping it ends nothing.
     fn stay(&mut self) {
         self.ticket = None;
+        self.pass.iter().for_each(Pass::end);
         self.ends.detached.store(true, Ordering::Release);
         if let Some(temporary) = &self.temporary {
             temporary.keep.store(true, Ordering::Release);
@@ -311,6 +316,7 @@ impl RunningCommand for Running {
                 .unwrap_or_else(|| self.signal(0) && self.has_living());
         self.gone = !alive;
         if self.gone {
+            self.pass.iter().for_each(Pass::end);
             self.ticket = None;
         }
         alive
@@ -318,6 +324,18 @@ impl RunningCommand for Running {
 
     fn detach(mut self: Box<Self>) {
         self.stay();
+    }
+
+    fn refused_hosts(&self) -> Vec<String> {
+        self.pass.as_ref().map(Pass::refused).unwrap_or_default()
+    }
+
+    fn unreached_hosts(&self) -> Vec<(String, Unreached)> {
+        self.pass.as_ref().map(Pass::unreached).unwrap_or_default()
+    }
+
+    fn own_secrets(&self) -> Vec<Secret> {
+        self.pass.as_ref().map(Pass::secrets).unwrap_or_default()
     }
 
     async fn let_go(mut self: Box<Self>) -> Option<LetGo> {

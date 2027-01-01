@@ -46,13 +46,16 @@ async fn a_yes_to_a_line_opens_no_closed_place_that_its_code_names() {
     for line in [
         format!("{code} ; ps aux | head -2"),
         format!("ps aux | head -2 ; {code}"),
-        format!("{code} && git ls-remote https://example.invalid/x"),
         "python3 -c 'import os; print(open(os.path.expanduser(\"~/.ssh/id_rsa\")).read())' ; ps aux | head -2".into(),
     ] {
         let (got, asked) = after_a_yes(&line, &[]).await;
         assert!(!got.contains(WORDS), "{line}\n{asked:?}\n{got}");
         assert!(got.contains("Run them one by one"), "{line}\n{asked:?}\n{got}");
     }
+    // A command that only wants a host stays in the sandbox, and so does the code: it runs, and finds the place closed.
+    let (got, asked) = after_a_yes(&format!("{code}; git ls-remote https://example.invalid/x"), &[]).await;
+    assert!(asked.len() == 1 && asked[0].contains("keeps that closed, also after a yes"), "{asked:?}");
+    assert!(!got.contains(WORDS) && got.contains("Error"), "{got}");
 }
 
 /// A rule lets `ps` out of the sandbox, and nothing else.

@@ -43,6 +43,8 @@ pub struct ToolOptions {
     pub formatters: Option<Arc<Formatters>>,
     /// What holds for programs that run by themselves after an edit.
     pub helpers: HoldHelpers,
+    /// Where programs are found for a command that leaves the sandbox by itself.
+    pub path_outside: PathOutside,
     /// What `Grep` and `Glob` leave out besides.
     pub passes_over: PassesOver,
     pub net: Net,
@@ -68,6 +70,7 @@ impl ToolOptions {
             language_servers: None,
             formatters: None,
             helpers: Arc::new(|_, _| None),
+            path_outside: Arc::new(|path| path.to_owned()),
             passes_over: Arc::new(|_, _| Box::new(|_| false)),
             net: Net::new(Settings::from_env()),
             local_pages: false,
@@ -121,6 +124,9 @@ pub enum Helper {
     /// Found in the project or on this computer.
     Found,
 }
+
+/// Gives a `PATH` without the folders that commands in the sandbox can write to.
+pub type PathOutside = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// Made for each search, from the real path of the folder it goes through and whether it shows what is in files.
 pub type PassesOver = Arc<dyn Fn(&Path, bool) -> Skips + Send + Sync>;

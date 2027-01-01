@@ -4,9 +4,12 @@
 
 use std::{sync::Arc, time::Instant};
 
-use blinkcode_api::{AgentRequest, CommandRunner, Confinement, SessionHost, Tool, ToolError, ToolOutput};
+use blinkcode_api::{
+    AgentRequest, CommandRunner, Confinement, SecretWish, SessionHost, Tool, ToolError, ToolOutput,
+};
 use blinkcode_protocol::{
-    EventBody, OwnCommand, OwnEnd, Question, Todo, ToolCall, ToolContent, ToolSpec, message::OWN_COMMAND,
+    EventBody, Masker, OwnCommand, OwnEnd, PermissionMode, Question, Todo, ToolCall, ToolContent, ToolSpec,
+    message::OWN_COMMAND,
 };
 use serde_json::json;
 use tokio::{sync::mpsc, task::spawn_blocking};
@@ -161,6 +164,44 @@ struct ForPerson(Arc<AgentHost>);
 
 #[async_trait::async_trait]
 impl SessionHost for ForPerson {
+    fn is_of_the_person(&self) -> bool {
+        true
+    }
+
+    fn masker(&self) -> Masker {
+        self.0.masker()
+    }
+
+    fn permission_mode(&self) -> PermissionMode {
+        self.0.permission_mode()
+    }
+
+    async fn request_secret(&self, wish: SecretWish) -> Result<ToolOutput, ToolError> {
+        self.0.request_secret(wish).await
+    }
+
+    async fn wait_for_tools(&self) -> bool {
+        self.0.wait_for_tools().await
+    }
+
+    fn outlives_the_answer(&self) -> bool {
+        self.0.outlives_the_answer()
+    }
+
+    fn exported(&self, name: &str) -> Option<String> {
+        self.0.exported(name)
+    }
+
+    /// It runs as in their own terminal, where nothing of a project is set, so there is nothing to tell them.
+    fn lost_outside(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// They see it run, so it isn't late.
+    fn background_left(&self, id: &str, title: &str) {
+        self.background_started(id, title);
+    }
+
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
         self.0.ask(questions).await
     }
