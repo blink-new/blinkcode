@@ -99,6 +99,28 @@ fn a_permission_comes_over_the_page() {
     assert!(screen.contains("rm -rf dist") && !screen.contains("Beside the work"), "{screen}");
 }
 
+/// Whoever pasted a long question came for the answer: it stands in the same window.
+#[test]
+fn a_long_question_leaves_room_for_its_answer() {
+    for size in [(80, 24), (120, 40)] {
+        let mut person = at_work();
+        person.size = size;
+        let question = (1..=30).map(|n| format!("line {n} of a log")).collect::<Vec<_>>().join("\n");
+        person.types("/btw ");
+        person.app.input(blinkcode_tui::Input::Paste(question));
+        person.press(Code::Enter);
+        let question = questions(&mut person).remove(0);
+        answers(&mut person, &question, "The disk is full.");
+        let screen = person.screen();
+        assert!(screen.contains("line 1 of") && screen.contains("line 3 of a log …"), "{size:?} {screen}");
+        assert!(!screen.contains("line 4 of") && screen.contains("The disk is full."), "{size:?} {screen}");
+    }
+    let mut person = at_work();
+    asks(&mut person, "/btw why?");
+    answers(&mut person, "why?", "So.");
+    assert!(!person.screen().contains('…'), "a short one is whole: {}", person.screen());
+}
+
 #[test]
 fn it_fits_every_window() {
     for size in [(200, 60), (80, 24), (60, 20), (40, 14), (20, 8), (5, 3), (1, 1)] {

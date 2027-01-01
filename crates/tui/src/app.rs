@@ -115,6 +115,8 @@ const BETWEEN_MS: u64 = 300;
 const FOLLOWS_MS: u64 = 1_000;
 /// Whoever wrote so short a time before a question came is most likely still writing.
 const STILL_WRITES_MS: u64 = 3_000;
+/// A turn with nothing but an answer that took less than this says nothing about its time.
+const A_MOMENT_MS: u64 = 1_000;
 
 /// What the program knows before the first event.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1490,9 +1492,9 @@ impl App {
         let now = self.now;
         self.transcript_of(None).end_live(now);
         let took = format::took(ms);
-        // One with nothing but the time would say again how long it took.
+        // One with nothing but the time would say again how long a failed one took, and nobody waited for a moment.
         let says_more = |receipt: &Receipt| {
-            outcome != TurnOutcome::Failed
+            outcome != TurnOutcome::Failed && ms >= A_MOMENT_MS
                 || crate::receipt::says_more(receipt)
                 || receipt.cost.is_some() && self.look.cost
         };

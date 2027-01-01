@@ -10,6 +10,8 @@ use crate::{
     text::wrap,
 };
 
+/// Rows of a long question over its answer.
+const MOST_OF_A_QUESTION: usize = 3;
 const NOTHING_YET: &str = "Ask something beside the work, as in /btw why is this file here?";
 
 #[derive(Debug)]
@@ -78,6 +80,13 @@ impl App {
         let (mut rows, none) = (Vec::new(), Line::default());
         for line in text::prose(beside.question.trim()).lines() {
             wrap(&Line::new(line, TEXT.bold()), width, &none, &none, &mut rows);
+        }
+        // People came for the answer, and know what they asked.
+        if rows.len() > MOST_OF_A_QUESTION {
+            rows.truncate(MOST_OF_A_QUESTION);
+            let last = rows.pop().map(|row| text::shorten(&row.text, width.saturating_sub(2)).into_owned());
+            let last = last.unwrap_or_default();
+            rows.push(Line::new(&format!("{} …", last.trim_end_matches([' ', '…'])), TEXT.bold()));
         }
         rows.push(Line::default());
         match (&mut aside.answer, &beside.answer) {

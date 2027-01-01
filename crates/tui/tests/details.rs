@@ -606,3 +606,19 @@ fn long_lines_of_an_own_command_are_not_cut() {
     assert!(words.iter().all(|word| screen.contains(word.as_str())) && screen.contains("end"), "{screen}");
     assert_eq!(screen.lines().filter(|row| row.contains("xxxx")).count(), 4, "{screen}");
 }
+
+/// Nobody waited for a turn that took a moment, so "12ms" below its answer says nothing.
+#[test]
+fn a_moment_is_no_time() {
+    for (ms, shown) in [(12, "12ms"), (999, "1.0s"), (1_000, "1.0s"), (61_000, "1m 01s")] {
+        let mut person = Person::with_agents(0);
+        person.size = (80, 24);
+        let files = json!({"changed": 0, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+        person.sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": "done", "duration_ms": ms}));
+        let screen = person.screen();
+        assert_eq!(screen.contains(shown), ms >= 1_000, "{ms}\n{screen}");
+    }
+}
