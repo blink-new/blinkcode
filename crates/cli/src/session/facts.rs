@@ -143,7 +143,8 @@ pub async fn repository(cwd: &Path, config: &Config) -> Option<String> {
     }
     let own = |line: &Option<String>| line.as_deref().unwrap_or(MADE_WITH).trim().to_owned();
     let (commit, pull_request) = (own(&attribution.commit), own(&attribution.pull_request));
-    let end = |what: &str, line: &str| format!("\nEnd {what} with this line: {line}");
+    let end =
+        |what: &str, line: &str| format!("\nEnd the {what} that you write yourself with this line: {line}");
     if commit == pull_request && !commit.is_empty() {
         text.push_str(&end("commit messages and pull requests", &commit));
     } else {

@@ -87,7 +87,7 @@ async fn the_words_about_commits_can_be_left_out() {
         let told = last_text(&stage.asked()[0]);
         assert!(told.contains("Git: "), "{told}");
         assert_eq!(told.contains("Latest commits"), is_usual, "{told}");
-        assert_eq!(told.contains("End commit messages"), is_usual, "{told}");
+        assert_eq!(told.contains("End the commit messages"), is_usual, "{told}");
     }
 }
 
