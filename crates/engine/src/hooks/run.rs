@@ -32,22 +32,11 @@ impl Done {
 }
 
 impl CommandLine {
-    fn command(&self) -> Command {
-        if let Some(args) = &self.args {
-            let mut command = Command::new(&self.command);
-            command.args(args);
-            return command;
-        }
-        let powershell = self.shell.as_deref().is_some_and(|shell| shell.eq_ignore_ascii_case("powershell"));
-        let (shell, options): (&str, &[&str]) = match self.shell.as_deref() {
-            _ if powershell => ("powershell", &["-NoProfile", "-NonInteractive", "-Command"]),
-            Some(shell) => (shell, &["-c"]),
-            None if cfg!(windows) => ("cmd", &["/C"]),
-            None => ("sh", &["-c"]),
-        };
-        let mut command = Command::new(shell);
-        command.args(options).arg(&self.command);
-        command
+    fn command(&self) -> std::io::Result<Command> {
+        let Some(args) = &self.args else { return Ok(self.shell.command(&self.command)?.into()) };
+        let mut command = Command::new(&self.command);
+        command.args(args);
+        Ok(command)
     }
 }
 
@@ -64,7 +53,7 @@ pub(super) async fn command(
     let env_file = new().ok();
     let env_path = env_file.as_ref().map(|file| file.path().to_owned());
     let start = move |line: CommandLine| {
-        let mut command = line.command();
+        let mut command = line.command()?;
         command.current_dir(cwd).env_clear().envs(env).envs(blinkcode_api::only_from_path());
         if let Some(path) = env_path {
             command.env("CLAUDE_ENV_FILE", path);

@@ -172,14 +172,14 @@ function fromTheFirst() {
   computer.done()
 }
 
-/** Both have the command `blinkcode`. npm lets only one have it, and the README says what to do. */
+/** Both have the command `blinkcode`. npm lets only one have it, and docs/start.md says what to do. */
 function fromOneNameToTheOther() {
   const computer = new Computer('names')
   computer.run(`npm install -g ${ALSO}@${now}`)
   assert.match(computer.run(`npm install -g ${MAIN}@${now}`, { code: 'fails' }), /EEXIST/)
   computer.works()
-  const readme = fs.readFileSync(path.join(here, '../../README.md'), 'utf8')
-  const line = readme.match(/`(npm uninstall -g @blinkdotnew\/blinkcode)`/)[1]
+  const page = fs.readFileSync(path.join(here, '../../docs/start.md'), 'utf8')
+  const line = page.match(/`(npm uninstall -g @blinkdotnew\/blinkcode)`/)[1]
   computer.run(line)
   computer.run(`npm install -g ${MAIN}@${now}`)
   computer.works()

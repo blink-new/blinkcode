@@ -46,6 +46,11 @@ impl Window {
         }
     }
 
+    /// Somebody is typing a key right now.
+    pub fn has_key(&self) -> bool {
+        self.door.has_key()
+    }
+
     /// A page that is only read. [`Self::ask`] works for it, too.
     pub fn show(&mut self, page: &Page) {
         self.door.show(page.shown.clone());

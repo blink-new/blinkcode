@@ -566,8 +566,13 @@ impl Permissions for Rules {
     /// that the person sees of them.
     fn advice(&self, mode: PermissionMode) -> Option<String> {
         let config = self.live.now();
+        // Nearly every session ends here. The rules wait for the trial of the sandbox, and the first request
+        // would wait for both.
+        if self.walls.usual.wide().is_empty() || self.mode(mode, &config) != PermissionMode::Bypass {
+            return None;
+        }
         let (_, walls) = self.engine_for(Arc::clone(&config));
-        let folder = walls.wide().first().filter(|_| self.mode(mode, &config) == PermissionMode::Bypass)?;
+        let folder = walls.wide().first()?;
         if !matches!(walls.held(mode, true), Held::Sandbox { may_leave: true }) {
             return None;
         }
@@ -1262,6 +1267,22 @@ mod tests {
             let mode = PermissionMode::Plan;
             let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, agent_id: None };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
+        }
+    }
+
+    /// The first request asks for it, and doesn't wait until the rules are there.
+    #[test]
+    fn a_session_in_a_project_gets_no_advice_and_waits_for_nothing() {
+        let desk = Desk::new(walls(), &json!({}));
+        for mode in [PermissionMode::Default, PermissionMode::Auto, PermissionMode::Bypass] {
+            // As long as somebody puts the rules together, nobody else gets them.
+            let at_work = desk.rules.now();
+            let (tell, told) = std::sync::mpsc::channel();
+            let rules = Arc::clone(&desk.rules);
+            std::thread::spawn(move || tell.send(rules.advice(mode)));
+            let said = told.recv_timeout(std::time::Duration::from_secs(20));
+            drop(at_work);
+            assert_eq!(said, Ok(None), "{mode:?}");
         }
     }
 

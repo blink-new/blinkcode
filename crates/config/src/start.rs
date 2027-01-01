@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use blinkcode_api::ScriptShell;
 use serde::Serialize;
 
 use crate::{
@@ -21,7 +22,7 @@ use crate::{
     jsonc::{Kind, Node},
     project::Project,
     pull_request::View,
-    runs::{self, Line, Runs, line_of_variable, lines_of_hook, lines_of_server},
+    runs::{self, Line, Runs, line_of_status, line_of_variable, lines_of_hook, lines_of_server},
     text::show_hidden,
     trust::{Folder, Trust, fingerprint},
 };
@@ -120,8 +121,8 @@ pub struct Program {
     /// `${TOKEN}` are not filled in.
     pub command: String,
     pub args: Option<Vec<String>>,
-    /// The line is written for PowerShell.
-    pub powershell: bool,
+    /// What runs the line of a hook or of the status line.
+    pub shell: ScriptShell,
     /// Variables its entry sets, as written.
     pub env: BTreeMap<String, String>,
     /// The folder it was cleared for.
@@ -181,7 +182,7 @@ impl Start<'_> {
         let line = |command: &str| Program {
             command: command.to_owned(),
             args: None,
-            powershell: false,
+            shell: ScriptShell::default(),
             env: BTreeMap::new(),
             folder: folder.to_owned(),
             cwd: None,
@@ -191,10 +192,10 @@ impl Start<'_> {
         match self {
             Self::Hook(hook) => {
                 let handler = &hook.handler;
-                let powershell = handler.shell.as_deref() == Some("powershell");
+                let shell = ScriptShell::of(handler.shell.as_deref());
                 handler.command.as_deref().map(|command| Program {
                     args: handler.args.clone(),
-                    powershell,
+                    shell,
                     ..line(command)
                 })
             }
@@ -330,7 +331,12 @@ impl Item {
     }
 
     pub fn of_line(name: &str, line: &str, origin: Origin) -> Self {
-        let lines = vec![Line { text: line.into(), ..Line::default() }];
+        let is_status = name == "statusLine";
+        let lines = vec![if is_status {
+            line_of_status(line)
+        } else {
+            Line { text: line.into(), ..Line::default() }
+        }];
         let kind = name.split('.').next().unwrap_or(name);
         Self { kind: kind.into(), name: name.into(), what: shown(&lines), origin, lines, ..Self::default() }
     }

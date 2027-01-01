@@ -639,7 +639,7 @@ impl App {
             return String::new();
         }
         let folder = self.command_folder.as_ref().map(|folder| {
-            let folder = text::exact(&folder.display().to_string()).into_owned();
+            let folder = text::exact_row(&folder.display().to_string()).into_owned();
             format!("Runs in {}", text::shorten_middle(&folder, width.saturating_sub(10)))
         });
         let away = (away > 0).then(|| format!("{away} more rows of it are above or below"));

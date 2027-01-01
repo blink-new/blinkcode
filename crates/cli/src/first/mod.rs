@@ -272,6 +272,9 @@ impl<'a> Asking<'a> {
                 done = &mut finish => {
                     let done = done?;
                     login::keep(here, &done)?;
+                    if window.has_key() {
+                        window.ask(&page::signed_in_meanwhile()).await;
+                    }
                     return Ok(Some(done));
                 }
                 did = window.ask(&page) => did,

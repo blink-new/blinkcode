@@ -12,7 +12,7 @@ use crate::{
     jsonc::{Kind, Member, Node, join_double},
     merge::{LOCKS, take, take_locks},
     origin::{Level, Origin, Problem, Severity},
-    runs::{Line, line_of_variable, lines_of_hook, lines_of_server},
+    runs::{Line, line_of_status, line_of_variable, lines_of_hook, lines_of_server},
     secrets::hide_secrets,
     settings::Settings,
     shape::{Choice, Field, Merge, Shape, Shaped, Who},
@@ -388,7 +388,7 @@ fn lines_in(key: &str, node: &Node) -> Vec<Line> {
         "env" => value.as_str().map(line_of_variable).into_iter().collect(),
         "statusLine" => {
             let command = value["command"].as_str().map(str::to_owned);
-            command.map(|text| Line { text, ..Line::default() }).into_iter().collect()
+            command.map(|text| line_of_status(&text)).into_iter().collect()
         }
         _ => Vec::new(),
     }
