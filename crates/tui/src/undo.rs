@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use blinkcode_protocol::{
     RewindPlan,
+    message::BROUGHT,
     report::{FileRewind, RewindAction},
 };
 
@@ -37,7 +38,8 @@ pub fn rows(
         }
     };
     let mut out = vec![Line::new(&title(plan), TEXT.bold())];
-    let prompt = text::prose(plan.prompt.trim()).replace('\n', " ");
+    // It is the beginning of what the model reads, with our marks around a paste.
+    let prompt = text::prose(plan.prompt.replace(BROUGHT.0, "").trim()).replace('\n', " ");
     out.push(Line::new(&text::shorten(&format!("Back to before “{prompt}"), width.saturating_sub(1)), SOFT));
     if let Some(line) = out.last_mut() {
         line.push("”", SOFT);

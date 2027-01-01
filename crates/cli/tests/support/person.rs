@@ -169,7 +169,7 @@ pub fn click(terminal: &Terminal, words: &str) {
 /// Until nothing of the turn arrives any more.
 #[track_caller]
 pub fn turn_ends(terminal: &Terminal) {
-    terminal.wait_until("the turn to end", |screen| !screen.contains("esc to stop")).unwrap();
+    terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
 }
 
 /// What the program put into the clipboard last, through the terminal, as it does over SSH.

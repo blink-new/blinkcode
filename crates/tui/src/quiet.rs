@@ -4,6 +4,9 @@
 
 /// Shorter pauses happen between two words of somebody who types.
 pub const QUIET_MS: u64 = 500;
+/// Who was in the middle of a sentence thinks for longer than that, and goes on with `2 files`. After this long
+/// they have seen that something else stands where they were writing.
+pub const WRITING_MS: u64 = 2_000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Quiet {
