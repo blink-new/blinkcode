@@ -651,6 +651,10 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
                     }
+                    Effect::Tip(crate::tips::News::Asks) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || inbox.system(Message::MayAsk(host.may_ask_for_star())));
+                    }
                     Effect::Tip(news) => {
                         let host = Arc::clone(&self.host);
                         self.saver.add(move || host.keep_tip(&news));
@@ -875,6 +879,10 @@ impl Window<'_> {
                     self.is_dirty = true;
                 }
                 Message::Tips(tips) => app.set_tips(tips),
+                Message::MayAsk(may) => {
+                    app.may_ask_for_star(may);
+                    self.is_dirty = true;
+                }
                 Message::News(news) => {
                     app.set_news(&news);
                     self.is_dirty = true;

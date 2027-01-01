@@ -32,6 +32,8 @@ pub enum Moment {
     /// A page or a question about the program itself.
     AsksAboutUs,
     LongTurn,
+    /// The last turn changed files, and a check of them passed.
+    WentWell,
     /// Some sessions in this project, and no instructions yet.
     NoInstructions,
     OthersOpen,
@@ -89,6 +91,13 @@ pub const TIPS: &[Tip] = &[
     tip("sessions", Moment::OthersOpen, "blinkcode agents lists all sessions that are open", "agents"),
 ];
 
+/// The one thing we ask for. It comes once in the life of the program on this computer.
+const STAR: Tip =
+    tip("star", Moment::WentWell, "Like Blink Code? Star it: github.com/blink-new/blinkcode", "star");
+/// Whoever is asked has opened it so often, this session included, and has been in this one for a minute.
+const KNOWS_US: u64 = 3;
+const SETTLED_MS: u64 = 60_000;
+
 /// So much of it stands in a window of 80 columns, behind the word `Tip`.
 #[cfg(test)]
 const MOST: usize = 60;
@@ -141,6 +150,8 @@ pub struct Known {
 /// What to keep for the next session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum News {
+    /// It would ask for a star. Say with [`Tips::may_ask`] whether that was never done before.
+    Asks,
     Shown(String),
     Used(String),
 }
@@ -165,14 +176,18 @@ pub struct Tips {
     /// The turn has had its tip.
     had_one: bool,
     in_session: u32,
+    /// Since when this session is on the screen.
+    began: u64,
+    /// Waits to hear whether it may ask for a star.
+    asks: bool,
     news: Vec<News>,
 }
 
 impl Tips {
-    /// Nothing is shown before this.
-    pub fn begin(&mut self, known: Known) {
+    /// Nothing is shown before this. `at` is the time now.
+    pub fn begin(&mut self, known: Known, at: u64) {
         let always = known.moments.iter().map(|moment| (*moment, u8::MAX)).collect();
-        *self = Self { known, happened: always, ..Self::default() };
+        *self = Self { known, happened: always, began: at, ..Self::default() };
     }
 
     pub fn happened(&mut self, moment: Moment) {
@@ -189,8 +204,13 @@ impl Tips {
         }
     }
 
+    /// The turn that has just ended changed files, and a check passed after that. It counts for the next turn only.
+    pub fn went_well(&mut self) {
+        self.happened.insert(Moment::WentWell, 1);
+    }
+
     pub fn turn_ends(&mut self) {
-        (self.now, self.had_one) = (None, false);
+        (self.now, self.had_one, self.asks) = (None, false, false);
         self.happened.retain(|_, turns| {
             *turns = if *turns == u8::MAX { u8::MAX } else { *turns - 1 };
             *turns > 0
@@ -199,7 +219,7 @@ impl Tips {
 
     /// Chooses one when a turn has run for `ran` and has none yet. `key` names the key of an action here, if there is
     /// one. `answers` is how many this session has had.
-    pub fn choose(&mut self, ran: u64, answers: usize, key: &dyn Fn(&str) -> Option<String>) {
+    pub fn choose(&mut self, at: u64, ran: u64, answers: usize, key: &dyn Fn(&str) -> Option<String>) {
         let is_new_here = self.known.sessions <= 1 && answers == 0;
         if self.had_one
             || ran < AFTER_MS
@@ -214,6 +234,16 @@ impl Tips {
         let now = ours
             .filter_map(|tip| Some((tip.id.to_owned(), "Tip".to_owned(), filled(tip.words, key)?)))
             .next();
+        let asks = self.happened.contains_key(&Moment::WentWell)
+            && self.known.sessions >= KNOWS_US
+            && at.saturating_sub(self.began) >= SETTLED_MS
+            && !self.known.only_own
+            && !self.known.tips.contains_key(STAR.id);
+        if now.is_none() && asks {
+            // Another window may be about to ask as well, so only one of them gets a yes.
+            (self.asks, self.had_one) = (true, true);
+            return self.news.push(News::Asks);
+        }
         self.now = now.or_else(|| self.own()).map(|(id, label, words)| Now {
             id,
             label,
@@ -222,6 +252,20 @@ impl Tips {
             is_counted: false,
         });
         self.had_one = self.now.is_some();
+    }
+
+    /// Whether this is the window that asks for a star. Either way nobody is asked again.
+    pub fn may_ask(&mut self, may: bool) {
+        self.known.tips.entry(STAR.id.to_owned()).or_default().used = true;
+        if std::mem::take(&mut self.asks) && may {
+            self.now = Some(Now {
+                id: STAR.id.to_owned(),
+                label: "Tip".to_owned(),
+                words: STAR.words.to_owned(),
+                since: None,
+                is_counted: false,
+            });
+        }
     }
 
     /// Of one's own tips that have rested the most urgent one, and of those the one that wasn't shown for longest.
@@ -282,12 +326,12 @@ mod tests {
 
     fn begun(sessions: u64) -> Tips {
         let mut tips = Tips::default();
-        tips.begin(Known { sessions, ..Known::default() });
+        tips.begin(Known { sessions, ..Known::default() }, 0);
         tips
     }
 
     fn chosen(tips: &mut Tips) -> Option<String> {
-        tips.choose(AFTER_MS, 1, &first_keys);
+        tips.choose(SETTLED_MS, AFTER_MS, 1, &first_keys);
         tips.now().map(|(_, words)| words.to_owned())
     }
 
@@ -325,7 +369,7 @@ mod tests {
             // A key that somebody has taken away.
             let mut tips = begun(5);
             tips.happened(tip.moment);
-            tips.choose(AFTER_MS, 1, &|_| None);
+            tips.choose(SETTLED_MS, AFTER_MS, 1, &|_| None);
             assert_eq!(tips.now().is_some(), !tip.words.contains('{'), "{}", tip.id);
         }
     }
@@ -347,9 +391,9 @@ mod tests {
     fn it_comes_late_in_a_turn_and_never_to_somebody_who_is_new() {
         let mut tips = begun(1);
         tips.happened(Moment::NearlyFull);
-        tips.choose(AFTER_MS, 0, &first_keys);
+        tips.choose(SETTLED_MS, AFTER_MS, 0, &first_keys);
         assert!(tips.now().is_none(), "the very first answer");
-        tips.choose(AFTER_MS - 1, 1, &first_keys);
+        tips.choose(SETTLED_MS, AFTER_MS - 1, 1, &first_keys);
         assert!(tips.now().is_none(), "too early");
         assert!(chosen(&mut tips).is_some());
         // Nobody has said yet what is known.
@@ -380,7 +424,7 @@ mod tests {
         let (mut past, mut seen) = (BTreeMap::new(), Vec::new());
         for session in 2..100 {
             let mut tips = Tips::default();
-            tips.begin(Known { sessions: session, tips: past, ..Known::default() });
+            tips.begin(Known { sessions: session, tips: past, ..Known::default() }, 0);
             tips.happened(Moment::NearlyFull);
             if chosen(&mut tips).is_some() {
                 seen.push(session);
@@ -418,7 +462,7 @@ mod tests {
         tips.happened(Moment::NearlyFull);
         (0..TURNS).for_each(|_| tips.turn_ends());
         assert_eq!(chosen(&mut tips), None);
-        tips.begin(Known { sessions: 5, moments: vec![Moment::NoInstructions], ..Known::default() });
+        tips.begin(Known { sessions: 5, moments: vec![Moment::NoInstructions], ..Known::default() }, 0);
         (0..9).for_each(|_| tips.turn_ends());
         assert!(chosen(&mut tips).is_some());
     }
@@ -441,7 +485,7 @@ mod tests {
         let mut tips = Tips::default();
         let (mut past, mut seen) = (BTreeMap::new(), Vec::new());
         for session in 5..10 {
-            tips.begin(Known { sessions: session, tips: past, ..known.clone() });
+            tips.begin(Known { sessions: session, tips: past, ..known.clone() }, 0);
             seen.extend(chosen(&mut tips));
             assert_eq!(tips.now().unwrap().0, "Team");
             tips.on_screen(true, 0);
@@ -449,8 +493,63 @@ mod tests {
             past = tips.known.tips.clone();
         }
         assert_eq!(seen, ["do c", "do a", "do b", "do a", "do c"]);
-        tips.begin(Known { only_own: true, ..known });
+        tips.begin(Known { only_own: true, ..known }, 0);
         tips.happened(Moment::NearlyFull);
         assert_eq!(chosen(&mut tips).as_deref(), Some("do c"));
+    }
+
+    /// Once in a life, for somebody who knows us, when things just went well.
+    #[test]
+    fn a_star_is_asked_for_once() {
+        let asks = |sessions, at, went_well: bool, past: &BTreeMap<String, Past>, only_own| {
+            let mut tips = Tips::default();
+            tips.begin(Known { sessions, tips: past.clone(), only_own, ..Known::default() }, 0);
+            if went_well {
+                tips.went_well();
+            }
+            tips.choose(at, AFTER_MS, 1, &first_keys);
+            (tips.take_news().contains(&News::Asks), tips)
+        };
+        let none = BTreeMap::new();
+        for (sessions, at, went_well, only_own) in [
+            (2, SETTLED_MS, true, false),
+            (3, SETTLED_MS - 1, true, false),
+            (3, SETTLED_MS, false, false),
+            (3, SETTLED_MS, true, true),
+        ] {
+            assert!(
+                !asks(sessions, at, went_well, &none, only_own).0,
+                "{sessions} {at} {went_well} {only_own}"
+            );
+        }
+        for may in [true, false] {
+            let (has_asked, mut tips) = asks(3, SETTLED_MS, true, &none, false);
+            assert!(has_asked && tips.now().is_none(), "first it hears whether it may");
+            tips.may_ask(may);
+            assert_eq!(tips.now().is_some_and(|(_, words)| words == STAR.words), may);
+            tips.turn_ends();
+            // Neither in this session nor in any later one.
+            tips.went_well();
+            tips.choose(SETTLED_MS * 9, AFTER_MS, 2, &first_keys);
+            assert!(tips.take_news().is_empty() && tips.now().is_none());
+            assert!(!asks(99, SETTLED_MS, true, &tips.known.tips, false).0);
+        }
+        assert!(text::width(STAR.words) <= MOST);
+        // The yes came after the turn. Then nobody sees it.
+        let (_, mut tips) = asks(3, SETTLED_MS, true, &none, false);
+        tips.turn_ends();
+        tips.may_ask(true);
+        assert!(tips.now().is_none());
+        // One turn later it is no news any more, and a tip that helps goes first.
+        let mut tips = begun(3);
+        tips.went_well();
+        tips.turn_ends();
+        tips.choose(SETTLED_MS, AFTER_MS, 1, &first_keys);
+        assert!(tips.take_news().is_empty());
+        let mut tips = begun(3);
+        tips.went_well();
+        tips.happened(Moment::NearlyFull);
+        tips.choose(SETTLED_MS, AFTER_MS, 1, &first_keys);
+        assert!(tips.now().is_some_and(|(_, words)| words.starts_with("/compact")));
     }
 }

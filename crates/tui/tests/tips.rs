@@ -5,7 +5,7 @@ mod support;
 
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{
-    App, Code, Effect, Look, Options,
+    App, Code, Effect, Input, Look, Mouse, MouseKind, Options,
     tips::{Known, Moment, News},
 };
 use serde_json::json;
@@ -146,7 +146,9 @@ fn what_happens_brings_its_tip() {
         ("/btw asks something while the work goes on", |person| person.waits(61_000)),
         ("/diff shows what this session has changed", |person| {
             person.turn_ends();
-            let files = blinkcode_tui::read_diff("--- a/one.rs\n+++ b/one.rs\n@@ -1 +1 @@\n-a\n+b\n");
+            let files = blinkcode_tui::read_diff(
+                "diff --git a/one.rs b/one.rs\n--- a/one.rs\n+++ b/one.rs\n@@ -1 +1 @@\n-a\n+b\n",
+            );
             person.app.set_work(files, 0);
             person.types("!git diff");
             person.press(Code::Enter);
@@ -261,6 +263,44 @@ fn what_is_kept_about_it() {
     person.app.set_tips(Known { sessions: 5, moments: vec![Moment::NoInstructions], ..Known::default() });
     person.waits(9_000);
     assert!(!person.screen().contains("Tip "));
+}
+
+fn went_well(person: &mut Person, files: u64, exit_code: i32) {
+    let files = json!({"changed": files, "created": 0, "deleted": 0, "lines_added": 1, "lines_removed": 0});
+    let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+    let checks = json!([{"command": "npm test", "exit_code": exit_code}]);
+    let receipt = json!({"checks": checks, "unproved": [], "files": files, "usage": usage});
+    person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+}
+
+/// The one thing we ask for: in the turn after one that changed files and passed its check, and never again.
+#[test]
+fn a_star_is_asked_for_when_things_went_well() {
+    for (files, exit_code, asks) in [(2, 0, true), (0, 0, false), (2, 1, false)] {
+        let mut person = at_work();
+        person.waits(50_000);
+        went_well(&mut person, files, exit_code);
+        next_turn(&mut person);
+        person.waits(6_000);
+        assert_eq!(news(&mut person).contains(&News::Asks), asks, "{files} {exit_code}");
+        person.app.may_ask_for_star(true);
+        let screen = person.screen();
+        assert_eq!(screen.contains("Star it: github.com/blink-new/blinkcode"), asks, "{screen}");
+        if asks {
+            let mut frame = blinkcode_tui::Screen::new(80, 24);
+            person.app.draw(&mut frame);
+            let row = screen.lines().position(|row| row.contains("Star it")).unwrap();
+            let col = screen.lines().nth(row).unwrap().find("github.com").unwrap();
+            for kind in [MouseKind::Press, MouseKind::Release] {
+                person.app.input(Input::Mouse(Mouse { kind, row, col }));
+            }
+            let opened = person.app.take_effects();
+            assert!(format!("{opened:?}").contains("https://github.com/blink-new/blinkcode"), "{opened:?}");
+            went_well(&mut person, files, exit_code);
+            next_turn(&mut person);
+            assert!(!news(&mut person).contains(&News::Asks) && !person.screen().contains("Star it"));
+        }
+    }
 }
 
 /// A word in the prompt stays where it was: the tip stands above it, in gray.

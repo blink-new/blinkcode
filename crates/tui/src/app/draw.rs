@@ -1125,7 +1125,16 @@ impl App {
             && let Some((label, words)) = self.tip_in_view()
         {
             let mut tip = Line::new(&text::shorten(label, 20), SOFT);
-            tip.push(&format!("   {words}"), SOFT);
+            tip.push("   ", SOFT);
+            let (before, address) = words.split_at(words.find("github.com/").unwrap_or(words.len()));
+            tip.push(before, SOFT);
+            let from = place.left + tip.width();
+            if !address.is_empty() && tip.width() + text::width(address) <= place.width {
+                let link = format!("https://{address}");
+                tip.push_link(address, SOFT.underline(), Some(link.as_str().into()));
+                let cols = from..from + text::width(address);
+                screen.areas.push(Area::new(row + 1, cols, Hit::Address(link)));
+            }
             if tip.width() <= place.width {
                 screen.put_line(place.left, row + 1, place.right, &tip);
                 self.tip_is_there.set(true);

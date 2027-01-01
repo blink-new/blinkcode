@@ -1,6 +1,9 @@
 //! What is known about tips from one session to the next, and those that somebody has written. It holds for all folders.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use blinkcode_config::{Config, OwnTip as Written, Paths};
 use blinkcode_store::{ListQuery, Store};
@@ -70,6 +73,7 @@ pub fn keep(news: &News) {
     let mut file = read();
     let sessions = file.sessions;
     match news {
+        News::Asks => {}
         News::Shown(id) => {
             let of = file.tips.entry(id.clone()).or_default();
             (of.shown, of.last_session) = (of.shown + 1, sessions);
@@ -77,6 +81,21 @@ pub fn keep(news: &News) {
         News::Used(id) => file.tips.entry(id.clone()).or_default().used = true,
     }
     write(&file);
+}
+
+/// Whether somebody may be asked for a star: once in the life of the program, and never where nobody looks.
+pub fn may_ask_for_star() -> bool {
+    let place = Paths::from_env().ok().map(|paths| paths.data.join("asked-for-a-star"));
+    let may = std::env::var_os("CI").is_none() && place.is_some_and(|place| is_first(&place));
+    let mut file = read();
+    file.tips.entry("star".to_owned()).or_default().used = true;
+    write(&file);
+    may
+}
+
+/// Only whoever makes this file gets a yes, so of all windows one. Where it can't be made nobody does.
+fn is_first(place: &Path) -> bool {
+    std::fs::File::create_new(place).is_ok()
 }
 
 /// What is so in this folder from the start.
@@ -155,6 +174,19 @@ fn made(tip: &Written, label: Option<&str>) -> Option<OwnTip> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Eight windows at the same moment, and then one more.
+    #[test]
+    fn one_window_asks_for_a_star() {
+        let folder = tempfile::tempdir().unwrap();
+        let place = folder.path().join("asked");
+        let windows = std::thread::scope(|scope| {
+            let all: Vec<_> = (0..8).map(|_| scope.spawn(|| is_first(&place))).collect();
+            all.into_iter().map(|one| one.join().unwrap()).filter(|may| *may).count()
+        });
+        assert_eq!((windows, is_first(&place)), (1, false));
+        assert!(!is_first(&folder.path().join("nowhere/asked")), "without a folder nobody is asked");
+    }
 
     #[test]
     fn what_somebody_wrote_is_made_harmless() {

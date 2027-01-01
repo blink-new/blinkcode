@@ -333,6 +333,10 @@ impl Host for Folder {
         tips::keep(news);
     }
 
+    fn may_ask_for_star(&self) -> bool {
+        tips::may_ask_for_star()
+    }
+
     fn unwanted(&self) -> u32 {
         unwanted::count()
     }

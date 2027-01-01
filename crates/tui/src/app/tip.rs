@@ -27,12 +27,19 @@ pub(super) struct Counted {
     /// The commands that run, by the id of their call.
     runs: HashMap<String, String>,
     models: usize,
+    /// This turn changed files, and a check passed after that.
+    went_well: bool,
 }
 
 impl App {
     /// What is known about tips from earlier sessions. Without it none is shown.
     pub fn set_tips(&mut self, known: Known) {
-        self.tips.begin(known);
+        self.tips.begin(known, self.now);
+    }
+
+    /// Whether the one that asks for a star may come: nobody was asked before, in no window.
+    pub fn may_ask_for_star(&mut self, may: bool) {
+        self.tips.may_ask(may);
     }
 
     /// What to keep about them.
@@ -63,7 +70,7 @@ impl App {
                 "send-now" => Some(self.key_for_now()),
                 _ => self.key_for(action),
             };
-            tips.choose(ran, self.meter.prompts, &key);
+            tips.choose(self.now, ran, self.meter.prompts, &key);
             self.tips = tips;
         }
     }
@@ -168,7 +175,18 @@ impl App {
             {
                 self.tips.happened(Moment::NearlyFull);
             }
-            EventBody::TurnFinished { .. } => self.tips.turn_ends(),
+            EventBody::TurnReceipt { receipt, .. } => {
+                let has_changed = receipt.files.changed + receipt.files.created + receipt.files.deleted > 0;
+                let has_passed =
+                    !receipt.checks.is_empty() && receipt.checks.iter().all(|check| check.exit_code == 0);
+                self.counted.went_well = has_changed && has_passed;
+            }
+            EventBody::TurnFinished { outcome, .. } => {
+                self.tips.turn_ends();
+                if std::mem::take(&mut self.counted.went_well) && *outcome == TurnOutcome::Done {
+                    self.tips.went_well();
+                }
+            }
             _ => {}
         }
     }

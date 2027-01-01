@@ -269,6 +269,11 @@ pub trait Host: Send + Sync {
 
     fn keep_tip(&self, _news: &crate::tips::News) {}
 
+    /// Whether the one tip that asks for a star may come now. Only one window ever hears a yes, once.
+    fn may_ask_for_star(&self) -> bool {
+        false
+    }
+
     /// How many guesses of the next prompt were not taken, one after the other, when a program ran here last.
     fn unwanted(&self) -> u32 {
         0
