@@ -11,6 +11,15 @@ use super::page::{Answer, Page};
 pub enum Did {
     Chose(Answer),
     Pasted(Secret),
+    /// A line that isn't empty.
+    Typed(String),
+    /// Of a list, by what they are called there.
+    Listed(Vec<String>),
+    /// None of a list, with those that were ticked and what was typed to look for it.
+    WantsAnother {
+        ticked: Vec<String>,
+        typed: String,
+    },
     WentBack,
 }
 
@@ -41,6 +50,9 @@ impl Window {
                     }
                 }
                 Some((_, Picked::Key(key))) => return Did::Pasted(key),
+                Some((_, Picked::Line(text))) => return Did::Typed(text),
+                Some((_, Picked::Several(all))) => return Did::Listed(all),
+                Some((_, Picked::Other { ticked, typed })) => return Did::WantsAnother { ticked, typed },
                 Some((_, Picked::Back)) | None => return Did::WentBack,
             }
         }

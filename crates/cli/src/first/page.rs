@@ -1,6 +1,7 @@
 //! What the first screen says and which answers it takes. How that looks is not decided here.
 
-use blinkcode_tui::{KeyHere, Way};
+use blinkcode_models::ModelInfo;
+use blinkcode_tui::{Entry, KeyHere, LineHere, ListHere, Way, count};
 
 use super::whose;
 
@@ -44,6 +45,14 @@ impl Page {
         self
     }
 
+    /// The answer is typed. `missing` is said to somebody who has typed nothing.
+    fn that_takes_a_line(question: impl Into<String>, hint: &str, starts_with: &str, missing: &str) -> Self {
+        let mut page = Self::new(question, []).after_another([]);
+        page.shown.line = Some(LineHere { hint: hint.into(), starts_with: starts_with.into() });
+        page.shown.in_short = missing.into();
+        page
+    }
+
     /// Esc goes back to the page before.
     fn after_another(mut self, hints: impl IntoIterator<Item = String>) -> Self {
         self.shown.hints = hints.into_iter().collect();
@@ -63,6 +72,15 @@ pub enum Answer {
     Provider(String),
     OtherProvider,
     Model(String),
+    Size(Size),
+}
+
+/// How much a model can read at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Size {
+    Known(u64),
+    Other,
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -186,6 +204,104 @@ pub fn whose_key(likely: &[&str], first_is_it: bool, length: usize) -> Page {
 pub fn which_model(title: &str, models: &[String]) -> Page {
     let ways = models.iter().map(|id| way(id, "", Answer::Model(id.clone())));
     Page::new(format!("Which model of {title}? /model changes it at any time."), ways).after_another([])
+}
+
+// ---- A server of one's own ----
+
+pub const NO_NUMBER: &str = "That is no number of tokens. Write it like 32k, 1M or 32768.";
+
+pub fn server_address(typed: &str) -> Page {
+    let missing = "Type the address of your server first";
+    let mut page =
+        Page::that_takes_a_line("Where is your server?", "http://localhost:8000/v1", typed, missing);
+    let what =
+        "Any server that speaks like OpenAI or Anthropic: vLLM, LiteLLM, SGLang, llama.cpp and others.";
+    page.shown.hints = vec![what.into()];
+    page
+}
+
+pub fn server_key(host: &str) -> Page {
+    let hint = "Paste it here. It shows as dots";
+    let sent = "It goes only to this address and into your keychain.";
+    Page::new(format!("{host} needs a key"), [])
+        .takes_a_key(None, hint, Vec::new())
+        .after_another([sent.to_owned()])
+}
+
+/// Under their makers, where there is more than one.
+pub fn server_models(all: &[&ModelInfo], ticked: &[String]) -> Page {
+    let makers: Vec<&str> = all.iter().map(|model| maker(&model.id)).collect();
+    let has_several = makers.iter().any(|maker| *maker != makers[0]);
+    let entry = |(model, maker): (&&ModelInfo, &&str)| Entry {
+        group: if has_several { (*maker).to_owned() } else { String::new() },
+        label: model.id.clone(),
+        detail: model.context_window.map(count).unwrap_or_default(),
+        value: model.id.clone(),
+        is_marked: ticked.contains(&model.id),
+    };
+    let mut entries: Vec<Entry> = all.iter().zip(&makers).map(entry).collect();
+    // What nobody knows the maker of stands below the others.
+    entries.sort_by_key(|entry| (entry.group == OTHERS, entry.group.clone()));
+    let mut page = Page::new("Which models do you want to use?", []).after_another([]);
+    let other = Some("Another one, by its id".into());
+    page.shown.list = Some(ListHere { entries, takes_several: true, other });
+    page
+}
+
+const OTHERS: &str = "Others";
+
+/// By the first part of its name, as makers and the people who serve their models write it.
+fn maker(id: &str) -> &'static str {
+    let small = id.to_lowercase();
+    let name = small.rsplit('/').next().unwrap_or_default();
+    let all: [(&str, &[&str]); 14] = [
+        ("Anthropic", &["claude"]),
+        ("OpenAI", &["gpt", "o1", "o3", "o4", "codex", "chatgpt"]),
+        ("Google", &["gemini", "gemma"]),
+        ("DeepSeek", &["deepseek"]),
+        ("Qwen", &["qwen", "qwq"]),
+        ("Moonshot", &["kimi", "moonshot"]),
+        ("Z.ai", &["glm"]),
+        ("MiniMax", &["minimax"]),
+        ("Meta", &["llama", "meta-llama", "muse"]),
+        ("Mistral", &["mistral", "mixtral", "devstral", "codestral", "magistral", "ministral"]),
+        ("xAI", &["grok"]),
+        ("Microsoft", &["phi"]),
+        ("NVIDIA", &["nemotron"]),
+        ("ByteDance", &["seed", "doubao"]),
+    ];
+    let is_of = |starts: &[&str]| starts.iter().any(|start| name.starts_with(start));
+    all.iter().find(|(_, starts)| is_of(starts)).map_or(OTHERS, |(maker, _)| maker)
+}
+
+pub fn model_id(typed: &str) -> Page {
+    let question = "What is the id of the model? Your server has it in its settings.";
+    Page::that_takes_a_line(question, "qwen3-coder-480b", typed, "Type the id of the model first")
+}
+
+pub fn model_size(id: &str) -> Page {
+    let known = [32_768, 131_072, 200_000, 1_000_000];
+    let names = ["32k", "128k", "200k", "1M"];
+    let known = names.iter().zip(known).map(|(name, size)| way(name, "", Answer::Size(Size::Known(size))));
+    let other = way("Another number", "", Answer::Size(Size::Other));
+    let unknown = way("I don't know", "", Answer::Size(Size::Unknown));
+    let mut page = Page::new(format!("How much can {id} read at once?"), known.chain([other, unknown]));
+    page = page.after_another([
+        "In tokens: the context window of the model. If you don't know it, Blink Code assumes 128k."
+            .to_owned(),
+    ]);
+    page
+}
+
+pub fn tokens(id: &str) -> Page {
+    let question = format!("How many tokens can {id} read at once?");
+    Page::that_takes_a_line(question, "32k", "", "Type a number such as 32k first")
+}
+
+pub fn server_name(typed: &str) -> Page {
+    let mut page = Page::that_takes_a_line("What should it be called?", "", typed, "Type a name first");
+    page.shown.hints = vec![format!("Its models are called {typed}:MODEL everywhere, such as in /model.")];
+    page
 }
 
 /// Nothing to choose: it goes on by itself.

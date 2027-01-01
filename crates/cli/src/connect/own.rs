@@ -1,0 +1,207 @@
+//! A server of one's own, and its lines under `providers` in the settings. Nothing is asked here, and nothing
+//! is written.
+
+use blinkcode_config::{Config, Edit, Protocol};
+use blinkcode_models::{Endpoint, Format, look::Seen};
+use serde_json::{Map, Value, json};
+use url::{Host, Url};
+
+/// What is known about it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Own {
+    /// What stands before the colon in `--model`.
+    pub name: String,
+    pub address: String,
+    /// Only for a server that doesn't speak Chat Completions, which is what we assume.
+    pub protocol: Option<Protocol>,
+    /// Only for one that wants its key in an unusual header.
+    pub key_header: Option<String>,
+    /// The variable with the key, for whoever keeps it there.
+    pub key_env: Option<String>,
+    /// Those the person wants. What the server says about them is asked each time.
+    pub models: Vec<Chosen>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chosen {
+    pub id: String,
+    /// Said by the person, where the server doesn't say it.
+    pub window: Option<u64>,
+}
+
+impl Own {
+    /// What a look at the address brought: where exactly it is, and what is unusual about it.
+    pub fn learn(&mut self, seen: &Seen, has_key: bool) {
+        let endpoint = &seen.endpoint;
+        let speaks =
+            |format: &Format| endpoint.formats.contains(format) || endpoint.urls.contains_key(format);
+        let format = [Format::Chat, Format::Responses, Format::Messages].into_iter().find(speaks);
+        let format = format.unwrap_or(Format::Chat);
+        self.address = endpoint
+            .urls
+            .get(&format)
+            .map_or(endpoint.base_url.as_str(), |url| {
+                let routes = ["/chat/completions", "/responses", "/messages"];
+                routes.iter().find_map(|route| url.strip_suffix(route)).unwrap_or(url)
+            })
+            .to_owned();
+        self.protocol = match format {
+            Format::Chat => None,
+            Format::Responses => Some(Protocol::Responses),
+            Format::Messages => Some(Protocol::Messages),
+        };
+        self.key_header = match (&endpoint.key_header, format) {
+            // The header of its maker is the usual one for Messages.
+            (Some(header), Format::Messages) if header == "x-api-key" => None,
+            (None, Format::Messages) if has_key => Some("Authorization".into()),
+            (header, _) => header.clone(),
+        };
+    }
+
+    /// The object behind its name.
+    pub fn entry(&self) -> Map<String, Value> {
+        let mut entry = Map::new();
+        let mut put =
+            |key: &str, value: Option<Value>| drop(value.and_then(|value| entry.insert(key.into(), value)));
+        put("name", Some(json!(self.name)));
+        put("baseUrl", Some(json!(self.address)));
+        put("protocol", self.protocol.map(|protocol| json!(protocol)));
+        put("keyHeader", self.key_header.as_ref().map(|header| json!(header)));
+        put("apiKeyEnv", self.key_env.as_ref().map(|variable| json!(variable)));
+        let models = self.models.iter().map(|Chosen { id, window }| {
+            let known = window.map_or_else(|| json!({}), |window| json!({ "contextWindow": window }));
+            (id.clone(), known)
+        });
+        put("models", (!self.models.is_empty()).then(|| Value::Object(models.collect())));
+        entry
+    }
+
+    pub fn edits(&self) -> Vec<Edit> {
+        let path = |key: &str| vec!["providers".to_owned(), self.name.clone(), key.to_owned()];
+        self.entry().into_iter().map(|(key, value)| Edit::Set(path(&key), value)).collect()
+    }
+}
+
+/// A name nobody here has yet: `llm` for `https://llm.example.com/v1`, `acme` for `https://api.acme.com`.
+pub fn name_for(address: &Url, config: &Config) -> String {
+    let wanted = wanted_name(address);
+    let is_taken = |name: &str| {
+        name == "blink" || Endpoint::preset(name).is_some() || config.settings().providers.contains_key(name)
+    };
+    let others = (2..).map(|number| format!("{wanted}-{number}"));
+    std::iter::once(wanted.clone()).chain(others).find(|name| !is_taken(name)).unwrap_or(wanted)
+}
+
+fn wanted_name(address: &Url) -> String {
+    let host = match address.host() {
+        Some(Host::Domain(name)) if name != "localhost" => name.to_lowercase(),
+        Some(Host::Domain(_)) | None => return "local".into(),
+        Some(Host::Ipv4(ip)) if ip.is_loopback() || ip.is_unspecified() => return "local".into(),
+        Some(Host::Ipv6(ip)) if ip.is_loopback() || ip.is_unspecified() => return "local".into(),
+        Some(_) => return "server".into(),
+    };
+    let labels: Vec<&str> = host.split('.').collect();
+    // Many servers are called that, and it says nothing.
+    let says_nothing = |label: &&&str| ["www", "api", "v1"].contains(*label);
+    let first = labels.iter().find(|label| !says_nothing(label)).unwrap_or(&"server");
+    let name: String = first.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let name = name.trim_matches('-');
+    if name.is_empty() { "server".into() } else { name.into() }
+}
+
+/// `32k`, `1M`, `32768`, `200,000`
+pub fn read_tokens(text: &str) -> Option<u64> {
+    let text = text.trim().to_lowercase().replace([',', '_', ' '], "");
+    let text = text.trim_end_matches("tokens");
+    let (number, times) = match text.char_indices().next_back()? {
+        (at, 'k') => (&text[..at], 1_000.0),
+        (at, 'm') => (&text[..at], 1_000_000.0),
+        _ => (text, 1.0),
+    };
+    let tokens = number.parse::<f64>().ok()? * times;
+    // Less than that holds not even the instructions.
+    (1_000.0..=100_000_000.0).contains(&tokens).then_some(tokens as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_comes_from_the_address() {
+        for (address, name) in [
+            ("https://llm.example.com/v1", "llm"),
+            ("https://api.acme.com", "acme"),
+            ("https://acme.com/v1", "acme"),
+            ("http://localhost:8000/v1", "local"),
+            ("http://127.0.0.1:8000", "local"),
+            ("http://[::1]:8000", "local"),
+            ("http://192.168.1.20:8080/v1", "server"),
+            ("http://gpu_box:8000", "gpu-box"),
+        ] {
+            assert_eq!(wanted_name(&address.parse().unwrap()), name, "{address}");
+        }
+    }
+
+    #[test]
+    fn only_what_is_unusual_stands_in_the_settings() {
+        let models = vec![
+            Chosen { id: "qwen3".into(), window: Some(32_768) },
+            Chosen { id: "a/b".into(), window: None },
+        ];
+        let mut own = Own {
+            name: "llm".into(),
+            address: "https://llm.example.com/v1".into(),
+            models,
+            ..Own::default()
+        };
+        let usual = json!({
+            "name": "llm", "baseUrl": "https://llm.example.com/v1",
+            "models": {"qwen3": {"contextWindow": 32768}, "a/b": {}},
+        });
+        assert_eq!(Value::Object(own.entry()), usual);
+
+        let mut seen = Seen {
+            endpoint: Endpoint::openai_compatible("", "https://llm.example.com/v1"),
+            address_changed: false,
+            known: None,
+            models: Vec::new(),
+            notes: Vec::new(),
+        };
+        own.learn(&seen, true);
+        assert_eq!(Value::Object(own.entry()), usual);
+        seen.endpoint.key_header = Some("x-api-key".into());
+        own.learn(&seen, true);
+        assert_eq!(own.entry()["keyHeader"], "x-api-key");
+        // One that speaks Messages alone, in the place where several makers keep it.
+        seen.endpoint = Endpoint { formats: Vec::new(), ..seen.endpoint };
+        seen.endpoint.urls.insert(Format::Messages, "https://llm.example.com/anthropic/v1/messages".into());
+        own.learn(&seen, true);
+        let entry = own.entry();
+        assert_eq!(
+            (&entry["baseUrl"], &entry["protocol"]),
+            (&json!("https://llm.example.com/anthropic/v1"), &json!("messages"))
+        );
+        assert!(!entry.contains_key("keyHeader"), "it is the usual one there");
+        seen.endpoint.key_header = None;
+        own.learn(&seen, true);
+        assert_eq!(own.entry()["keyHeader"], "Authorization");
+    }
+
+    #[test]
+    fn a_size_is_read_as_people_write_it() {
+        for (text, tokens) in [
+            ("32k", Some(32_000)),
+            ("1M", Some(1_000_000)),
+            ("1.5m", Some(1_500_000)),
+            ("32768", Some(32_768)),
+            ("200,000 tokens", Some(200_000)),
+            ("12", None),
+            ("many", None),
+            ("-5k", None),
+            ("", None),
+        ] {
+            assert_eq!(read_tokens(text), tokens, "{text}");
+        }
+    }
+}

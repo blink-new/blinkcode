@@ -1,0 +1,263 @@
+//! `blinkcode connect`: models of a server of one's own. At a terminal it asks on pages, and with a name or a
+//! model in the command it asks nobody.
+
+pub mod own;
+
+use std::io::{IsTerminal, stderr, stdin, stdout};
+
+use blinkcode_account::{ProviderKeyError, ProviderKeys, usual_variable};
+use blinkcode_config::{Edit, Level};
+use blinkcode_models::{
+    Endpoint,
+    look::{Asked, Kind, Trouble, look_at, read_address},
+};
+use blinkcode_net::Net;
+use serde_json::json;
+
+use crate::{
+    account::{self, Failure, Here},
+    exit::Exit,
+    first, interactive, out, provider_key,
+};
+use own::{Chosen, Own, name_for, read_tokens};
+
+const EXAMPLES: &str = "Examples:
+  blinkcode connect                               Asks where your server is
+  blinkcode connect localhost:8000                Any server that speaks like OpenAI or Anthropic
+  printenv KEY | blinkcode connect https://llm.example.com --name llm --model qwen3 --with-key
+  blinkcode connect --remove llm                  Forgets it, and its key";
+
+#[derive(clap::Args)]
+#[command(after_help = EXAMPLES)]
+pub struct Arguments {
+    /// The address of your server, such as `https://llm.example.com/v1`
+    #[arg(value_name = "ADDRESS")]
+    address: Option<String>,
+    /// What to call it, for `--model NAME:MODEL`
+    #[arg(long, value_name = "NAME", requires = "address")]
+    name: Option<String>,
+    /// Use this model of it. Write it again for each further one
+    #[arg(long, value_name = "MODEL", requires = "address")]
+    model: Vec<String>,
+    /// How much these models can read at once, such as `32k`, where the server doesn't say it
+    #[arg(long, value_name = "TOKENS", requires = "model", value_parser = tokens)]
+    context: Option<u64>,
+    /// Read the key from standard input
+    #[arg(long, requires = "address")]
+    with_key: bool,
+    /// The variable that holds the key, when it isn't to be saved
+    #[arg(long, value_name = "VARIABLE", requires = "address", conflicts_with = "with_key")]
+    key_env: Option<String>,
+    /// Save the key in a file only you can read, for a computer without a keychain
+    #[arg(long, requires = "with_key")]
+    save_in_file: bool,
+    /// Take a server out of your settings, and forget its key
+    #[arg(long, value_name = "NAME", conflicts_with = "address")]
+    remove: Option<String>,
+}
+
+fn tokens(text: &str) -> Result<u64, String> {
+    read_tokens(text).ok_or_else(|| "write it like 32k, 1M or 32768".into())
+}
+
+pub fn run(arguments: Arguments) -> Exit {
+    let can_ask = stdin().is_terminal() && stdout().is_terminal() && stderr().is_terminal();
+    let is_said = arguments.name.is_some() || !arguments.model.is_empty() || arguments.key_env.is_some();
+    account::run(|here| async move {
+        if let Some(name) = &arguments.remove {
+            return remove(&here, name).await;
+        }
+        match &arguments.address {
+            Some(address) if is_said || arguments.with_key || !can_ask => {
+                without_questions(&here, address, &arguments).await
+            }
+            None if !can_ask => {
+                let words = "Name the address of your server: blinkcode connect https://llm.example.com/v1";
+                Err(Failure::new(words, Exit::Usage))
+            }
+            address => on_pages(&here, address.clone()).await,
+        }
+    })
+}
+
+async fn on_pages(here: &Here, address: Option<String>) -> Result<Exit, Failure> {
+    let folder = std::env::current_dir()?;
+    let Some(model) = first::connect_server(here, &interactive::entrance(&folder), address).await? else {
+        out::note("Nothing was changed.");
+        return Ok(Exit::Failed);
+    };
+    begin_with(here, &model)?;
+    Ok(Exit::Done)
+}
+
+/// New sessions start with it only where nobody has chosen another one.
+fn begin_with(here: &Here, model: &str) -> Result<(), Failure> {
+    if here.config.settings().model.is_none() && here.is_signed_out() {
+        here.config.write(Level::User, &[Edit::Set(vec!["model".into()], json!(model))])?;
+        out::line(&format!("New sessions use {}. /model changes it at any time.", shown(model)));
+    } else {
+        out::line(&format!("To use it: blinkcode --model {}", shown(model)));
+    }
+    Ok(())
+}
+
+/// Names of models come from a server that nobody knows.
+pub fn shown(text: &str) -> String {
+    blinkcode_tui::exact(text).into_owned()
+}
+
+async fn without_questions(here: &Here, address: &str, arguments: &Arguments) -> Result<Exit, Failure> {
+    let wrong = |trouble: Trouble| Failure::new(trouble.message, Exit::Usage);
+    let url = read_address(address).map_err(wrong)?;
+    let name = arguments.name.clone().unwrap_or_else(|| name_for(&url, &here.config));
+    may_be_called(here, &name).map_err(|words| Failure::new(words, Exit::Usage))?;
+    // Before anything is sent.
+    here.config.policy().provider(&name)?;
+    let variable = arguments.key_env.clone();
+    let key = match &variable {
+        _ if arguments.with_key => Some(provider_key::from_input()?),
+        Some(name) => {
+            let key = here.environment.get(name).and_then(provider_key::one_word);
+            Some(key.ok_or_else(|| Failure::new(format!("{name} isn't set."), Exit::SignIn))?)
+        }
+        None => None,
+    };
+    if key.as_ref().is_some_and(|key| key.expose().starts_with("blnk_")) {
+        return Err(ProviderKeyError::BlinkKey(name).into());
+    }
+    let asked = Asked {
+        key: key.clone(),
+        key_header: None,
+        headers: Default::default(),
+        query: url.query_pairs().into_owned().collect(),
+        base_url: url,
+        format: None,
+    };
+    let seen = look_at(&asked, &Net::new(blinkcode_net::Settings::from_env())).await;
+    let seen = seen.map_err(|trouble| {
+        let more = match trouble.kind {
+            Kind::NeedsKey => {
+                format!("\nprintenv KEY | blinkcode connect {address} --name {name} --with-key")
+            }
+            _ => String::new(),
+        };
+        let exit = match trouble.kind {
+            Kind::NeedsKey | Kind::WrongKey => Exit::SignIn,
+            Kind::NoAddress => Exit::Usage,
+            _ => Exit::Unavailable,
+        };
+        Failure::new(format!("{}{more}\nNothing was changed.", trouble.message), exit)
+    })?;
+    let listed: Vec<&str> = seen.models.iter().map(|model| model.id.as_str()).collect();
+    if arguments.model.is_empty() {
+        let words = match &listed[..] {
+            [] => "It doesn't say which models it has. Name one with --model".to_owned(),
+            all => format!("Choose with --model: {}", shown(&all.join(", "))),
+        };
+        return Err(Failure::new(format!("{words}\nNothing was changed."), Exit::Usage));
+    }
+    let models = arguments.model.iter().map(|id| Chosen { id: id.clone(), window: arguments.context });
+    let mut own = Own { name: name.clone(), key_env: variable, models: models.collect(), ..Own::default() };
+    own.learn(&seen, key.is_some());
+    let place = save(here, &own, key.filter(|_| arguments.with_key), arguments.save_in_file).await?;
+    out::line(&connected(&own, place));
+    for model in own.models.iter().filter(|model| !listed.is_empty() && !listed.contains(&model.id.as_str()))
+    {
+        out::note(&format!("{} isn't in its list of models.", shown(&model.id)));
+    }
+    begin_with(here, &format!("{name}:{}", own.models[0].id))?;
+    Ok(Exit::Done)
+}
+
+/// Where the key of a server is now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kept {
+    NoKey,
+    Keychain,
+    File,
+    /// This computer has no keychain, and it is gone with the program.
+    UntilTheEnd,
+}
+
+/// The key first: an address in the settings whose key is lost would only bring refusals.
+pub async fn save(
+    here: &Here,
+    own: &Own,
+    key: Option<blinkcode_protocol::Secret>,
+    in_file: bool,
+) -> Result<Kept, Failure> {
+    let kept = match &key {
+        None => Kept::NoKey,
+        Some(key) => provider_key::keep_for(here, &own.name, key, in_file).await?,
+    };
+    if let Err(error) = here.config.write(Level::User, &own.edits()) {
+        if matches!(kept, Kept::Keychain | Kept::File) {
+            // What can't be taken back was never kept.
+            let _ = provider_key::drop_kept(here, &own.name).await;
+        }
+        return Err(error.into());
+    }
+    Ok(kept)
+}
+
+/// What is said once it is saved.
+pub fn connected(own: &Own, kept: Kept) -> String {
+    let name = &own.name;
+    let key = match kept {
+        Kept::NoKey => ".".into(),
+        Kept::Keychain => ", its key in your keychain.".into(),
+        Kept::File => ", its key in a file only you can read.".into(),
+        Kept::UntilTheEnd => format!(
+            ". This computer has no keychain, so its key counts until you leave. To keep it: blinkcode login {name} \
+             --save-in-file"
+        ),
+    };
+    format!("{name} is connected. It is saved in your settings{key}")
+}
+
+pub fn may_be_called(here: &Here, name: &str) -> Result<(), String> {
+    ProviderKeys::check_name(name)
+        .map_err(|_| "Use letters, digits, - and _ for the name, without spaces.".to_owned())?;
+    if name == "blink" || Endpoint::preset(name).is_some() {
+        return Err(format!("{name} is the name of a provider. Choose another one."));
+    }
+    if here.config.settings().providers.contains_key(name) {
+        return Err(format!("You have a server called {name} already. Choose another name."));
+    }
+    here.config.policy().provider(name).map_err(|refused| refused.to_string())
+}
+
+async fn remove(here: &Here, name: &str) -> Result<Exit, Failure> {
+    let Some(own) = here.config.settings().providers.get(name) else {
+        let names: Vec<&str> = here.config.settings().providers.keys().map(String::as_str).collect();
+        let words = match &names[..] {
+            [] => format!("There is no server called {name}. You have connected none."),
+            all => format!("There is no server called {name}. You have: {}.", all.join(", ")),
+        };
+        return Err(Failure::new(words, Exit::Usage));
+    };
+    let has_variable = own.api_key_env.is_some() || own.api_key_helper.is_some();
+    // A session that starts with a model of it could not begin any more.
+    let is_of_it = |model: &str| model.split_once(':').is_some_and(|(provider, _)| provider == name);
+    let was_usual = here.config.settings().model.as_deref().is_some_and(is_of_it);
+    let mut edits = vec![Edit::Remove(vec!["providers".into(), name.into()])];
+    if was_usual {
+        edits.push(Edit::Remove(vec!["model".into()]));
+    }
+    let after = here.config.write(Level::User, &edits)?;
+    if after.settings().providers.contains_key(name) {
+        let words = format!("{name} is also set in a file that can't be changed from here.");
+        return Err(Failure::new(words, Exit::Failed));
+    }
+    // Without a keychain there was no key either.
+    let is_gone = provider_key::drop_kept(here, name).await.is_ok();
+    let key = if has_variable || !is_gone { "" } else { ", and its key from this computer" };
+    out::line(&format!("Removed {name} from your settings{key}."));
+    if !has_variable && here.environment.get(&usual_variable(name)).is_some() {
+        out::note(&format!("{} is still set.", usual_variable(name)));
+    }
+    if was_usual {
+        out::note("New sessions started with a model of it. They start with our choice again.");
+    }
+    Ok(Exit::Done)
+}

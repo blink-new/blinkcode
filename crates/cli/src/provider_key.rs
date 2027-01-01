@@ -17,6 +17,7 @@ use url::Url;
 
 use crate::{
     account::{Failure, Here},
+    connect::Kept,
     exit::Exit,
     first, out,
     provider_check::{models_with, to_begin},
@@ -54,6 +55,32 @@ pub fn of_this_run(provider: &str) -> Option<Secret> {
 
 pub async fn keep(here: &Here, provider: &str, key: &Secret) -> Result<(), ProviderKeyError> {
     keys(here).save_in_keychain(provider, key).await
+}
+
+/// The key of a server that somebody connects. Without a keychain it counts until the program ends: it never goes into
+/// a file by itself.
+pub async fn keep_for(
+    here: &Here,
+    provider: &str,
+    key: &Secret,
+    in_file: bool,
+) -> Result<Kept, ProviderKeyError> {
+    if in_file {
+        return keys(here).save_in_file(provider, key).map(|()| Kept::File);
+    }
+    match keep(here, provider, key).await {
+        Ok(()) => Ok(Kept::Keychain),
+        Err(ProviderKeyError::Keychain(_) | ProviderKeyError::NotKept) => {
+            use_in_this_run(provider, key.clone());
+            Ok(Kept::UntilTheEnd)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Without a word.
+pub async fn drop_kept(here: &Here, provider: &str) -> Result<(), ProviderKeyError> {
+    keys(here).forget(provider).await
 }
 
 fn keys(here: &Here) -> ProviderKeys {
@@ -277,7 +304,7 @@ pub async fn forget(here: &Here, provider: &str) -> Result<Exit, Failure> {
     Ok(Exit::Done)
 }
 
-fn from_input() -> Result<Secret, Failure> {
+pub fn from_input() -> Result<Secret, Failure> {
     let mut text = String::new();
     io::stdin().take(64 * 1024).read_to_string(&mut text)?;
     one_word(&text).ok_or_else(|| Failure::new(NOT_A_KEY, Exit::Failed))

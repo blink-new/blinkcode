@@ -41,7 +41,6 @@ mod own_theme;
 mod page;
 mod pages;
 mod payer;
-#[allow(dead_code, reason = "the view for providers is its first user")]
 mod pick;
 pub mod picture;
 mod plain;
@@ -83,6 +82,7 @@ pub use look::foot::mode_name;
 pub use names::is_usual as is_usual_file;
 pub use own_theme::ThemeFile;
 pub use payer::{Answer, Help, SignedIn};
+pub use pick::Entry;
 pub use plain::run_plain;
 pub use rules_page::{RuleDoes, RuleOrder, RulePlace, RuleRow, RuleTrouble};
 pub use screen::{Abilities, Screen};

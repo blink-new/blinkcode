@@ -2,6 +2,7 @@
 //! asks for one of them, and so does a session that gets no answer any more.
 
 mod page;
+mod server;
 mod whose;
 mod window;
 
@@ -85,6 +86,15 @@ pub fn other_model(is_local: bool, entrance: &Entrance) -> Result<Option<String>
     });
     runtime.shutdown_background();
     result.map_err(|failure| failure.words)
+}
+
+/// The pages for a server of one's own, in a shell. `None` when the person went back.
+pub async fn connect_server(
+    here: &Here,
+    entrance: &Entrance,
+    address: Option<String>,
+) -> Result<Option<String>, Failure> {
+    Asking::new(here, entrance).await?.server(address).await
 }
 
 /// The three ways in words, for a run that nobody can be asked in.
