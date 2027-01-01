@@ -481,3 +481,32 @@ fn a_failed_turn_says_its_time_once() {
     let screen = after(1);
     assert!(screen.contains("Failed after 2.0s") && screen.contains("1 changed"), "{screen}");
 }
+
+/// 4P40: an edit that didn't fit and did at the second try is no fault any more. One that failed for good stays red.
+#[test]
+fn an_edit_that_was_tried_again_is_not_red() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 40);
+    let edits = |person: &mut Person, id: &str, file: &str, fits: bool| {
+        let call = json!({"id": id, "name": "Edit", "arguments": "{}"});
+        let access = json!({"kind": "write", "paths": [file]});
+        person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": file}));
+        let said = if fits { "Changed." } else { "old_string is in the file 2 times" };
+        let result = json!({"call_id": id, "is_error": !fits, "content": [{"type": "text", "text": said}]});
+        let display = json!({"path": file, "diff": "@@ -1 +1 @@\n-one\n+two\n"});
+        let mut finished =
+            json!({"type": "tool_finished", "call_id": id, "result": result, "duration_ms": 5});
+        if fits {
+            finished["display"] = display;
+        }
+        person.sees(None, finished);
+        person.screen()
+    };
+    let screen = edits(&mut person, "a", "cart.js", false);
+    assert!(screen.contains("failed") && screen.contains("old_string"), "{screen}");
+    edits(&mut person, "b", "other.js", false);
+    let screen = edits(&mut person, "c", "cart.js", true);
+    assert!(screen.contains("tried again"), "{screen}");
+    assert_eq!(screen.matches("old_string").count(), 1, "the other one didn't work: {screen}");
+    assert_eq!(screen.matches("failed").count(), 1, "{screen}");
+}

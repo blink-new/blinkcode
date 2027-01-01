@@ -963,10 +963,30 @@ impl Transcript {
             let before = tool.detail.size();
             tool.finish(result, ms, display);
             let after = tool.detail.size();
+            let done = (tool.state == State::Done && matches!(tool.detail, Detail::Diff(_)))
+                .then(|| (tool.verb.clone(), tool.object.clone()));
             item.rows = None;
             self.output.0 = (self.output.0 + after).saturating_sub(before);
+            if let Some((verb, file)) = done {
+                self.was_tried_again(&verb, &file);
+            }
         }
         self.forget_old_output();
+    }
+
+    /// A change that didn't fit and then did is no fault any more, so the first try isn't red and folds.
+    fn was_tried_again(&mut self, verb: &str, file: &str) {
+        let of_this_turn =
+            self.items.iter_mut().rev().take_while(|item| !matches!(item.body, Body::Prompt { .. }));
+        for item in of_this_turn {
+            if let Body::Tool(tool) = &mut item.body
+                && tool.state == State::Failed
+                && (&*tool.verb, &*tool.object) == (verb, file)
+                && tool.refused.is_none()
+            {
+                (tool.state, tool.result, item.rows) = (State::Done, Line::new("tried again", SOFT), None);
+            }
+        }
     }
 
     /// The file of an output isn't there any more, so its row promises less.
