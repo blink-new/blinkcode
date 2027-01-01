@@ -5,38 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
-  hang:
+  ways:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        how: [exit, terminate]
     steps:
       - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with: { save-if: false }
-      - name: Tools that look into processes
-        shell: pwsh
-        run: |
-          Invoke-WebRequest https://live.sysinternals.com/handle64.exe -OutFile "$env:RUNNER_TEMP\handle64.exe"
-          Test-Path "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
-      - run: cargo build --locked -p blinkcode-mcp --examples
-      - run: cargo test --locked -p blinkcode --test tool_list --no-run
-      - name: Many times, several at once
-        shell: bash
-        run: |
-          exe=$(find target/debug -name 'tool_list-*.exe' | head -1); echo "$exe"; exe="$PWD/$exe"
-          mkdir -p logs; root="$PWD"; cd crates/cli
-          for worker in 1 2 3 4 5 6; do
-            ( for turn in $(seq 1 50); do
-                log="$root/logs/$worker-$turn.txt"
-                "$exe" --exact many_servers_add_little_to_the_first_request --nocapture > "$log" 2>&1 && rm "$log"
-              done ) &
-          done
-          wait
-          cd "$root"; echo "RESULT $(ls logs | wc -l) of 300 failed"
-          for log in $(ls logs | head -4); do echo "======== $log"; cut -c1-260 "logs/$log" | head -900; done
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: "logs-${{ matrix.part }}", path: logs, if-no-files-found: ignore }
+      - run: cargo build --release --manifest-path trial/Cargo.toml
+      - run: trial/target/release/trial.exe many ${{ matrix.how }} 2000
