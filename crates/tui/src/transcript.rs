@@ -510,7 +510,13 @@ impl Transcript {
 
     /// Files came back. Many of them are counted up in front of the person's eyes.
     pub fn files_are_back(&mut self, count: u64, now: u64) {
-        self.add(Body::Counted { count, since: now });
+        self.add(match count {
+            0 => Body::Note {
+                text: "Back to before that prompt   /redo returns to where you were".to_owned(),
+                style: SOFT,
+            },
+            _ => Body::Counted { count, since: now },
+        });
     }
 
     /// The answer that was streaming broke off, and will be written again from the start.
