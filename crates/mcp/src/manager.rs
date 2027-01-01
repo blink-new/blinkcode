@@ -39,6 +39,9 @@ pub struct Options {
     /// Where `${NAME}` in an entry comes from. A server that is a program gets only what its
     /// entry names, and what every program needs, such as `PATH`.
     pub environment: BTreeMap<String, String>,
+    /// More variables for every server that is a program, and for a command that prints headers.
+    /// What an entry says itself counts more, and `${NAME}` doesn't look here.
+    pub variables: BTreeMap<String, String>,
     /// Keeps what servers offered last time.
     pub data_dir: PathBuf,
     /// Where results go that are too large for the model. The tools that read files must be allowed
@@ -75,6 +78,7 @@ impl Options {
             client: ("Blink Code".into(), env!("CARGO_PKG_VERSION").into()),
             roots: Vec::new(),
             environment: std::env::vars_os().map(|(name, value)| (text(name), text(value))).collect(),
+            variables: BTreeMap::new(),
             data_dir,
             results: None,
             // The first start of many downloads them.
@@ -133,6 +137,7 @@ impl Mcp {
             host,
             variables: Arc::new(Variables {
                 environment: options.environment,
+                added: options.variables,
                 project: options.roots.first().cloned(),
                 keys: BTreeMap::new(),
             }),

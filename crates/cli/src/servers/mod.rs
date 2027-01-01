@@ -24,6 +24,8 @@ use blinkcode_mcp::{
 pub use live::Servers;
 use serde_json::Value;
 
+use crate::session::own_variables;
+
 /// The servers of the settings files. `config` reads and writes them, holds back what the person
 /// hasn't said yes to, and knows what the company allows.
 ///
@@ -298,8 +300,9 @@ pub fn names(tools: &[&str]) -> String {
     }
 }
 
-/// What every [`Mcp`] of this program starts from: the project, the data folder, the keychain, and
-/// an environment without the person's Blink key.
+/// What every [`Mcp`] of this program starts from: the project, the data folder, the keychain, an
+/// environment without the person's Blink key, and the variables of the settings. A server runs
+/// outside the sandbox, so it gets none that a file of the project sets.
 pub fn options(config: &Config) -> Options {
     let mut options = Options::new(config.paths().data.clone());
     options.client = ("Blink Code".into(), env!("CARGO_PKG_VERSION").into());
@@ -307,6 +310,7 @@ pub fn options(config: &Config) -> Options {
     for name in SECRET_VARIABLES {
         options.environment.remove(name);
     }
+    options.variables = own_variables(config);
     options.secrets = Some(SecretPlace::of_this_computer(&config.paths().data));
     options
 }

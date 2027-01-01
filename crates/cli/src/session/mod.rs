@@ -64,6 +64,7 @@ use before::Before;
 pub use cash_desk::in_words as spent_in_words;
 use draft::{Draft, Handles};
 pub use extensions::moment;
+pub use extensions::own_variables;
 pub use facts::{asks_about_a_home, needs_trust, run_git};
 pub use ground::DEFAULT_MODEL;
 use ground::Ground;

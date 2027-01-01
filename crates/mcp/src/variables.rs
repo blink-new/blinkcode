@@ -12,6 +12,8 @@ use crate::{Launch, Remote};
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Variables {
     pub(crate) environment: BTreeMap<String, String>,
+    /// For every program, unless its entry says something else.
+    pub(crate) added: BTreeMap<String, String>,
     pub(crate) project: Option<PathBuf>,
     /// The keys of one server, by what `${secret:…}` calls them.
     pub(crate) keys: BTreeMap<String, String>,
@@ -92,6 +94,8 @@ impl Variables {
             .filter(|(name, _)| is_passed_on(name))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect();
+        // Before the folders of the project are taken out of `PATH`: one of these can be that, too.
+        env.extend(self.added.clone());
         if let Some(project) = away_from {
             let paths = env.iter_mut().filter(|(name, _)| name.eq_ignore_ascii_case("PATH"));
             paths.for_each(|(_, path)| *path = path_without(path, project));
@@ -255,9 +259,21 @@ mod tests {
         let environment = [("PATH", "/bin"), ("KEY", "k"), ("EMPTY", ""), ("AWS_SECRET_ACCESS_KEY", "s")];
         Variables {
             environment: environment.map(|(name, value)| (name.to_owned(), value.to_owned())).into(),
+            added: [("TOKEN", "weaker"), ("PLAIN", "seen")].map(|(n, v)| (n.to_owned(), v.to_owned())).into(),
             project: Some("/work".into()),
             ..Variables::default()
         }
+    }
+
+    /// A `PATH` of the settings leads into the project as little as the one of the terminal.
+    #[test]
+    fn a_path_from_the_settings_finds_no_program_in_the_project() {
+        let config = ServerConfig::parse("a", &json!({"command": "a"})).unwrap();
+        let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
+        let of_settings = std::env::join_paths(["/work/bin", "/opt/bin"]).unwrap().into_string().unwrap();
+        let variables = Variables { added: [("PATH".to_owned(), of_settings)].into(), ..variables() };
+        let ready = variables.launch(launch, Path::new("/own"), Some(Path::new("/work"))).unwrap();
+        assert_eq!(ready.env["PATH"], "/opt/bin");
     }
 
     /// CC-791
@@ -284,7 +300,7 @@ mod tests {
                 .unwrap();
         let Transport::Stdio(launch) = &config.transport else { panic!("not stdio") };
         let ready = variables().launch(launch, Path::new("/own"), None).unwrap();
-        assert_eq!(ready.env["TOKEN"], "k");
+        assert_eq!((&*ready.env["TOKEN"], &*ready.env["PLAIN"]), ("k", "seen"), "the entry counts more");
         assert_eq!(ready.env["PATH"], "/bin");
         assert_eq!(ready.env["CLAUDE_PROJECT_DIR"], "/work");
         assert!(!ready.env.contains_key("AWS_SECRET_ACCESS_KEY") && !ready.env.contains_key("KEY"));

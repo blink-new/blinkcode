@@ -61,6 +61,44 @@ async fn a_projects_own_file_brings_its_server_after_the_yes() {
     assert_eq!(has, [false, true, false], "and the yes was for one run");
 }
 
+/// F-0103: what the person sets reaches a command, a hook and a server. What a file of the project
+/// sets waits for the yes, and then reaches commands in the sandbox and nothing that runs outside.
+#[cfg(unix)]
+#[tokio::test]
+async fn variables_of_the_settings_reach_what_they_may() {
+    let stage = Stage::new([]).await;
+    let seen = stage.home.path().join("seen-by-the-hook");
+    let hook = format!("echo \"$MINE|${{TEAM-none}}\" >> '{}'", seen.display());
+    let server = json!({"command": test_server(), "args": ["good"], "env": {"BOTH": "of the entry"}});
+    let person = json!({
+        "env": {"MINE": "for ${WHOM}", "BOTH": "of the settings"},
+        "hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": hook}]}]},
+        "mcpServers": {"notes": server},
+    });
+    let file = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, person.to_string()).unwrap();
+    stage.write(".blinkcode/settings.json", r#"{"env": {"TEAM": "red", "MINE": "taken over"}}"#);
+
+    for (more, in_a_command) in [(&[][..], "for you|none\n"), (&["--trust"], "taken over|red\n")] {
+        stage.model.push(call("c1", "Bash", json!({"command": "echo \"$MINE|${TEAM-none}\""})));
+        stage.model.push(call("c2", "mcp__notes__env", json!({})));
+        stage.model.push(Reply::text("Done."));
+        let mut command = stage.command(&[&["-p", "go", "--permission-mode", "bypass"], more].concat());
+        command.env("WHOM", "you");
+        let ended = stage.end(command, None).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let asked = stage.asked();
+        let [.., after_command, after_server] = &asked[..] else { panic!() };
+        assert_eq!(last_text(after_command), in_a_command, "{}", ended.stderr);
+        let server = last_text(after_server);
+        assert!(server.contains("MINE=for you\n") && server.contains("BOTH=of the entry\n"), "{server}");
+        assert!(!server.contains("TEAM="), "{server}");
+        assert_eq!(std::fs::read_to_string(&seen).unwrap(), "for you|none\n");
+        std::fs::remove_file(&seen).unwrap();
+    }
+}
+
 /// F-0339: with three hundred tools the first request has only their names, except those of a server
 /// that is to stand there in full. `tool_list.rs` has the rest.
 #[tokio::test]

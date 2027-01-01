@@ -45,7 +45,7 @@ pub fn find_elsewhere(
     let variables = Variables {
         environment: environment.clone(),
         project: places.project.clone(),
-        keys: BTreeMap::new(),
+        ..Variables::default()
     };
     let mut all = find_foreign(places);
     all.sort_by_key(|found| Reverse(prompts_in(places, found.tool)));
