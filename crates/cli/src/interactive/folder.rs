@@ -324,6 +324,14 @@ impl Host for Folder {
         Ok(())
     }
 
+    fn unwanted(&self) -> u32 {
+        unwanted::count()
+    }
+
+    fn keep_unwanted(&self, count: u32) {
+        unwanted::keep(count);
+    }
+
     fn settings(&self) -> Kept {
         look::load(&self.path).map(|config| settings::kept(&config)).unwrap_or_default()
     }

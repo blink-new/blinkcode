@@ -794,7 +794,12 @@ impl App {
         } else if let Some(turn) = &self.turn {
             if turn.retry.is_some() { "Say more for when it goes on" } else { "Say more while it works" }
         } else if is_start || self.transcript.has_not_begun() {
-            self.idea.as_deref().unwrap_or("What should we work on?")
+            match &self.idea {
+                Some(idea) => &format!("Try \"{idea}\""),
+                None => "What should we work on?",
+            }
+        } else if let Some(next) = self.next_prompt() {
+            next
         } else {
             "Ask a follow-up"
         };
@@ -824,6 +829,16 @@ impl App {
                 screen.put(after, row, right, does, SOFT.on(Paper::Field));
                 screen.areas.push(Area::new(row, from..right, Hit::Key(hit)));
                 right = from.saturating_sub(4);
+            }
+            return;
+        }
+        if self.next_prompt().is_some() {
+            let (key, does) = ("tab", " use it");
+            let from = right.saturating_sub(key.len() + does.len());
+            if from >= end + 2 {
+                let after = screen.put(from, row, right, key, ACCENT.bold().on(Paper::Field));
+                screen.put(after, row, right, does, SOFT.on(Paper::Field));
+                screen.areas.push(Area::new(row, from..right, Hit::Key(Code::Tab.into())));
             }
             return;
         }

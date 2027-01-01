@@ -303,9 +303,9 @@ impl Work {
                 });
                 step.updates.push(SessionUpdate::Plan(Plan::new(entries.collect())));
             }
-            EventBody::UsageUpdated { usage, cost, context_window, .. } => {
+            EventBody::UsageUpdated { usage, cost, context_window, purpose, .. } => {
                 self.usd += cost.map_or(0.0, |cost| cost.usd);
-                if is_ours {
+                if is_ours && purpose.is_none() {
                     let cost = agent_client_protocol_schema::v1::Cost::new(self.usd, "USD");
                     let update = UsageUpdate::new(usage.context(), context_window).cost(cost);
                     step.updates.push(SessionUpdate::UsageUpdate(update));

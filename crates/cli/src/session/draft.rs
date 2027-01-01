@@ -24,7 +24,7 @@ use super::{
     payer::Payer,
     plan_model, prompt, rules,
     saved::undo_limits,
-    servers, stand_ins, start, swarm, tools,
+    servers, small_model, stand_ins, start, swarm, tools,
     walls::Held,
     who_pays::WhoPays,
 };
@@ -50,6 +50,8 @@ pub struct Handles {
     pub providers: Providers,
     /// Set when a model of Blink stands in and the session began with another provider.
     pub stands_in_at_blink: Arc<OnceLock<Client>>,
+    /// The model for small work, when the person named one. See [`Models::small`].
+    pub small: Arc<OnceLock<Option<String>>>,
     /// What leaves the account for a call, as the answers tell.
     pub who_pays: Arc<WhoPays>,
     /// Another model than the person chose answers, and nothing may go out before they have read that.
@@ -83,6 +85,7 @@ pub struct Handles {
 pub async fn add_all(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     stand_ins::add(ground, draft).await;
     plan_model::add(ground, draft).await;
+    small_model::add(ground, draft).await;
     cash_desk::add(ground, draft);
     servers::add(ground, draft);
     rules::add(ground, draft)?;
@@ -105,6 +108,7 @@ impl Draft {
         let limits = undo_limits(&ground.config);
         let journal = saved.store.journal(&saved.writer, ground.roots.clone(), limits).map_err(failed)?;
         let stands_in_at_blink = Arc::default();
+        let small = Arc::default();
         let who_pays = Arc::new(WhoPays::new(&provider.net));
         let parts = Parts::new(
             Arc::new(providers.clone()),
@@ -116,6 +120,7 @@ impl Draft {
                 looked: tokio::sync::Mutex::default(),
                 who_pays: Arc::clone(&who_pays),
                 stands_in_at_blink: Arc::clone(&stands_in_at_blink),
+                small: Arc::clone(&small),
             }),
             Arc::new(ground.trial.runner()),
             Arc::new(ProjectFiles {
@@ -173,6 +178,7 @@ impl Draft {
             handles: Handles {
                 providers,
                 stands_in_at_blink,
+                small,
                 who_pays,
                 has_stand_in: provider.is_stand_in,
                 switch,

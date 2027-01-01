@@ -28,6 +28,7 @@ mod settings;
 mod status;
 mod takeover;
 mod trust;
+mod unwanted;
 
 use std::{
     collections::HashSet,

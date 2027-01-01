@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Cost, EventBody, Usage};
+use crate::{Cost, EventBody, Usage, event::Purpose};
 
 /// An unfinished session of another agent, found in this folder. Made on this machine from
 /// that agent's own file: nothing was sent anywhere to make it.
@@ -273,6 +273,9 @@ pub struct UsagePart {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub task: String,
     pub model: String,
+    /// No agent, but something beside the work, and `agent` is the name of its line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_beside: bool,
     pub calls: u64,
     pub usage: Usage,
     pub usd: f64,
@@ -295,7 +298,8 @@ impl UsageReport {
             EventBody::AgentStarted { id, task, .. } => {
                 self.tasks.entry(id.clone()).or_insert_with(|| task.clone());
             }
-            EventBody::UsageUpdated { model, usage, cost, .. } => {
+            EventBody::UsageUpdated { model, usage, cost, purpose, .. } => {
+                let agent = agent.or(purpose.map(Purpose::name));
                 let usd = cost.map_or(0.0, |cost| cost.usd);
                 self.usage += *usage;
                 self.usd += usd;
@@ -307,6 +311,7 @@ impl UsageReport {
                         agent: agent.map(str::to_owned),
                         task: agent.and_then(|id| self.tasks.get(id)).cloned().unwrap_or_default(),
                         model: model.clone(),
+                        is_beside: purpose.is_some(),
                         calls: 0,
                         usage: Usage::default(),
                         usd: 0.0,

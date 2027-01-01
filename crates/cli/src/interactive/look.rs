@@ -42,6 +42,7 @@ pub fn of(config: &Config) -> Look {
             Some(blinkcode_config::View::Normal) | None => View::Normal,
         },
         steps: false,
+        suggests: config.settings().prompt_suggestions != Some(false),
         enter_waits: config.settings().while_working.enter == Some(EnterDoes::Queue),
     }
 }

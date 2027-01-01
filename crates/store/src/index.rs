@@ -918,10 +918,12 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
                 }
                 texts.push((record.seq, command.clone()));
             }
-            Some(EventBody::UsageUpdated { usage, cost, model, .. }) if record.seq > header.copied() => {
+            Some(EventBody::UsageUpdated { usage, cost, model, purpose, .. })
+                if record.seq > header.copied() =>
+            {
                 summary.usage += *usage;
                 summary.usd += cost.map_or(0.0, |c| c.usd);
-                if usage.output > 0 && !reader.of_agent(at) {
+                if usage.output > 0 && purpose.is_none() && !reader.of_agent(at) {
                     summary.model = Some(model.clone());
                 }
             }

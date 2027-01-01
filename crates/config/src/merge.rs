@@ -77,6 +77,7 @@ const CLAUDE: &[(&str, &str)] = &[
     ("env", "env"),
     ("language", "language"),
     ("outputStyle", "outputStyle"),
+    ("promptSuggestionEnabled", "promptSuggestions"),
     ("statusLine.command", "statusLine.command"),
     ("statusLine.padding", "statusLine.padding"),
     ("statusLine.refreshInterval", "statusLine.refreshSeconds"),

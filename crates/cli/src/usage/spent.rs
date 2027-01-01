@@ -18,6 +18,8 @@ use crate::{account::Failure, exit::Exit, out};
 
 /// The part of a call that no tool asked for: an answer, or a summary of the conversation.
 const NO_TOOL: &str = "(no tool)";
+/// Not the work, but the guess what the person may say next.
+const SUGGESTIONS: &str = "(suggestions)";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum By {
@@ -221,7 +223,7 @@ fn read(
                 continue;
             }
             match record.known() {
-                Some(EventBody::UsageUpdated { model, provider, usage, cost, .. }) => {
+                Some(EventBody::UsageUpdated { model, provider, usage, cost, purpose, .. }) => {
                     let other = other_provider(provider.as_deref(), model, first);
                     let without_price = u64::from(cost.is_none());
                     let mut paid = Paid::default();
@@ -241,7 +243,9 @@ fn read(
                     spent.add(By::Day, &day, &sum);
                     spent.add(By::Project, project, &sum);
                     spent.add(By::Model, model, &sum);
-                    if let Some(alone) = waiting.insert(record.agent_id.clone(), sum) {
+                    if purpose.is_some() {
+                        spent.add(By::Tool, SUGGESTIONS, &sum);
+                    } else if let Some(alone) = waiting.insert(record.agent_id.clone(), sum) {
                         spent.add(By::Tool, NO_TOOL, &alone);
                     }
                 }

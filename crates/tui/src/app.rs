@@ -23,6 +23,7 @@ mod in_line;
 mod key_page;
 mod keys;
 mod models;
+mod next_prompt;
 mod own_keys;
 mod pages;
 mod paying;
@@ -166,6 +167,8 @@ pub struct Look {
     pub enter_waits: bool,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
+    /// After an answer a small model may guess the next prompt.
+    pub suggests: bool,
     /// The window keeps the name it has.
     pub leaves_title: bool,
     pub attention: Attention,
@@ -399,6 +402,7 @@ pub struct App {
     others_have: Option<(String, &'static str)>,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
+    next_prompt: next_prompt::NextPrompt,
     /// What came with the version that runs for the first time.
     news: String,
     /// The large name may move, and since when it does.
@@ -531,6 +535,8 @@ pub struct App {
 pub enum Effect {
     Quit,
     Suspend,
+    /// So many guesses of the next prompt were not taken, one after the other. Keep it for the next time.
+    CountUnwanted(u32),
     /// Find files for the list; answer with [`App::found`].
     FindFiles {
         asked: u64,
@@ -840,6 +846,7 @@ impl App {
             set_up: 0,
             others_have: None,
             idea: None,
+            next_prompt: next_prompt::NextPrompt::default(),
             news: String::new(),
             may_move: false,
             began_to_move: None,
@@ -1022,7 +1029,7 @@ impl App {
             self.background_ended(id, note);
         }
         match event.body {
-            EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
+            EventBody::UsageUpdated { model, provider, usage, cost, context_window, purpose } => {
                 let other = self.meter.other_provider(provider.as_deref(), &model);
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
@@ -1032,8 +1039,9 @@ impl App {
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
+                let name = purpose.map(|purpose| purpose.name().to_owned()).or(name);
                 self.meter.add(name.as_deref(), other.as_deref(), &model, usage, cost);
-                if is_main {
+                if is_main && purpose.is_none() {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
                     self.contexts.push((event.seq, self.meter.context));
@@ -1348,6 +1356,7 @@ impl App {
                 self.heard_what_waits(&request_id, changed, prompts);
             }
             EventBody::AnswerCut => self.transcript_of(None).was_cut(),
+            EventBody::Suggested { text } => self.heard_next(&text),
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => {
@@ -1546,6 +1555,9 @@ impl App {
         if outcome == TurnOutcome::Failed {
             self.ask_what_helps();
         }
+        if !was_stopped {
+            self.ask_for_next(outcome);
+        }
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => {
@@ -1678,6 +1690,7 @@ impl App {
     /// What to send to the engine since the last call.
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.count_what_is_shown();
+        self.look_at_next();
         std::mem::take(&mut self.commands)
     }
 
@@ -1828,7 +1841,7 @@ impl App {
 
     /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.
     pub fn suggest(&mut self, idea: &str) {
-        self.idea = Some(format!("Try \"{}\"", text::exact(idea)));
+        self.idea = Some(text::exact(idea).into_owned());
     }
 
     /// What is new since the version that ran last, in a few words.

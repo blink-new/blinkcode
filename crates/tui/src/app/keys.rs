@@ -491,7 +491,7 @@ impl App {
         if self.line_key(key) {
             return;
         }
-        if self.draft.is_own() && self.own_key(key) {
+        if self.draft.is_own() && self.own_key(key) || self.take_next(key) {
             return;
         }
         match key.code {

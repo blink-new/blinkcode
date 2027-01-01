@@ -10,6 +10,8 @@ use crate::out;
 
 /// What Enter does while the agent works.
 const ENTER: &str = "whileWorking.enter";
+/// The next prompt in gray.
+const SUGGESTS: &str = "promptSuggestions";
 /// In place of a value: take it out of my file.
 const UNSET: &str = "unset";
 
@@ -28,9 +30,15 @@ pub fn kept(config: &Config) -> Kept {
         EnterDoes::Steer => ("enter: next step, tab: after this turn", "queue"),
         EnterDoes::Queue => ("enter: after this turn, tab: next step", "steer"),
     };
+    let (suggests, switched) = match &config.settings().small_model {
+        _ if config.settings().prompt_suggestions == Some(false) => ("off".to_owned(), "true"),
+        Some(model) => (format!("on, {model} reads your last words"), "false"),
+        None => ("on, a small model of the same maker reads your last words".to_owned(), "false"),
+    };
     Kept {
         switches: vec![
             Switch { name: "While it works", key: ENTER, value: enter.into(), next: turned },
+            Switch { name: "Suggestions", key: SUGGESTS, value: suggests, next: switched },
             Switch { name: "Notifications", key: "screen.notify", value: notify.into(), next },
             Switch { name: "Mouse", key: "screen.mouse", value: mouse.into(), next: other },
         ],
@@ -77,7 +85,7 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
     let now = setting.value.as_ref().map_or("is unset".to_owned(), |value| format!("is {}", plain(value)));
     Ok(Configured {
         said: format!("{key} {now} · {}", from_when(key)),
-        look: (key.starts_with("screen.") || key == ENTER).then(|| look::of(&new)),
+        look: (key.starts_with("screen.") || [ENTER, SUGGESTS].contains(&key)).then(|| look::of(&new)),
         engine: match key {
             "model" => new.settings().model.clone().map(|model| Command::SetModel { model }),
             "effort" => new.settings().effort.map(|effort| Command::SetEffort { effort }),
@@ -129,7 +137,8 @@ fn said(words: String) -> Configured {
 fn from_when(key: &str) -> &'static str {
     let at_the_start = ["screen.mouse", "screen.fullScreen", "screen.screenReader"].contains(&key);
     let live = ["screen.", "permissions.allow", "permissions.ask", "permissions.deny"];
-    let is_live = ["model", "effort"].contains(&key) || live.iter().any(|start| key.starts_with(start));
+    let is_live =
+        ["model", "effort", SUGGESTS].contains(&key) || live.iter().any(|start| key.starts_with(start));
     if is_live && !at_the_start { "applies now" } else { "restart Blink Code to apply" }
 }
 

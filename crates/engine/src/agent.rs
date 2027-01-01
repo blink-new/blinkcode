@@ -138,6 +138,8 @@ pub(crate) struct Agent {
     has_begun: bool,
     /// The next turn begins because something waits to be read, and not to go on where the last one stopped.
     pub has_words: bool,
+    /// The person, or a prompt with a time, has said something in this turn.
+    pub was_asked: bool,
     /// Where this turn began, and what a reviewer said about it at which moment.
     began: Option<Mark>,
     review: Option<(Review, u64)>,
@@ -219,6 +221,7 @@ impl Agent {
             is_planning: false,
             has_begun: false,
             has_words: false,
+            was_asked: false,
             began: None,
             review: None,
             not_reviewed: None,
@@ -877,7 +880,9 @@ impl Agent {
             let mut message = Message { role: Role::User, parts };
             let kept_back = self.fit_prompt(&mut message);
             self.opening_due = still_due;
+            let before = self.words.len();
             self.words.extend(message.words_of_person().map(str::to_owned));
+            self.was_asked |= self.words.len() > before;
             self.add(message);
             // Behind the message, which can be so long that nobody would see it above.
             if let Some(text) = kept_back {
@@ -1075,7 +1080,7 @@ impl Agent {
             request.max_output_tokens = reservation.most_output.or(request.max_output_tokens);
             let asked_for = input + request.max_output_tokens.map_or(0, u64::from);
             *lock(&self.host.last_request) = Some(request.clone());
-            let call = Call { host: &self.host, info: &info, input, live: true };
+            let call = Call { host: &self.host, info: &info, input, live: true, purpose: None };
             match call.make(request, reservation, &answering).await {
                 Heard::Finished { draft, reason, usage, model } => {
                     self.say_who_answered(model);

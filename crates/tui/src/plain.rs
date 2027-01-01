@@ -241,7 +241,7 @@ impl Plain {
                     self.ask_first(now, self.waiting.len());
                 }
             }
-            EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
+            EventBody::UsageUpdated { model, provider, usage, cost, context_window, .. } => {
                 let other = self.meter.other_provider(provider.as_deref(), model);
                 self.meter.add(event.agent_id.as_deref(), other.as_deref(), model, *usage, *cost);
                 if event.agent_id.is_none() {

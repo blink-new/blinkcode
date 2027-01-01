@@ -41,6 +41,7 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("enter", "send", "while it works: the next step reads it"),
         key("ctrl+enter", "send now", "while it works: a command goes on in the background"),
         key("tab", "send later", "while it works: after this turn"),
+        key("tab", "use the gray text", "in an empty prompt"),
         key("shift+enter", newline, "or type \\ then press enter"),
         key("esc", "stop or close", ""),
         key(
