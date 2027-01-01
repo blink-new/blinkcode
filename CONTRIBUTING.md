@@ -78,7 +78,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 GitHub then tests it on Linux, macOS and Windows, which takes about 20 minutes. For your first pull request a maintainer has to start that.
 
-We answer within three working days. If we don't, write a comment: we missed it. A maintainer reads the change, may ask for something, and merges it. It is in the next release, usually within a week.
+We try to answer within three working days. If you hear nothing, write a comment: we missed it. A maintainer reads the change, may ask for something, and merges it. It is in the next release, usually within a week.
 
 ## With an AI agent
 

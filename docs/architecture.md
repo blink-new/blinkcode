@@ -31,7 +31,7 @@ You type "Fix the failing test" and press Enter.
 3. **The answer streams back.** Each piece becomes an `Event`. The screen draws it, and `store` writes the finished parts into the session file.
 4. **The model calls a tool,** for example "run `npm test`". The tool says what it needs: run this command, in this folder.
 5. **The permission engine decides.** Allow, ask you, or deny. A tool never decides for itself.
-6. **The sandbox runs the command.** On macOS and Linux the system itself stops it from writing outside your project or reaching the network. Before that, the project is saved, so that `/undo` can bring it back.
+6. **The sandbox runs the command.** On macOS and Linux the system itself stops it from writing outside your project or reaching the network, unless you allowed it. Before that, the project is saved, so that `/undo` can bring it back.
 7. **The result goes back to the model.** It reads the error, edits a file, runs the test again. Steps 2 to 7 repeat until it stops calling tools.
 8. **The turn ends with a receipt:** which files changed, which checks passed, and what it cost.
 
@@ -51,12 +51,12 @@ You type "Fix the failing test" and press Enter.
 | A setting | `crates/config/src/` |
 | What the model is told at the start | `crates/engine/src/prompt.md` |
 
-## Four rules that hold everywhere
+## Four rules for every change
 
-- **Dependencies point one way.** The screen knows nothing but commands and events. The engine reaches the model, the tools and the sandbox through the traits in `crates/api`, and none of them knows the engine.
-- **The start of a request never changes during a session.** Providers keep what they have already read, and charge less for it. One changed word at the start, and you pay for the whole conversation again.
-- **Text is never a permission.** What a file, a web page or a tool says can't allow anything.
-- **Opening a folder runs nothing from it.** Its hooks, plugins and servers wait until you trust it.
+- **Dependencies must point one way.** The screen may know nothing but commands and events. The engine reaches the model, the tools and the sandbox through the traits in `crates/api`, and none of them may know the engine.
+- **The start of a request must stay the same during a session.** Providers keep what they have already read, and charge less for it. One changed word at the start, and you pay for the whole conversation again.
+- **Text must never count as a permission.** What a file, a web page or a tool says must not allow anything.
+- **Opening a folder must not run anything from it.** Its hooks, plugins and servers wait until you trust it.
 
 ## How it is tested
 

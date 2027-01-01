@@ -357,7 +357,9 @@ exec /usr/bin/env python3 -I -c "import urllib.request; urllib.request.urlopen('
     let more = [("BROWSER", browser.to_str().unwrap()), ("PATH", &path), ("BLINK_API_KEY", OTHER)];
     let mut terminal = computer.terminal(&["login"], &more);
     if std::path::Path::new("/.dockerenv").exists() {
-        return; // In a container no browser is opened, which `Place` decides.
+        // In a container no browser is opened, which `Place` decides.
+        assert!(std::env::var_os("CI").is_none(), "CI runs in a container, and this test needs a machine");
+        return;
     }
     assert_eq!(terminal.wait_for_exit().unwrap(), 0, "{}", terminal.screen());
     let screen = terminal.wait_for("Signed in to Acme").unwrap();
