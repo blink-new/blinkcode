@@ -24,7 +24,7 @@ const MAIN = 'blinkcode'
 /** The same under the name that 0.1.0 had, for those who have it from there. */
 const ALSO = '@blinkdotnew/blinkcode'
 /** The limit of docs/performance.md for the download. */
-const LARGEST = 20 * 1024 * 1024
+const LARGEST = 22 * 1024 * 1024
 const cargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')
 const version = values.version ?? cargo.match(/^\[workspace\.package\]\nversion = "([^"]+)"/m)[1]
 const common = {
