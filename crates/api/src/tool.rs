@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
-use blinkcode_protocol::{Access, ToolContent, ToolSpec};
+use blinkcode_protocol::{Access, McpName, ToolContent, ToolSpec};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio_util::sync::CancellationToken;
@@ -15,6 +15,11 @@ use crate::{CommandRunner, Confinement, FileJournal, SessionHost};
 #[async_trait::async_trait]
 pub trait Tool: Send + Sync {
     fn spec(&self) -> &ToolSpec;
+
+    /// For a tool of somebody else's server: what people call it. The model's name for it is in `spec`.
+    fn of_server(&self) -> Option<&McpName> {
+        None
+    }
 
     /// Check the arguments and repair what has only one possible meaning, such as a number
     /// written as text or a known other name. An error should name every argument.

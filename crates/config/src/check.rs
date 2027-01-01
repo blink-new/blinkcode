@@ -10,6 +10,7 @@ use crate::{
     HeldBack, HookGroup, McpEntry,
     effect::is_retired,
     jsonc::{Kind, Member, Node, join_double},
+    merge::{LOCKS, take, take_locks},
     origin::{Level, Origin, Problem, Severity},
     runs::{Line, line_of_variable, lines_of_hook, lines_of_server},
     secrets::hide_secrets,
@@ -57,6 +58,7 @@ impl<'a> Check<'a> {
             self.report(Severity::Unsafe, root.line, message);
             return Node { kind: Kind::Object(Vec::new()), ..root };
         }
+        let root = if self.foreign { root } else { with_our_locks(root) };
         self.object(root, fields_of(&Settings::SHAPE), "")
     }
 
@@ -119,6 +121,16 @@ impl<'a> Check<'a> {
             return Some(field);
         }
         if self.foreign {
+            // What another program has beside its rules is none of our business. What stands among them, or is a rule in the
+            // wrong place, was meant to refuse something.
+            let place = if path == "permissions" { Some("isn't a setting in `permissions`") } else { None };
+            let misplaced = path.is_empty().then(|| guard_with(&key)).flatten();
+            let misplaced =
+                misplaced.filter(|guard| *guard == "permissions").map(|_| "belongs inside `permissions`");
+            if let Some(why) = place.or(misplaced) {
+                let message = format!("`{shown}` {why}, so it has no effect.");
+                self.report(Severity::Gap, member.line, message);
+            }
             return None;
         }
         if self.loose {
@@ -295,6 +307,9 @@ impl<'a> Check<'a> {
         else {
             return Some(node);
         };
+        if field.merge.closed().is_some_and(|closed| node.kind == Kind::Bool(closed)) {
+            return Some(node);
+        }
         Some(match (node.kind, &field.shape) {
             // Its own fields were checked one by one.
             (kind, _) if is_group(field) => Node { kind, ..node },
@@ -518,6 +533,16 @@ pub(crate) fn split_list(text: &str) -> Vec<String> {
 
 fn join(path: &str, key: &str) -> String {
     if path.is_empty() { key.to_owned() } else { format!("{path}.{key}") }
+}
+
+/// What takes a mode away in Claude Code, under our name for it.
+fn with_our_locks(mut root: Node) -> Node {
+    let from = root.clone();
+    take_locks(&mut root, &from);
+    for (path, _) in LOCKS {
+        take(&mut root, &path.join("."));
+    }
+    root
 }
 
 /// The part with refusals that has this key, for a refusal written one level too high.

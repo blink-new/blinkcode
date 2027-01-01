@@ -9,7 +9,7 @@ use serde::Deserialize;
 #[cfg(target_os = "linux")]
 use {
     blinkcode_permissions::{Action, Call, PermissionEngine, Places, RuleSet, Sandbox},
-    blinkcode_protocol::{Access, PermissionMode},
+    blinkcode_protocol::{Access, McpName, PermissionMode},
     serde_json::Value,
     std::path::PathBuf,
 };
@@ -86,8 +86,8 @@ fn action(case: &Case, sandbox_works: bool) -> Action {
         "Read" | "Grep" | "Glob" => Access::Read { paths: path() },
         "WebFetch" => Access::Network { url: text("url") },
         "WebSearch" => Access::Network { url: String::new() },
-        tool => match tool.strip_prefix("mcp__").and_then(|rest| rest.split_once("__")) {
-            Some((server, tool)) => Access::Mcp { server: server.into(), tool: tool.into() },
+        tool => match McpName::of_call(tool) {
+            Some(name) => Access::Mcp(name),
             None => panic!("{tool} isn't a tool that asks"),
         },
     };

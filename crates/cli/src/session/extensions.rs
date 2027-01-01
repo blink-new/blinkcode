@@ -22,7 +22,10 @@ use blinkcode_protocol::{Effort, PermissionMode};
 use blinkcode_tools::Variables as CommandVariables;
 use serde::Deserialize;
 
-use super::{Draft, Failure, Ground, Live, Note, Notes, draft::measures, facts::Beginning, live, usage};
+use super::{
+    Draft, Failure, Ground, Live, Note, Notes, draft::measures, facts::Beginning, kept_back::KeptBack, live,
+    usage,
+};
 
 /// More agents at once than this need a yes, when the settings say nothing.
 const MANY_AGENTS: usize = 8;
@@ -59,7 +62,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     Ok(())
 }
 
-type Variables = Vec<(String, String)>;
+pub type Variables = Vec<(String, String)>;
 
 /// The moments hooks can run at in this version.
 const EVENTS: [&str; 16] = [
@@ -87,8 +90,8 @@ pub const HOOK_GONE: &str = " can't run, because its script isn't there · /hook
 /// The hooks that count. The settings hand out none of a folder the person doesn't trust.
 /// With `bare` only those of the company run.
 ///
-/// `own` are the variables of the person and the company. A hook runs outside the sandbox, so what
-/// a file of the project sets reaches none, not even the project's own.
+/// `own` are the variables that the person and the company had set when the session started. A hook runs
+/// outside the sandbox, so what a file of the project sets reaches none, not even the project's own.
 pub fn hooks(
     config: &Config,
     extensions: &Extensions,
@@ -99,8 +102,10 @@ pub fn hooks(
     (notes, live): (&Notes, &Arc<Live>),
 ) -> Hooks {
     let everything = environment();
-    let mut env = without_keys(config, &everything);
-    env.retain(|(name, _)| value_of(own, name).is_none());
+    let handed_on = without_keys(config, &everything);
+    let kept_back = KeptBack::new(&handed_on, own);
+    let mut env = handed_on.clone();
+    env.retain(|(name, _)| value_of(own, name).is_none() && !kept_back.has(name));
     env.extend_from_slice(own);
     let project = config.project().root.display().to_string();
     for name in ["CLAUDE_PROJECT_DIR", "BLINKCODE_PROJECT_DIR"] {
@@ -125,7 +130,8 @@ pub fn hooks(
             let text = format!("Hook `{}` for {}{HOOK_GONE}", found.shown(), found.event);
             notes.take(Note { text, speaks_up: false });
         }
-        match ready((&current, live), extensions, folder, found, Variables::new()) {
+        let is_own = is_own(found.origin.level);
+        match ready((&current, live), extensions, folder, found, (Variables::new(), is_own), &kept_back) {
             Ok(hook) => list.push(hook),
             Err(text) => notes.take(Note { text, speaks_up }),
         }
@@ -138,33 +144,39 @@ pub fn moment(event: &str) -> Option<usize> {
     EVENTS.iter().position(|known| *known == event)
 }
 
-/// The hooks a skill brings, and what is to be said about those that can't run.
+/// The hooks a skill brings, and what is to be said about those that can't run. `settings` are the variables
+/// that the person and the company had set when the session started.
 pub fn hooks_of_skill(
     (config, live): (&Arc<Config>, &Arc<Live>),
     extensions: &Extensions,
     folder: &Path,
     skill: &Skill,
+    settings: &Variables,
 ) -> (Vec<Hook>, Vec<String>) {
     let (mut list, mut problems) = (Vec::new(), Vec::new());
+    let kept_back = KeptBack::new(&handed_on(config), settings);
     for found in config.hooks_of_skill(skill) {
         let own = vec![("CLAUDE_SKILL_DIR".into(), skill.folder.display().to_string())];
-        match ready((config, live), extensions, folder, found, own) {
-            // In the person's own folder too it is mostly somebody else's, so what it exports stays in the
-            // sandbox. Only the company's is not.
-            Ok(hook) => list.push(Hook { is_own: skill.entry.origin.level == Level::Company, ..hook }),
+        // In the person's own folder too it is mostly somebody else's, so it can't ask for a key, and what it
+        // exports stays in the sandbox. Only the company's is not.
+        let is_own = skill.entry.origin.level == Level::Company;
+        match ready((config, live), extensions, folder, found, (own, is_own), &kept_back) {
+            Ok(hook) => list.push(hook),
             Err(problem) => problems.push(format!("{}: {problem}", skill.entry.name)),
         }
     }
     (list, problems)
 }
 
-/// One hook in the form the engine takes. `own` are its variables beside those of its plugin.
+/// One hook in the form the engine takes. `own` are its variables beside those of its plugin. With `is_own`
+/// the person or the company wrote it.
 fn ready(
     (config, live): (&Arc<Config>, &Arc<Live>),
     extensions: &Extensions,
     folder: &Path,
     found: blinkcode_config::Hook,
-    mut own: Variables,
+    (mut own, is_own): (Variables, bool),
+    kept_back: &KeptBack,
 ) -> Result<Hook, String> {
     if !EVENTS.contains(&found.event.as_str()) {
         return Err(format!("Hooks for {} never run in this version.", found.event));
@@ -177,6 +189,10 @@ fn ready(
     let project = ("CLAUDE_PROJECT_DIR".into(), config.project().root.display().to_string());
     let places: Variables = own.iter().cloned().chain([project]).collect();
     let handler = found.handler();
+    let (asked_for, left_out) = kept_back.split(is_own, |name| found.asks_for(name));
+    own.extend(asked_for);
+    // A request has no variables.
+    let hint = left_out.hint().filter(|_| handler.kind == HookKind::Command);
     let action = match handler.kind {
         HookKind::Command => Ok(HookAction::Command(Arc::new(Checked {
             config: Arc::clone(config),
@@ -189,10 +205,9 @@ fn ready(
         _ => action(&handler, &environment()),
     };
     let action = action.map_err(|problem| format!("A hook for {} is left out: {problem}", found.event))?;
-    let level = found.origin.level;
-    let may_allow = level == Level::Company || !config.policy().company_rules_only();
+    let may_allow = found.origin.level == Level::Company || !config.policy().company_rules_only();
     let made = hook(found.event, found.matcher, handler, action, own);
-    Ok(Hook { is_own: is_own(level), may_allow, ..made })
+    Ok(Hook { is_own, may_allow, hint, ..made })
 }
 
 fn hook(
@@ -214,6 +229,7 @@ fn hook(
         once: from.once,
         status: from.status_message,
         env,
+        hint: None,
         is_own: false,
         may_allow: false,
     }
@@ -241,6 +257,10 @@ impl Checked {
 impl HookCommand for Checked {
     fn shown(&self) -> String {
         self.hook.shown()
+    }
+
+    fn must_work(&self) -> bool {
+        self.config.is_closed_guard(&self.hook)
     }
 
     async fn start(&self, start: StartHook<'_>) -> Result<Started, String> {
@@ -389,6 +409,11 @@ fn filled<'a>(text: &str, value: impl Fn(&str) -> Option<&'a str>) -> Result<Str
     Ok(out + rest)
 }
 
+/// What programs of the person get that we start.
+pub fn handed_on(config: &Config) -> Variables {
+    without_keys(config, &environment())
+}
+
 /// The person's environment without our key and those of providers: a hook that needs one gets
 /// it from where the person keeps it, and what we were started with isn't passed on.
 fn without_keys(config: &Config, environment: &Variables) -> Variables {
@@ -407,7 +432,7 @@ fn without(keys: &[&str], environment: &Variables) -> Variables {
     environment.iter().filter(|(name, _)| !is_key(name)).cloned().collect()
 }
 
-fn value_of<'a>(variables: &'a Variables, name: &str) -> Option<&'a str> {
+pub fn value_of<'a>(variables: &'a Variables, name: &str) -> Option<&'a str> {
     variables.iter().find(|(known, _)| is_same_variable(known, name)).map(|(_, value)| &**value)
 }
 

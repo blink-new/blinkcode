@@ -146,6 +146,7 @@ async fn nothing_claims_to_be_confined() {
         read_only: vec![],
         unreadable: vec![],
         readable: vec![],
+        without_variables: Vec::new(),
         unix_sockets: vec![],
         network: false,
         only_hosts: None,

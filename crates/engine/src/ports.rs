@@ -12,8 +12,8 @@ use std::{
 
 use blinkcode_api::{CommandRunner, Confinement, FileJournal, ModelClient, Price, Tool};
 use blinkcode_protocol::{
-    Access, AnsweredBy, Cost, Effort, Event, EventBody, PermissionMode, RuleScope, ScriptSum, ToolContent,
-    ToolSpec,
+    Access, AnsweredBy, Cost, Effort, Event, EventBody, McpName, PermissionMode, RuleScope, ScriptSum,
+    ToolContent,
     report::{FileCount, RewindPlan},
 };
 use serde_json::Value;
@@ -360,8 +360,9 @@ pub struct HooksNow {
     pub late: Vec<Hook>,
 }
 
-/// Whether an agent may have the tool of this name.
-pub type MayUse = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+/// Whether an agent may have the tool with this name for the model. For one of somebody else's server the name that people
+/// write comes along.
+pub type MayUse = Arc<dyn Fn(&str, Option<&McpName>) -> bool + Send + Sync>;
 
 /// The tools of other people's servers. All agents of a session share the connections.
 #[async_trait::async_trait]
@@ -416,11 +417,11 @@ pub trait ToolSource: Send + Sync {
     /// [`update`](Self::update) with a server to the end, whatever comes or goes on them.
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
 
-    /// Any tool there is now, listed or not, by its exact name.
+    /// Any tool there is now, listed or not, by its exact name, or the one that people write.
     fn take(&self, name: &str) -> Option<Arc<dyn Tool>>;
 
     /// Those that fit words, or `select:name,name`.
-    fn find(&self, query: &str) -> Vec<ToolSpec>;
+    fn find(&self, query: &str) -> Vec<Arc<dyn Tool>>;
 
     /// The conversation begins anew, so what [`update`](Self::update) told is told again.
     fn forgotten(&self) {}
@@ -557,6 +558,12 @@ pub trait Permissions: Send + Sync {
     /// Asked for every way into a mode, also during a session, so there is no default.
     fn may_use(&self, mode: PermissionMode) -> Result<(), String>;
 
+    /// Why a call that would wait for somebody's yes is refused instead, where the person has set it so. Hooks are asked
+    /// before. It isn't about a plan, or a question of the agent itself.
+    fn refuses_questions(&self) -> Option<String> {
+        None
+    }
+
     /// Somebody has switched a running session to this mode. Not called for the mode it starts in.
     fn has_switched(&self, mode: PermissionMode) {
         let _ = mode;
@@ -574,6 +581,19 @@ pub trait Permissions: Send + Sync {
     /// these are, and then no earlier yes covers the command.
     fn scripts(&self, _request: &PermissionCheck<'_>) -> Result<Vec<ScriptSum>, String> {
         Err("this version can't tell which scripts it runs".into())
+    }
+
+    /// A call that was allowed begins now. What comes back is called when it has ended.
+    fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>>;
+
+    /// What the model has to know about commands in this mode before it runs the first one.
+    fn advice(&self, mode: PermissionMode) -> Option<String>;
+
+    /// A command in the sandbox failed and printed this. The rule at which it failed, in a sentence for the model, when
+    /// one of its lines names a file that a rule keeps closed.
+    fn kept_by_a_rule(&self, said: &str) -> Option<String> {
+        let _ = said;
+        None
     }
 
     /// Keep a rule the person chose with "always allow".
@@ -668,6 +688,7 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 only_hosts,
                 unreadable,
                 read_only,
+                without_variables,
             },
             Confinement::Sandbox {
                 writable: now_writable,
@@ -677,6 +698,7 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 only_hosts: now_hosts,
                 unreadable: now_unreadable,
                 read_only: now_read_only,
+                without_variables: now_without,
             },
         ) => {
             let all_in = |some: &[PathBuf], all: &[PathBuf]| some.iter().all(|place| all.contains(place));
@@ -692,6 +714,7 @@ pub(crate) fn opens_no_more(shown: &Confinement, now: &Confinement) -> bool {
                 && all_in(now_sockets, unix_sockets)
                 && (*network || !now_network)
                 && hosts_are_in
+                && without_variables.iter().all(|name| now_without.contains(name))
                 && all_in(unreadable, now_unreadable)
                 && read_only.iter().all(still_kept)
         }
@@ -756,6 +779,7 @@ mod tests {
                 writable,
                 readable,
                 unix_sockets,
+                without_variables: vec!["KEPT".into()],
                 unreadable,
                 read_only,
                 network,
@@ -780,6 +804,11 @@ mod tests {
         assert!(!is_covered(&|_, network| *network = true));
         assert!(is_covered(&|places, _| places[3].append(&mut places[4].clone())), "hidden is kept as well");
         assert!(opens_no_more(&Confinement::None, &shown) && !opens_no_more(&shown, &Confinement::None));
+
+        let mut more = shown.clone();
+        let Confinement::Sandbox { without_variables, .. } = &mut more else { unreachable!() };
+        without_variables.push("MORE".into());
+        assert!(opens_no_more(&shown, &more) && !opens_no_more(&more, &shown), "a variable comes back");
 
         let hosts = |hosts: Option<&[&str]>| {
             let mut walls = walls(&|_, network| *network = true);

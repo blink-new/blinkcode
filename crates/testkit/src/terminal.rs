@@ -305,6 +305,10 @@ impl Terminal {
     pub fn start_with(options: TerminalOptions, answers: Answers) -> Result<Self> {
         let size = PtySize { rows: options.rows, cols: options.cols, pixel_width: 0, pixel_height: 0 };
         let pair = open_pair(size)?;
+        // `portable-pty` asks `getpwuid` for the person's shell at every start, and all threads share
+        // its memory. Two at once damage the heap, and the test crashes somewhere else.
+        static IN_TURN: Mutex<()> = Mutex::new(());
+        let turn = lock(&IN_TURN);
         let mut command = CommandBuilder::new(&options.program);
         command.args(&options.args);
         command.cwd(&options.cwd);
@@ -316,6 +320,7 @@ impl Terminal {
         }
         let started = Instant::now();
         let child = pair.slave.spawn_command(command)?;
+        drop(turn);
         // Held open here, the slave would keep the reader below from ever ending.
         drop(pair.slave);
 

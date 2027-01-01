@@ -138,7 +138,8 @@ fn code_that_leaves_itself_says_what_a_yes_opens() {
     let code = world.fill(CODE);
     let opens = "names HOME/.ssh/id_rsa, where keys and logins are kept, and after a yes it can read that";
     let opens = world.fill(opens);
-    let excluded = Sandbox { works: true, excluded: vec!["python3".into()], ..Sandbox::default() };
+    let excluded =
+        Sandbox { works: true, excluded: vec!["python3 *".into(), "ps *".into()], ..Sandbox::default() };
     let excluded = PermissionEngine::new(RuleSet::new(), world.places()).with_sandbox(excluded);
     let held = world.engine(RuleSet::new(), true);
     let unheld = world.engine(RuleSet::new(), false);

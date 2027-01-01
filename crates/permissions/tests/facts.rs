@@ -178,7 +178,7 @@ fn who_may_answer() {
         assert_eq!(got.action, Action::Ask, "{line}: {}", got.reason);
         got.answered_by
     };
-    use AnsweredBy::{Hook, Judge, Person};
+    use AnsweredBy::{Hook, Judge, Person, RequestHook};
     assert_eq!(by(&open, "make"), Judge);
     assert_eq!(by(&held, "docker ps"), Judge);
     assert_eq!(by(&open, "rm -rf ~; make"), Person);
@@ -193,7 +193,7 @@ fn who_may_answer() {
     let strict = world.engine(asks, false);
     assert_eq!(
         (by(&strict, line), by(&strict, "git push"), by(&strict, "make; git push")),
-        (Hook, Hook, Hook)
+        (Hook, RequestHook, RequestHook)
     );
     assert_eq!(by(&strict, "make"), Judge);
 }

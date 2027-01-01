@@ -229,19 +229,37 @@ settings! {
         additional_directories "additionalDirectories": Vec<String> = Join, Trusted;
         /// Nobody can use the mode that never asks.
         disable_bypass "disableBypass": bool = TrueWins, Anyone;
+        /// Read nothing outside the project and the folders you added, in every mode. Commands still
+        /// read the system and the tools they need.
+        block_reads_outside "blockReadsOutsideWorkingDirectories": bool = TrueWins, Anyone;
+        /// Change no file outside the project and the folders you added, in every mode. What commands
+        /// write is a matter of the sandbox.
+        block_writes_outside "blockWritesOutsideWorkingDirectories": bool = TrueWins, Anyone;
+        /// Nobody can use the mode in which a model judges in place of the person.
+        disable_auto "disableAuto": bool = TrueWins, Anyone;
+        /// What would be a question is refused, so that a session nobody watches goes on.
+        deny_instead_of_prompting "denyInsteadOfPrompting": bool = TrueWins, Person;
     }
 
     /// What commands may touch. The system enforces it.
     pub struct Sandbox {
         /// Run commands in the sandbox. This is on unless you switch it off.
-        enabled "enabled": Option<bool> = Replace, Trusted;
-        /// Run nothing when the sandbox can't be enforced here.
+        enabled "enabled": Option<bool> = TrueCloses, Trusted;
+        /// Run no command when the sandbox can't be enforced here, and none outside it. The
+        /// session still starts, other than with `failIfUnavailable`.
         required "required": bool = TrueWins, Anyone;
+        /// Don't start when the sandbox can't be enforced here. Where it can, commands may still
+        /// ask to run outside it, other than with `required`.
+        fail_if_unavailable "failIfUnavailable": bool = TrueWins, Anyone;
         /// Run sandboxed commands without a question.
-        auto_allow "autoAllow": Option<bool> = Replace, Trusted;
-        /// Let a command that fails in the sandbox ask to run outside it.
-        allow_unconfined "allowUnconfined": Option<bool> = Replace, Trusted;
-        /// Commands that always run outside the sandbox.
+        auto_allow "autoAllow": Option<bool> = FalseCloses, Trusted;
+        /// Let a command that fails in the sandbox ask to run outside it. With `false` nothing
+        /// runs outside, not even `excludedCommands`.
+        allow_unconfined "allowUnconfined": Option<bool> = FalseCloses, Trusted;
+        /// Let no command ask to run outside the sandbox. `excludedCommands` still do, other than
+        /// with `"allowUnconfined": false`.
+        only_excluded_leave "onlyExcludedLeave": bool = TrueWins, Anyone;
+        /// Commands that run outside the sandbox: `docker` is that command alone, `docker *` is that with anything behind it.
         excluded_commands "excludedCommands": Vec<String> = Join, Trusted;
         /// More places commands may write to.
         writable "writable": Vec<String> = Join, Trusted;
@@ -251,6 +269,8 @@ settings! {
         unreadable "unreadable": Vec<String> = Join, Anyone;
         /// Places that may be read although they are hidden by default.
         readable "readable": Vec<String> = Join, Trusted;
+        /// Variables that commands in the sandbox don't get.
+        without_variables "withoutVariables": Vec<String> = Join, Anyone;
         /// What commands may reach on the network.
         network "network": SandboxNetwork = Join, Anyone;
     }
@@ -262,7 +282,7 @@ settings! {
         /// Domains commands may never reach.
         denied_domains "deniedDomains": Vec<String> = Join, Anyone;
         /// Let commands open ports on this computer and connect to them.
-        local "local": Option<bool> = Replace, Trusted;
+        local "local": Option<bool> = FalseCloses, Trusted;
         /// Unix sockets commands may use.
         unix_sockets "unixSockets": Vec<String> = Join, Trusted;
     }
@@ -408,7 +428,7 @@ settings! {
     /// Notes the agent keeps between sessions.
     pub struct MemorySettings {
         /// Keep and read notes. This is on unless you switch it off.
-        enabled "enabled": Option<bool> = Replace, Anyone;
+        enabled "enabled": Option<bool> = FalseCloses, Anyone;
         /// The folder for notes.
         directory "directory": Option<String> = Replace, Person;
     }

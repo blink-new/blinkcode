@@ -71,7 +71,7 @@ async fn ten_thousand_tools_stay_quick() {
     }
     let again = start.elapsed() / 100;
     let start = Instant::now();
-    assert_eq!(bench.tools.find("tool_1999")[0].name, "mcp__web__tool_1999");
+    assert_eq!(bench.tools.find("tool_1999")[0].spec().name, "mcp__web__tool_1999");
     let search = start.elapsed();
     println!("first {first:?}, then {again:?}, search {search:?}");
     assert!(first < Duration::from_millis(50), "{first:?}");

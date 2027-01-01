@@ -65,7 +65,7 @@ pub(super) async fn command(
     let env_path = env_file.as_ref().map(|file| file.path().to_owned());
     let start = move |line: CommandLine| {
         let mut command = line.command();
-        command.current_dir(cwd).env_clear().envs(env);
+        command.current_dir(cwd).env_clear().envs(env).envs(blinkcode_api::only_from_path());
         if let Some(path) = env_path {
             command.env("CLAUDE_ENV_FILE", path);
         }

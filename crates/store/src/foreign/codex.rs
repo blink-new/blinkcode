@@ -148,15 +148,7 @@ fn read_into(story: &mut Story, at: &mut u64, path: &Path, bytes: u64, depth: us
             }
             Some("response_item") => add_item(story, *at, payload),
             Some("event_msg") => add_event(story, payload),
-            Some("compacted") => {
-                let said = text(payload, "message").filter(|text| !text.is_empty()).map(str::to_owned);
-                let kept = payload.get("replacement_history").and_then(Value::as_array).into_iter().flatten();
-                let kept = kept.flat_map(content_of).filter_map(|part| match part {
-                    Part::Text { text } => Some(text),
-                    _ => None,
-                });
-                story.add(*at, Step::Summary(said.unwrap_or_else(|| kept.collect::<Vec<_>>().join("\n\n"))));
-            }
+            Some("compacted") => add_summary(story, *at, payload),
             Some(kind) => story.unknown(*at, &format!("Codex: {kind}"), payload),
             None => {}
         }
@@ -176,6 +168,31 @@ fn read_base(story: &mut Story, at: &mut u64, path: &Path, base: &Value, depth: 
             story.add_note(*at, format!("[Codex] The beginning is in another file that is gone ({id})."));
             Ok(())
         }
+    }
+}
+
+/// What takes the place of everything before it. The provider can write it so that only that provider can read it, and
+/// beside it stand the person's words without any answer. Then what was before says more, and it is still there.
+fn add_summary(story: &mut Story, at: u64, compacted: &Value) {
+    if let Some(said) = text(compacted, "message").filter(|said| !said.trim().is_empty()) {
+        return story.add(at, Step::Summary(said.to_owned()));
+    }
+    let kept = || compacted.get("replacement_history").and_then(Value::as_array).into_iter().flatten();
+    let is_sealed = kept().any(|item| {
+        matches!(text(item, "type"), Some("compaction" | "compaction_summary" | "context_compaction"))
+    });
+    if is_sealed && !story.is_empty() {
+        return;
+    }
+    // Its instructions are in there as well, and are of no use to anybody else.
+    let said = kept().filter(|item| matches!(text(item, "role"), Some("user" | "assistant")));
+    let said = said.flat_map(content_of).filter_map(|part| match part {
+        Part::Text { text } => Some(text),
+        _ => None,
+    });
+    let said = said.collect::<Vec<_>>().join("\n\n");
+    if !said.is_empty() {
+        story.add(at, Step::Summary(said));
     }
 }
 

@@ -2,6 +2,7 @@
 //! session goes on with it, and an earlier one has its own.
 
 use blinkcode_protocol::{Command, Effort, Event, EventBody, PermissionMode};
+use blinkcode_store::foreign::Agent;
 
 use crate::{
     headless::args::RunArgs,
@@ -46,8 +47,10 @@ impl Chosen {
         let mut chosen = Self::default();
         // What has no number isn't from its file: the start says with it what holds now.
         for event in before.iter().filter(|event| event.seq > 0) {
-            // A copy has it once more, where its own part begins.
-            if let EventBody::SessionStarted { model, .. } = &event.body {
+            // A copy has it once more, where its own part begins. What was held in another program had a model of that.
+            if let EventBody::SessionStarted { model, provider, .. } = &event.body
+                && !provider.as_deref().is_some_and(Agent::is_one)
+            {
                 chosen.model.get_or_insert_with(|| model.clone());
             }
             chosen.event(event);

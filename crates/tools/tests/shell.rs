@@ -562,6 +562,7 @@ async fn the_next_command_can_read_a_long_output() {
         unreadable: vec![data.path().to_owned()],
         read_only: vec![],
         readable: vec![],
+        without_variables: Vec::new(),
         unix_sockets: vec![],
         network: false,
         only_hosts: None,

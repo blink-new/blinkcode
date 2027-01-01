@@ -40,6 +40,9 @@ impl AgentHost {
         if asked.is_empty() {
             return Ok(());
         }
+        if let Some(why) = self.shared.parts.permissions.refuses_questions() {
+            return Err(kept(&format!("These file changes need approval, and {why}."), &asked));
+        }
         if self.mode() == PermissionMode::DontAsk || !self.shared.is_attended() {
             return Err(kept("These file changes need approval, and this run can't ask for it.", &asked));
         }

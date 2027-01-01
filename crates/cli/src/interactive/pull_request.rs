@@ -15,6 +15,7 @@ use tokio::{
 };
 
 use super::{folder, own_line::Facts};
+use crate::session::no_login_but_its_own;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 /// While checks are running, somebody waits for them.
@@ -67,6 +68,7 @@ pub async fn keep(place: String, mut facts: watch::Receiver<Facts>, inbox: Inbox
 
 async fn ask(place: &Path) -> Answer {
     let mut command = Command::new("gh");
+    no_login_but_its_own(command.as_std_mut());
     command
         .args(["pr", "view", "--json", "number,state,url,statusCheckRollup"])
         .current_dir(place)

@@ -59,6 +59,20 @@ async fn one_question_is_answered_with_a_number_with_several_or_in_words() {
     }
 }
 
+/// The form says four, and a model that sends six has still asked something. Each of them can be chosen.
+#[tokio::test(flavor = "multi_thread")]
+async fn six_options_are_shown_and_the_last_one_counts() {
+    let options = ["Postgres", "SQLite", "Redis", "MySQL", "Mongo", "Cassandra"];
+    let (stage, terminal) = asked(json!([question("database", &options, false)])).await;
+    // The window holds fewer rows, and goes along with the mark.
+    (0..5).for_each(|_| terminal.press(Key::Down).unwrap());
+    terminal.wait_until("the last one", |screen| is_chosen(screen, "6 Cassandra")).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Thank you.").unwrap();
+    let told = last_text(stage.asked().last().unwrap());
+    assert!(told.contains("Cassandra"), "{told}");
+}
+
 /// F-0689: the second is answered first, the first one is changed afterwards, and all three go
 /// to the model in one piece.
 #[tokio::test(flavor = "multi_thread")]

@@ -817,11 +817,14 @@ impl SessionHost for AgentHost {
     }
 
     async fn ask(&self, questions: Vec<Question>) -> Result<Vec<String>, ToolError> {
-        if !self.shared.is_attended() {
-            return Err(ToolError::Failed(
-                "Nobody is here to answer. Decide by yourself, and say in your answer what you assumed."
-                    .into(),
-            ));
+        let refused = self.shared.parts.permissions.refuses_questions();
+        let why = refused.map(|why| format!("Nothing can be asked, because {why}."));
+        if let Some(why) =
+            why.or_else(|| (!self.shared.is_attended()).then(|| "Nobody is here to answer.".into()))
+        {
+            return Err(ToolError::Failed(format!(
+                "{why} Decide by yourself, and say in your answer what you assumed."
+            )));
         }
         let cancel = lock(&self.turn).clone();
         let (answer, answered) = oneshot::channel();
@@ -857,10 +860,14 @@ impl SessionHost for AgentHost {
                 "Plan mode is off, so no plan was shown and none was approved. You have the same rights as before.",
             );
         }
-        if !self.shared.is_attended() {
-            return Ok(ToolOutput::text(
-                "Nobody is here to approve it. Don't change anything. End now, with the whole plan as your answer.",
-            ));
+        let refused = self.shared.parts.permissions.refuses_questions();
+        let why = refused.map(|why| format!("It can't be approved here, because {why}."));
+        if let Some(why) =
+            why.or_else(|| (!self.shared.is_attended()).then(|| "Nobody is here to approve it.".into()))
+        {
+            return Ok(ToolOutput::text(format!(
+                "{why} Don't change anything. End now, with the whole plan as your answer."
+            )));
         }
         let cancel = lock(&self.turn).clone();
         let (answer, answered) = oneshot::channel();
