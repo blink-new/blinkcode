@@ -10,7 +10,7 @@ use support::*;
 const KEYS: &str = "↑↓ move    enter choose    esc back";
 
 fn skill(name: &str) -> CustomCommand {
-    CustomCommand { name: name.into(), argument: String::new(), description: "Theirs.".into() }
+    CustomCommand { name: name.into(), argument: String::new(), description: "Theirs.".into(), finds: false }
 }
 
 /// The names in the open list, from the top, without what was typed.
@@ -199,6 +199,7 @@ fn a_list_opens_where_there_is_room() {
         name: format!("mine-{n:02}"),
         argument: String::new(),
         description: "x".into(),
+        finds: false,
     };
     for height in 20..50 {
         for typed in ["/", "/mode ", "/mine"] {

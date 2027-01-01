@@ -8,8 +8,11 @@ mod support;
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 
-use blinkcode_testkit::Reply;
-use support::*;
+use blinkcode_testkit::{Key, Reply};
+use support::{
+    person::{open, say},
+    *,
+};
 
 /// So old that it doesn't know `--show-scope`, which came with 2.26.
 const OLD: &str =
@@ -112,4 +115,59 @@ async fn a_repository_that_leads_to_the_home_folder_shows_nothing_of_it() {
     let ended = stage.end(stage.command(&["review"]), None).await;
     assert!(ended.stderr.contains("Trust the folder first"), "{}", ended.stderr);
     assert_eq!(stage.asked().len(), 1, "no reviewer was asked");
+}
+
+/// The beginning of what is said instead. The rest breaks where the window ends.
+const UNTRUSTED: &str = "own settings run programs on every file";
+
+/// What `/diff` shows, with or without trust.
+fn diff(stage: &Stage, args: &[&str], shows: &str) -> String {
+    let terminal = open(stage, args, &[]);
+    terminal.wait_for("▸▸ ").unwrap();
+    terminal.type_text("/diff commit").unwrap();
+    terminal.wait_for_marked("/diff commit").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for(shows).unwrap()
+}
+
+/// Git LFS is such a filter. Who trusts the folder sees the changes, and nobody else starts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_runs_a_filter_only_in_a_folder_that_is_trusted() {
+    let stage = stage(true).await;
+    diff(&stage, &[], UNTRUSTED);
+    assert!(!ran(&stage).exists(), "nobody has said yes yet");
+    let screen = diff(&stage, &["--trust"], "+  two");
+    assert!(screen.contains("a.txt") && ran(&stage).exists(), "{screen}");
+}
+
+/// The same for a repository whose files are in another folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_shows_another_folder_only_when_this_one_is_trusted() {
+    let stage = stage(false).await;
+    let other = tempfile::tempdir().unwrap();
+    fs::write(other.path().join("a.txt"), "private words\n").unwrap();
+    git(stage.project.path(), &["config", "core.worktree", other.path().to_str().unwrap()]);
+    let screen = diff(&stage, &[], UNTRUSTED);
+    assert!(!screen.contains("private words"), "{screen}");
+    diff(&stage, &["--trust"], "+  private words");
+}
+
+/// 2F21: a repository without a commit is one, and `/diff` says what it has.
+#[tokio::test(flavor = "multi_thread")]
+async fn diff_in_a_repository_without_a_commit() {
+    let stage = Stage::new([]).await;
+    git(stage.project.path(), &["init", "-q"]);
+    let terminal = open(&stage, &[], &[]);
+    say(&terminal, "/diff");
+    terminal.wait_for("This repository has no commits yet, and no files").unwrap();
+    stage.write("a.txt", "brand new\n");
+    say(&terminal, "/diff");
+    terminal.wait_for("+  brand new").unwrap();
+    // 2A9: from there a key leads to the branch, and what is missing is said in the same place.
+    terminal.type_text("b").unwrap();
+    terminal.wait_for("This repository has no commits yet").unwrap();
+    let screen = terminal.wait_for("c last commit").unwrap();
+    assert!(screen.contains("Changed on this branch") && !screen.contains("brand new"), "{screen}");
+    terminal.type_text("c").unwrap();
+    terminal.wait_for("+  brand new").unwrap();
 }

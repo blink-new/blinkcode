@@ -22,7 +22,7 @@ use blinkcode_tui::{
 };
 use ignore::WalkBuilder;
 
-use super::{changes, ideas, look, news, paying::Paying, settings, trust::Waiting};
+use super::{changes, ideas, look, news, paying::Paying, reviews, settings, trust::Waiting};
 use crate::{
     headless::args::RunArgs,
     models, out, presence,
@@ -223,7 +223,11 @@ impl Host for Folder {
     }
 
     fn changes(&self, since: &Since) -> Result<Option<String>, String> {
-        changes::of(&self.path, since)
+        changes::of(&self.path, since, self.waiting.is_trusted())
+    }
+
+    fn reviews(&self, query: &str) -> Vec<Choice> {
+        reviews::list(&self.path, query, self.waiting.is_trusted())
     }
 
     fn shortcuts(&self) -> String {
