@@ -850,7 +850,7 @@ impl App {
     fn question_panel(&mut self, place: &Place, height: usize) -> question::Panel {
         self.questions.draw();
         self.questions.has_words = !self.draft.is_blank();
-        let (mut below, mut cursor) = (Vec::new(), None);
+        let (mut below, mut cursor) = (self.sent_rows(place.width), None);
         if !self.draft.is_empty() {
             // What was typed meanwhile isn't lost, and isn't an answer. Its row is the one that is written in, and it
             // is as bright as the next letter is for it.
@@ -867,14 +867,33 @@ impl App {
             let is_written = self.questions.keyboard() == Keyboard::Words;
             cursor = is_written.then_some(line.width() + col);
             line.push(&rows[row].line.text, if is_written { TEXT } else { SOFT });
-            below.extend([Line::default(), line]);
+            below.extend(below.is_empty().then(Line::default));
+            below.push(line);
         }
         let mut panel = self.questions.rows(place.width, height.saturating_sub(below.len()));
         if let Some(col) = cursor {
-            panel.cursor = Some((col, panel.rows.len() + 1));
+            panel.cursor = Some((col, panel.rows.len() + below.len() - 1));
         }
         panel.rows.extend(below);
         panel
+    }
+
+    /// What was sent while this question stands there. The agent reads it after the answer, and nobody should wonder
+    /// where their sentence went.
+    fn sent_rows(&self, width: usize) -> Vec<Line> {
+        // In a narrow window the words themselves matter more.
+        let hint = if width < 60 { "" } else { "waits for your answer" };
+        let Some(sent) = self.on_its_way().last() else { return Vec::new() };
+        let words = Words::of(&sent.parts.iter().collect::<Vec<_>>()).into_text();
+        let words = if words.trim().is_empty() { "a picture" } else { &words };
+        // Of a paste of megabytes only the beginning is seen.
+        let end = words.char_indices().nth(1_000).map_or(words.len(), |(at, _)| at);
+        let text = text::prose(&words[..end]).replace('\n', " ");
+        let mut line = frame::label("Sent", SOFT);
+        line.push(&text::shorten(&text, width.saturating_sub(VERBS + hint.len() + 2)), SOFT);
+        line.push(&" ".repeat(width.saturating_sub(line.width() + hint.len())), SOFT);
+        line.push(hint, SOFT);
+        vec![Line::default(), line]
     }
 
     /// What is happening, for how long, and how to stop it. The mark beats when the model

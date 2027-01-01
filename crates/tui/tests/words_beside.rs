@@ -115,6 +115,37 @@ fn no_pause_makes_an_answer_of_a_sentence() {
     }
 }
 
+/// Nobody wonders where their sentence went: it stands where the draft was, and says what it waits for.
+#[test]
+fn what_was_sent_stands_below_the_question() {
+    for (words, asks) in ALL {
+        let mut person = writing(asks);
+        person.types("step 2");
+        person.press(Code::Enter);
+        let screen = drawn(&mut person);
+        let row = |screen: &Screen| {
+            let text = screen.text();
+            text.lines().find(|row| row.contains("please do step 2")).unwrap_or_default().trim().to_owned()
+        };
+        assert!(
+            row(&screen).starts_with("Sent  ") && row(&screen).ends_with("waits for your answer"),
+            "{words}"
+        );
+        assert_eq!(look_of(&screen, "please do step 2"), look_of(&screen, "Sent"), "{words}: it is grey");
+        // The next sentence has its own row below it.
+        let screen = person.types("and 3");
+        assert!(
+            screen.contains("please do step 2") && screen.contains("Draft       and 3"),
+            "{words}: {screen}"
+        );
+        assert!(before_cursor(&drawn(&mut person)).ends_with("and 3"), "{words}");
+    }
+    let mut person = writing(|person| person.asks(None, "r1", "make test"));
+    person.size = (40, 24);
+    person.press(Code::Enter);
+    assert!(person.screen().contains("please do"), "{}", person.screen());
+}
+
 /// With nothing in the prompt a question is answered as ever, and who has just begun to type gives no yes.
 #[test]
 fn with_an_empty_prompt_the_keys_are_for_the_question() {
