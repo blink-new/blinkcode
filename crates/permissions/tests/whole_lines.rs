@@ -113,6 +113,38 @@ fn no_two_things_become_one() {
     }
 }
 
+/// Whatever stands before it, and whatever a file is called: a line that leaves the sandbox says so, for the part that
+/// takes it there.
+#[test]
+fn nothing_hides_that_a_line_leaves() {
+    let world = World::new();
+    let allowed = world.engine(RuleSet::new().with(Behavior::Allow, "Bash(git push:*)"), true);
+    let asked = world.engine(RuleSet::new(), true);
+    let many = |count: usize| (0..count).map(|number| format!("rm -rf src/{number}; ")).collect::<String>();
+    let mut wrong = Vec::new();
+    for before in [
+        "echo x > .git/hooks/pre-commit; ".to_owned(),
+        "echo x > '.git/hooks/outside the sandbox'; ".to_owned(),
+        "touch 'outside the sandbox'; ".to_owned(),
+        "echo x > '.git/hooks/needs your Git login, which the sandbox hides'; ".to_owned(),
+        many(2),
+        many(3),
+        many(7),
+        format!("chmod -R 777 .; {}", many(3)),
+    ] {
+        for engine in [&allowed, &asked] {
+            let got = decide(&world, engine, Default, &format!("{before}git push"), false);
+            assert_eq!((got.action, &got.hold), (Action::Ask, &Some(Hold::Outside)), "{before}");
+            if got.reason.matches("`git push` needs your Git login, which the sandbox hides. So all").count()
+                != 1
+            {
+                wrong.push(format!("{before}\n   {}", got.reason));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The person reads about all of it. The judge reads one sentence, about the first part that needs a yes, and finds
 /// the others in what they do.
 #[test]
@@ -126,14 +158,24 @@ fn the_judge_reads_about_the_first_part() {
             "`echo x` changes .git/config",
         ),
         (
+            "curl -o ../x https://a.example && touch a",
+            ["wants to reach a.example. Only that opens", "../x, which is outside the project"],
+            "`curl -o ../x https://a.example` changes ../x, which is outside the project.",
+        ),
+        (
+            "kill 1234 && touch a",
+            ["`kill 1234` can't do its work inside the sandbox", "So all of this would run outside"],
+            "`kill 1234` only works outside the sandbox, so it needs your yes.",
+        ),
+        (
             "python3 x.py && gh pr list && git push",
             ["`git push` needs your Git login", "Python code runs outside the sandbox with it"],
-            "`gh pr list` needs your GitHub login",
+            "`gh pr list` needs the network, so after a yes it runs outside the sandbox.",
         ),
         (
             "curl https://a.example && curl https://b.example && python3 x.py",
             ["It wants to reach a.example and b.example. Only these open", "It also runs Python code"],
-            "`curl https://a.example` wants to reach a.example. Only that opens",
+            "`curl https://a.example` goes online, which needs your yes in this mode.",
         ),
     ] {
         let got = decide(&world, &engine, Auto, line, false);
@@ -143,20 +185,6 @@ fn the_judge_reads_about_the_first_part() {
         assert!(facts.why.starts_with(judged), "{line}: {}", facts.why);
         assert!(!others.iter().any(|other| facts.why.contains(other)), "{line}: {}", facts.why);
         assert_eq!(facts.does.unwrap().len(), line.split(" && ").count(), "{line}");
-    }
-}
-
-/// A file can be called like our own words. They still stand there for the part that leaves.
-#[test]
-fn no_name_hides_that_a_line_leaves() {
-    let world = World::new();
-    let engine = world.engine(RuleSet::new().with(Behavior::Allow, "Bash(git push:*)"), true);
-    for name in ["x", "outside the sandbox", "needs your Git login, which the sandbox hides"] {
-        let got = decide(&world, &engine, Default, &format!("echo x > '.git/hooks/{name}'; git push"), false);
-        assert_eq!((got.action, got.hold), (Action::Ask, Some(Hold::Outside)), "{name}");
-        let told =
-            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside";
-        assert!(got.reason.starts_with(told), "{name}: {}", got.reason);
     }
 }
 

@@ -28,14 +28,6 @@ impl View<'_> {
         opening.is_some_and(|opening| opening.why == finding.why)
     }
 
-    /// What a question says about one part alone, with the hosts that it opens.
-    pub(super) fn about_one(self, part: &Judged, finding: &Finding) -> String {
-        match self.opening(std::slice::from_ref(part), finding.opens.clone()) {
-            Some(opening) if opening.why != finding.why => with_more(opening.why, Some(&finding.why)),
-            _ => finding.why.clone(),
-        }
-    }
-
     /// `asks`: the parts that need a yes, each with its reason and the most serious first. `opens`: what a yes opens
     /// for the whole line.
     pub(super) fn about_all(
@@ -63,13 +55,22 @@ impl View<'_> {
 
         // Settings that can't be read are one reason for all parts, and the same part twice needs one. Two that were
         // cut to the same letters look like one, so they are counted.
-        let mut all: Vec<String> = Vec::new();
+        let says_it =
+            |index: usize, finding: &Finding| behind_why(index, finding).is_some() || finding.why == UNKEPT;
+        // `true`: it is why the line leaves, which is told in any case.
+        let mut all: Vec<(String, bool)> = Vec::new();
         let mut shown: Vec<(String, usize, &Finding)> = Vec::new();
         for (index, finding) in others.iter().copied() {
             let part = &judged[*index].shown;
             if self.is_about_hosts(&judged[*index], finding) {
                 continue;
             }
+            let known = named_if_one_of_many(part, &finding.why);
+            if all.iter().any(|(all, _)| *all == known) {
+                continue;
+            }
+            let is_way_out = out.is_some_and(|out| out.shown == *part) && says_it(*index, finding);
+            all.push((known, is_way_out));
             let why = match behind_why(*index, finding).filter(|_| judged.len() > 1) {
                 Some(more) => {
                     format!("{}{more}", with_more(self.needs_outside(&judged[*index]), means.take()))
@@ -77,24 +78,18 @@ impl View<'_> {
                 None => finding.why.clone(),
             };
             let whole = named_if_one_of_many(part, &why);
-            if all.contains(&whole) {
-                continue;
-            }
             let short = match judged.len() {
-                1 => whole.clone(),
+                1 => whole,
                 _ => whole.replacen(&format!("`{part}`"), &format!("`{}`", both_ends(part)), 1),
             };
-            all.push(whole);
             if shown.len() < REASONS && !shown.iter().any(|(known, ..)| *known == short) {
                 shown.push((short, *index, finding));
             }
         }
-        let more = all.len() - shown.len();
-
-        let says_it = |(_, index, finding): &(String, usize, &Finding)| {
-            behind_why(*index, finding).is_some() || finding.why == UNKEPT
-        };
-        if let Some(part) = out.filter(|_| !shown.iter().any(says_it)) {
+        let mut more = all.len() - shown.len();
+        if let Some(part) = out.filter(|_| !shown.iter().any(|(_, index, finding)| says_it(*index, finding)))
+        {
+            more -= usize::from(all.iter().any(|(_, is_way_out)| *is_way_out));
             let why = match judged.len() {
                 1 => self.why_outside(part),
                 _ => with_more(self.needs_outside(part), Some(ALL_LEAVES)),

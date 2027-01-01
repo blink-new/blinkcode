@@ -206,7 +206,9 @@ impl<'e> View<'e> {
             only(&shut),
             uploads(&shut)
         );
-        Some(Finding { opens: shut, ..Finding::new(Answer::Ask, why) })
+        // Measured words. The hosts, and who named them, are facts of their own.
+        let for_judge = Some("it goes online, which needs your yes in this mode".into());
+        Some(Finding { opens: shut, for_judge, ..Finding::new(Answer::Ask, why) })
     }
 
     /// A command that failed because these were refused to it. It chose them itself, whatever its words say, so

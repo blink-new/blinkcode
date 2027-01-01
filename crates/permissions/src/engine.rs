@@ -1307,9 +1307,12 @@ impl<'e> View<'e> {
         let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max().unwrap_or_default();
         if worst.as_ref().is_some_and(|worst| worst.level == Answer::Ask) {
             let for_judge = asks.first().map(|(index, first)| {
-                let part = &judged[*index];
-                let why = self.about_one(part, first);
-                if judged.len() == 1 { why.into() } else { name_the_part(&part.shown, &why).into() }
+                let why = first.for_judge.as_deref().unwrap_or(&first.why);
+                if judged.len() == 1 {
+                    why.to_owned().into()
+                } else {
+                    name_the_part(&judged[*index].shown, why).into()
+                }
             });
             asks.sort_by_key(|(index, finding)| std::cmp::Reverse(self.weight(&judged[*index], finding)));
             let why = self.about_all(mode, judged, &asks, &opens);
@@ -1752,8 +1755,9 @@ impl<'e> View<'e> {
             (Some(finding), Some(_)) => finding,
             (file, None) => {
                 let why = with_more(self.why_outside(part), starts);
-                let leaving =
-                    Finding::new(Answer::Ask, why).at_least(self.let_out_by(std::slice::from_ref(part)));
+                let for_judge = Some(if part.network { NETWORK_OUTSIDE } else { ONLY_OUTSIDE }.into());
+                let leaving = Finding { for_judge, ..Finding::new(Answer::Ask, why) }
+                    .at_least(self.let_out_by(std::slice::from_ref(part)));
                 file.map_or(leaving.clone(), |file| besides(leaving, file))
             }
         }
@@ -2030,6 +2034,9 @@ impl<'e> View<'e> {
     }
 }
 
+/// What a judge reads about a command that leaves, in words that were measured. Why it has to is a fact of its own.
+const NETWORK_OUTSIDE: &str = "it needs the network, so after a yes it runs outside the sandbox";
+const ONLY_OUTSIDE: &str = "it only works outside the sandbox, so it needs your yes";
 const LEAVES: &str = "it wants to run outside the sandbox";
 const AND_THERE: &str = ", where it can read and change whatever you can, your keys too";
 const UNKEPT: &str = "this command runs outside the sandbox, so blocked files and folders aren't protected";
