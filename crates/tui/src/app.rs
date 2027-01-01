@@ -184,7 +184,7 @@ pub enum Sandbox {
 impl Sandbox {
     /// For `/status`. What the person types after `!` runs outside in every mode, so this is about the agent.
     fn in_words(&self, mode: PermissionMode) -> String {
-        match (self, mode) {
+        let says: String = match (self, mode) {
             (Self::Missing, _) => "Off. Any command that runs can read and change anything you can".into(),
             (Self::NothingRuns(why), _) => format!("Not available, so the agent runs no commands. {why}"),
             (_, PermissionMode::Plan) => {
@@ -197,7 +197,13 @@ impl Sandbox {
             (_, PermissionMode::DontAsk) => "On. Only a rule lets a command of the agent run outside it".into(),
             _ => "On. The agent's commands write only to allowed folders, unless you, a rule or a hook allows more"
                 .into(),
+        };
+        // macOS needs nothing in these places. In a plan commands can't write to the project.
+        let stands = matches!(self, Self::Holds { .. }) && mode != PermissionMode::Plan;
+        if !(cfg!(target_os = "linux") && stands) {
+            return says;
         }
+        format!("{says}. Empty folders such as .claude can stand in the project while a command runs")
     }
 }
 

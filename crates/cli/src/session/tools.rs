@@ -2,7 +2,7 @@
 
 use std::{path::Path, sync::Arc, time::Duration};
 
-use blinkcode_api::{CommandError, CommandRequest, CommandRunner, RunningCommand, Tool};
+use blinkcode_api::{CommandError, CommandRequest, CommandRunner, Confinement, RunningCommand, Tool};
 use blinkcode_config::Config;
 use blinkcode_engine::PersonShell;
 use blinkcode_tools::{EditForm, searches_of_this_person};
@@ -82,6 +82,10 @@ impl<R: CommandRunner> CommandRunner for InShell<R> {
 
     fn can_confine(&self) -> bool {
         self.runner.can_confine()
+    }
+
+    fn kept_empty(&self, project: &Path, confinement: &Confinement) -> Vec<&'static str> {
+        self.runner.kept_empty(project, confinement)
     }
 }
 
