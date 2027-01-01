@@ -204,8 +204,8 @@ fn the_keys_fit_into_a_usual_window() {
         }
         let from = page.lines().position(|line| line.contains("enter        send"));
         let rows = page.lines().skip(from.unwrap_or(0)).take_while(|line| !line.trim().is_empty()).count();
-        // A Mac has one key more, and it fits into the last row.
-        assert_eq!(rows, most, "{page}");
+        // A Mac has one key more, which fits into the last row, and Windows has one less.
+        assert_eq!(rows, most - usize::from(cfg!(windows)), "{page}");
     }
     let mut person = Person::with_agents(0);
     person.size = (50, 20);

@@ -53,8 +53,8 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("@", "find files", "folders work too"),
         key("!", "run a command", "outside the sandbox    tab complete    backspace exit when empty"),
         key("shift+tab", "change the mode", ""),
-        key("ctrl+o", "show all", "search the conversation or expand a long paste"),
         key("alt+x twice", "stop all agents", "keep this session open"),
+        key("ctrl+o", "show all", "search the conversation or expand a long paste"),
         key("ctrl+c", "stop or exit", "clear the prompt before exiting"),
         key("ctrl+t", "show agents", "open, answer or stop a running agent    again for the steps"),
         key("ctrl+r", "search prompts", ""),
@@ -175,6 +175,15 @@ pub fn sheet(own: &Shortcuts, has_alt: bool, width: usize) -> Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A system has 24 to 26 of these keys. In two columns a long name on the right would cut what the keys there do, so
+    /// the long ones are in the first half on each of them.
+    #[test]
+    fn long_names_of_keys_stand_on_the_left_on_every_system() {
+        let common: Vec<_> = defaults(true).into_iter().filter(|entry| entry.common).collect();
+        let last = common.iter().rposition(|entry| entry.keys.len() > "ctrl+x".len() + 1).unwrap();
+        assert!(last < 12, "{} is at {last}", common[last].keys);
+    }
 
     /// F-0648: the paste hints depend on the platform, even after Option starts sending Alt.
     #[test]
