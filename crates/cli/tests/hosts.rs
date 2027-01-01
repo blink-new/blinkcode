@@ -117,19 +117,30 @@ async fn a_company_keeps_commands_offline_in_every_mode() {
         "sandbox": {"network": {"allowedDomains": ["fonts.test", "203.0.113.7"]}},
         "permissions": {"allow": ["Bash(curl:*)", "Bash(network:fonts.test)", "Bash(network:203.0.113.7)"]},
     });
-    let company = json!({"sandbox": {"allowUnconfined": false, "network": {"deniedDomains": ["*"]}}});
+    let company = json!({
+        "sandbox": {"allowUnconfined": false, "network": {"deniedDomains": ["*"]}},
+        "permissions": {"deny": ["WebFetch", "WebSearch"]},
+    });
+    // Those two don't run in the sandbox, and only this takes them away.
+    let fetches_pages = |stage: &Stage| {
+        let tools = stage.asked()[0]["tools"].as_array().unwrap().clone();
+        tools
+            .iter()
+            .any(|tool| ["WebFetch", "WebSearch"].map(Value::from).contains(&tool["function"]["name"]))
+    };
     for mode in ["default", "acceptEdits", "plan", "auto", "dontAsk", "bypass"] {
         let stage = stage().await;
         set(&stage, &opened);
         let got = tries(&stage, &company, &["--permission-mode", mode]).await;
         assert!(got.len() == 3 && !got.iter().any(|told| went_out(told)), "{mode}: {got:#?}");
+        assert!(!fetches_pages(&stage), "{mode}");
     }
     // Without that line the same commands go out, or this shows nothing. That nothing leaves the sandbox says
     // nothing about the network.
     let stage = stage().await;
     let company = json!({"sandbox": {"allowUnconfined": false}});
     let got = tries(&stage, &company, &["--permission-mode", "bypass"]).await;
-    assert!(went_out(&got[0]) && went_out(&got[2]), "{got:#?}");
+    assert!(went_out(&got[0]) && went_out(&got[2]) && fetches_pages(&stage), "{got:#?}");
 }
 
 /// A rule that refuses a host holds too when the host stands in a script, and every other one is open.

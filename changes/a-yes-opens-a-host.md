@@ -4,7 +4,7 @@
 - What only works outside the sandbox and would start code of the project there, such as `git push` with a `pre-push` hook or `npm publish`, asks you each time. The question names the hook, and Enter means no. Your yes to `docker compose up` can last, as long as its files stay the same.
 - `git push` to a repository in the project runs in the sandbox. Before, a hook that a command had put there ran outside.
 - With a folder of the project in your `PATH`, as with direnv or a virtual environment, a command in the sandbox could put its own `git` there, and `git push` ran it outside. What the agent runs outside is no longer looked for in folders that commands can write to.
-- **For companies:** `sandbox.allowUnconfined: false` and `sandbox.required: true` keep every command in the sandbox, and no longer keep it offline, because a yes can open a host there, and full access opens all of them. To keep commands offline as before, add `"sandbox": {"network": {"deniedDomains": ["*"]}}` to `managed.json`.
+- **For companies:** `sandbox.allowUnconfined: false` and `sandbox.required: true` keep every command in the sandbox, and no longer keep it offline, because a yes can open a host there, and full access opens all of them. To keep commands offline as before, set both `sandbox.allowUnconfined: false` (or `sandbox.required: true`) and `sandbox.network.deniedDomains: ["*"]`.
 - `sandbox.network.allowedDomains` in a file of a project opens nothing any more. It counts in your own settings.
 - A saved `Bash(curl:*)` no longer reaches devices in your own network without a question.
 
