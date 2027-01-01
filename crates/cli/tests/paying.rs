@@ -129,7 +129,7 @@ fn files(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths.flat_map(|path| if path.is_dir() { files(&path) } else { vec![path] }).collect()
 }
 
-/// 4P14: credits paid until somebody signed in to an account with money in it. The page of models knows before the
+/// MODEL-340, 4P14: credits paid until somebody signed in to an account with money in it. The page of models knows before the
 /// next answer, and so does what a limit sets aside.
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_sign_in_the_new_account_says_what_pays() {
