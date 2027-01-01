@@ -15,7 +15,7 @@ use crate::{
     exit::Exit,
     headless::args::{RunArgs, dollars, permission_mode},
     out,
-    session::{self, Assembled, DEFAULT_MODEL, Failure, Request},
+    session::{self, Assembled, BLINK, DEFAULT_MODEL, Failure, Request, other_provider},
 };
 
 /// What the program says below its options.
@@ -174,6 +174,11 @@ async fn work(arguments: &Arguments) -> Exit {
         Ok(assembled) => assembled,
         Err(Failure { exit, message }) => return failed(arguments, exit, &message),
     };
+    if let Some(why) = arguments.worker_model.as_ref().and_then(|worker| of_another(worker, &assembled)) {
+        assembled.session.send(Command::Shutdown).await;
+        while assembled.session.next_event().await.is_some() {}
+        return failed(arguments, Exit::Failed, &why);
+    }
     let mut run = Run {
         arguments,
         state: assembled.swarm.clone(),
@@ -189,6 +194,19 @@ async fn work(arguments: &Arguments) -> Exit {
     }
     run.finish(&assembled, exit);
     exit
+}
+
+/// Lead and workers are with one provider. Why a worker's model of another one can't be used.
+fn of_another(worker: &str, assembled: &Assembled) -> Option<String> {
+    let (provider, _) = worker.split_once(':')?;
+    let providers = &assembled.handles.providers;
+    let is_known = provider == BLINK || other_provider(&assembled.config, provider).is_some();
+    (is_known && providers.get(provider).is_none()).then(|| {
+        let first = providers.first();
+        format!(
+            "This session is with {first}, and so are its workers. For {provider}, name a --model of it too."
+        )
+    })
 }
 
 struct Run<'a> {
