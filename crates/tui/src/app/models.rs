@@ -6,7 +6,7 @@ use blinkcode_protocol::Effort;
 
 use super::{App, draw::HIGH, keys::is};
 use crate::{
-    commands::Model,
+    commands::{self, Model},
     fuzzy,
     look::{
         frame::Place,
@@ -40,6 +40,31 @@ impl App {
     /// By what is typed for it, which may be a short name.
     pub(super) fn model_known_as(&self, value: &str) -> Option<&Model> {
         self.models.iter().find(|choice| choice.value == value)?.model.as_ref()
+    }
+
+    /// The provider that names its models when this isn't one of them. Blink is never among them: what it doesn't
+    /// have is refused by the engine, which knows the newest list.
+    pub(super) fn who_does_not_list<'a>(&'a self, model: &'a str) -> Option<&'a str> {
+        if self.more_models_come || self.model_known_as(model).is_some() {
+            return None;
+        }
+        let of = |provider: &str| {
+            let is_its = |choice: &commands::Choice| {
+                choice.value.strip_prefix(provider).is_some_and(|rest| rest.starts_with(':'))
+            };
+            self.models.iter().any(is_its)
+        };
+        let has = |wanted: &str| self.models.iter().any(|choice| choice.value == wanted);
+        if let Some((provider, _)) = model.split_once(':') {
+            // Of any other provider, and of Blink, nobody here knows more than the engine.
+            return of(provider).then_some(provider);
+        }
+        // A name without a provider is one of the provider the session began with, like the model in use.
+        let in_use = |choice: &&commands::Choice| {
+            choice.value.strip_suffix(&*self.model).is_some_and(|front| front.ends_with(':'))
+        };
+        let (provider, _) = self.models.iter().find(in_use)?.value.split_once(':')?;
+        (!has(&self.model) && !has(&format!("{provider}:{model}"))).then_some(provider)
     }
 
     /// `Kimi K3.2 Flash`, or what requests call it as long as nobody has said more.
