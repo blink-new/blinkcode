@@ -102,6 +102,43 @@ fn the_context_is_a_map() {
     assert_eq!(person.sent(), []);
 }
 
+/// F-0225: Apple's Terminal leaves a line between two rows, which would cut every second large cell in two.
+#[test]
+fn where_rows_do_not_join_no_cell_goes_over_two() {
+    let mut person = in_orders();
+    person.size = (120, 40);
+    run(&mut person, "/context");
+    person.sees(None, filling());
+    assert!(person.screen().contains("▀▀ ▀▀"));
+    person.app.set_rows_join(false);
+    let page = person.screen();
+    assert!(!page.contains('▀') && !page.contains('█') && page.contains("▄ ▄ ▄"), "{page}");
+    for words in ["Tool results", "44k", "Kept for the summary", "Largest"] {
+        assert!(page.contains(words), "{words}: {page}");
+    }
+}
+
+/// The session knows the one and the model wrote the other, whichever way round.
+#[test]
+fn a_folder_with_two_names_on_a_mac_is_still_this_one() {
+    for folder in ["/private/tmp/shop", "/tmp/shop"] {
+        let mut person = Person::new();
+        person.size = (120, 40);
+        person.sees(
+            None,
+            json!({"type": "session_started", "session_id": "s", "cwd": folder, "model": "m",
+            "permission_mode": "default", "version": "1"}),
+        );
+        run(&mut person, "/context");
+        let mut report = filling();
+        report["report"]["parts"][0]["name"] = "Read /tmp/shop/long.txt".into();
+        report["report"]["parts"][1]["name"] = "Read /private/tmp/shop/src/a.rs".into();
+        person.sees(None, report);
+        let page = person.screen();
+        assert!(page.contains("Read long.txt") && page.contains("Read src/a.rs"), "{folder}: {page}");
+    }
+}
+
 /// The agent looks only between two steps. Whoever has gone on until then isn't interrupted.
 #[test]
 fn a_page_that_was_closed_stays_closed() {

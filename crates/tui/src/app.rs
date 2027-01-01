@@ -404,6 +404,8 @@ pub struct App {
     may_move: bool,
     /// How many colors the terminal shows.
     depth: Depth,
+    /// Signs in two rows touch each other.
+    rows_join: bool,
     /// What filled the conversation when the agent looked the last time.
     context_known: Option<ContextReport>,
     began_to_move: Option<u64>,
@@ -845,6 +847,7 @@ impl App {
             news: String::new(),
             may_move: false,
             depth: Depth::default(),
+            rows_join: true,
             context_known: None,
             began_to_move: None,
             level: None,
@@ -1854,6 +1857,11 @@ impl App {
     /// Where there are few or none, signs say what colors say elsewhere.
     pub fn set_depth(&mut self, depth: Depth) {
         self.depth = depth;
+    }
+
+    /// Where a line stays between two rows, nothing is drawn over both.
+    pub fn set_rows_join(&mut self, rows_join: bool) {
+        self.rows_join = rows_join;
     }
 
     /// The session stands in the terminal's own scrollback, and not in a window of its own.

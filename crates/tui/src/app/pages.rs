@@ -315,6 +315,7 @@ impl App {
                     is_busy: self.turn.is_some(),
                     is_sure: self.waits_for_second(&Again::Summarize),
                     depth: self.depth,
+                    rows_join: self.rows_join,
                     room: (width, height),
                 };
                 Sheet { aside: self.model_name(), ..context::sheet(context, marked, &around) }

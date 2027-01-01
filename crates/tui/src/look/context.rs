@@ -71,6 +71,8 @@ pub struct Around<'a> {
     /// `c` was pressed once, and the next one summarizes.
     pub is_sure: bool,
     pub depth: Depth,
+    /// Signs in two rows touch each other, so that a cell can go over both.
+    pub rows_join: bool,
     /// Columns and rows.
     pub room: (usize, usize),
 }
@@ -168,7 +170,7 @@ impl Page<'_> {
         let (names, width) = self.legend_widths();
         let (_, kept) = self.left();
         let count = Tint::ALL.len() + 1 + usize::from(kept > 0) + usize::from(has_air);
-        let map = self.map(width, count, around.depth, height);
+        let map = self.map(width, count, around);
         let legend = Legend { rows: self.legend(marked, names, has_air), width };
         let (drawn, areas) = map.draw(&self.shares(), marked);
 
@@ -252,10 +254,10 @@ impl Page<'_> {
         cut(line, self.width)
     }
 
-    fn map(&self, legend: usize, rows: usize, depth: Depth, height: usize) -> Map {
-        let has_colors = matches!(depth, Depth::Many | Depth::True);
+    fn map(&self, legend: usize, rows: usize, around: &Around<'_>) -> Map {
+        let can_be_large = around.rows_join && matches!(around.depth, Depth::Many | Depth::True);
         let needs = LARGE.height() + 2 + 2 + LEAST + 1 + ADVICE;
-        if has_colors && LARGE.width() + BETWEEN + legend <= self.width && height >= needs {
+        if can_be_large && LARGE.width() + BETWEEN + legend <= self.width && around.room.1 >= needs {
             return LARGE;
         }
         if self.width < TINY {
@@ -489,12 +491,16 @@ impl Page<'_> {
         }
     }
 
-    /// Nobody needs to read the folder they are in.
+    /// Nobody needs to read the folder they are in. On a Mac `/tmp` and `/var` lead to `/private`, so a folder there has
+    /// two names, and the model may use the other one.
     fn near(&self, text: &str) -> String {
         let mut text = text.to_owned();
         for folder in self.folders.iter().filter(|folder| !folder.is_empty()) {
-            for slash in ['/', '\\'] {
-                text = text.replace(&format!("{folder}{slash}"), "");
+            let folder = folder.strip_prefix("/private").unwrap_or(folder);
+            for name in [&*format!("/private{folder}"), folder] {
+                for slash in ['/', '\\'] {
+                    text = text.replace(&format!("{name}{slash}"), "");
+                }
             }
         }
         text
