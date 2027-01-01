@@ -22,7 +22,12 @@ fn a_skill_is_found_and_put_into_the_prompt() {
                 format!("Use when somebody asks for the weekly numbers of team {n}, or shares a link to them")
             }
         };
-        blinkcode_tui::CustomCommand { name: format!("team-{n:03}"), argument: String::new(), description }
+        blinkcode_tui::CustomCommand {
+            name: format!("team-{n:03}"),
+            argument: String::new(),
+            description,
+            finds: false,
+        }
     };
     let mut person = Person::new();
     person.app.set_commands((1..=300).map(skill).collect());

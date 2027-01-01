@@ -15,6 +15,13 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const LONGEST: usize = 400_000;
 /// A new file longer than this is only named.
 const LONGEST_NEW: u64 = 100_000;
+/// Names of branches that others begin from.
+const OTHERS_BEGIN_FROM: [&str; 8] =
+    ["main", "master", "develop", "development", "dev", "trunk", "next", "staging"];
+/// Each one is a question for Git.
+const MOST_BASES: usize = 20;
+/// To choose from. Older ones are found by the words of their subject.
+const MOST_COMMITS: usize = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Target {
@@ -25,41 +32,11 @@ enum Target {
 }
 
 /// The text for the reviewer. `asked` is what stands behind `/review`: a branch, a commit,
-/// `#12`, one of `--base`, `--commit` and `--pr`, and words for the reviewer.
+/// `#12`, one of `--uncommitted`, `--base`, `--commit` and `--pr`, and words for the reviewer.
 pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<String, String> {
     let git = Git { folder, is_trusted };
-    if git.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
-        return Err("This folder isn't in a Git repository. Run the review in a repository.".into());
-    }
     let (target, words) = git.understand(asked).await?;
-    let (task, change) = match &target {
-        Target::Uncommitted => (String::new(), git.uncommitted().await?),
-        Target::Against(base) => {
-            let task =
-                git.run(&["log", "--format=- %s", "--end-of-options", &format!("{base}..HEAD")]).await?;
-            (task, git.diff(&["--end-of-options", &format!("{base}...HEAD")]).await?)
-        }
-        Target::Commit(commit) => {
-            let task = git.run(&["show", "--no-patch", "--format=%B", "--end-of-options", commit]).await?;
-            let change = [&["show", "--format="], &DIFF[..], &["--end-of-options", commit]].concat();
-            (task, git.run(&change).await?)
-        }
-        Target::PullRequest(number) => {
-            let about = ["pr", "view", number, "--json", "title,body", "--jq", ".title + \"\\n\\n\" + .body"];
-            (gh(folder, &about).await?, gh(folder, &["pr", "diff", number]).await?)
-        }
-    };
-    if change.trim().is_empty() {
-        return Err(match target {
-            Target::Uncommitted => "No changes since the last commit. Use `/review main` to compare \
-                 this branch with main."
-                .into(),
-            Target::Against(base) => {
-                format!("No changes to review against {base}")
-            }
-            Target::Commit(_) | Target::PullRequest(_) => "No file changes to review".into(),
-        });
-    }
+    let (task, change) = git.change(&target).await?;
     let task = if task.trim().is_empty() {
         "Nobody said what it is for. Judge the change by itself."
     } else {
@@ -76,12 +53,168 @@ pub async fn to_review(folder: &Path, asked: &str, is_trusted: bool) -> Result<S
     Ok(text)
 }
 
+/// What somebody can have reviewed, before they say yes to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    /// What stands behind `/review` for it.
+    pub asked: String,
+    pub name: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+}
+
+/// What a review of this would look at, or why there is nothing. Asks no server.
+pub async fn subject(folder: &Path, asked: &str, is_trusted: bool) -> Result<Subject, String> {
+    let git = Git { folder, is_trusted };
+    let (target, words) = git.understand(asked).await?;
+    let mut name = match &target {
+        Target::Uncommitted => "What isn't committed".to_owned(),
+        Target::Against(base) => format!("This branch against {base}"),
+        Target::Commit(commit) => format!("The commit {commit}"),
+        Target::PullRequest(number) => format!("The pull request {number}"),
+    };
+    if !words.is_empty() {
+        name.push_str(", with your words");
+    }
+    let subject = Subject { asked: asked.to_owned(), name, files: 0, added: 0, removed: 0 };
+    if matches!(target, Target::PullRequest(_)) {
+        return Ok(subject);
+    }
+    let (_, change) = git.change(&target).await?;
+    let count = |sign: &str, head: &str| {
+        change.lines().filter(|line| line.starts_with(sign) && !line.starts_with(head)).count()
+    };
+    Ok(Subject {
+        files: change.lines().filter(|line| line.starts_with("diff --git ")).count(),
+        added: count("+", "+++ "),
+        removed: count("-", "--- "),
+        ..subject
+    })
+}
+
+/// The branch this one most likely began from, when this one has something it doesn't have: the one
+/// it follows, or of those that others begin from the one with the fewest commits in between.
+pub async fn base(folder: &Path) -> Option<String> {
+    let git = Git { folder, is_trusted: false };
+    let here = git.run(&["symbolic-ref", "--short", "-q", "HEAD"]).await.unwrap_or_default();
+    let follows = git.run(&["rev-parse", "--symbolic-full-name", "@{upstream}"]).await.unwrap_or_default();
+    let (here, follows) = (here.trim(), follows.trim());
+    let format = "--format=%(refname)%1f%(refname:short)%1f%(symref)";
+    let all = git.run(&["for-each-ref", format, "refs/remotes", "refs/heads"]).await.ok()?;
+    let all: Vec<[&str; 3]> =
+        all.lines().filter_map(|line| line.split('\u{1f}').collect::<Vec<_>>().try_into().ok()).collect();
+    // The branch that a server hands out first is one that others begin from, whatever its name is.
+    let first: Vec<&str> =
+        all.iter().map(|[.., target]| *target).filter(|target| !target.is_empty()).collect();
+    let is_begun_from = |full: &str| first.contains(&full) || OTHERS_BEGIN_FROM.contains(&branch_in(full));
+    let is_one = |[full, _, target]: &&[&str; 3]| {
+        let is_itself = branch_in(full) == here;
+        // On such a branch itself only what the server doesn't have yet is new.
+        let could_be = if OTHERS_BEGIN_FROM.contains(&here) {
+            is_itself && full.starts_with("refs/remotes/")
+        } else {
+            !is_itself && (is_begun_from(full) || *full == follows)
+        };
+        could_be && target.is_empty()
+    };
+    let mut closest: Option<(u64, &str)> = None;
+    for [full, short, _] in all.iter().filter(is_one).take(MOST_BASES) {
+        let between = git.run(&["rev-list", "--count", "--end-of-options", &format!("{full}..HEAD")]).await;
+        let between = between.ok().and_then(|count| count.trim().parse().ok()).unwrap_or(0);
+        // The one it follows is no guess.
+        let distance = if *full == follows { 1 } else { between };
+        if between > 0 && closest.is_none_or(|(least, _)| distance < least) {
+            closest = Some((distance, short));
+        }
+    }
+    closest.map(|(_, name)| name.to_owned())
+}
+
+/// `feat/x` for `refs/heads/feat/x` and for `refs/remotes/origin/feat/x`.
+fn branch_in(full: &str) -> &str {
+    let remote = full.strip_prefix("refs/remotes/").and_then(|rest| rest.split_once('/'));
+    remote.map(|(_, name)| name).or(full.strip_prefix("refs/heads/")).unwrap_or(full)
+}
+
+/// The latest commits with these words in their subject, each with its time in seconds since 1970.
+pub async fn commits(folder: &Path, words: &str) -> Vec<(Subject, u64)> {
+    let git = Git { folder, is_trusted: false };
+    let log = ["log", "-n", "200", "--no-merges", "--shortstat", "--format=%x1e%h%x1f%s%x1f%ct"];
+    let all = git.run(&[&log[..], &DIFF[..]].concat()).await.unwrap_or_default();
+    let words = words.to_lowercase();
+    let has_words = |(subject, _): &(Subject, u64)| {
+        let name = subject.name.to_lowercase();
+        words.split_whitespace().all(|word| name.contains(word))
+    };
+    all.split('\u{1e}').filter_map(commit).filter(has_words).take(MOST_COMMITS).collect()
+}
+
+/// `1a2b3c4<sep>Retry payments<sep>1735600000`, and below it `2 files changed, 7 insertions(+)`.
+fn commit(entry: &str) -> Option<(Subject, u64)> {
+    let (head, counts) = entry.split_once('\n').unwrap_or((entry, ""));
+    let [hash, subject, time] = head.split('\u{1f}').collect::<Vec<_>>()[..] else { return None };
+    let count = |what: &str| {
+        let part = counts.split(',').find(|part| part.contains(what))?;
+        part.split_whitespace().next()?.parse::<usize>().ok()
+    };
+    let (files, added, removed) =
+        (count("file")?, count("insertion").unwrap_or(0), count("deletion").unwrap_or(0));
+    Some((
+        Subject {
+            asked: format!("--commit {hash}"),
+            name: format!("{hash} {subject}"),
+            files,
+            added,
+            removed,
+        },
+        time.trim().parse().ok()?,
+    ))
+}
+
 struct Git<'a> {
     folder: &'a Path,
     is_trusted: bool,
 }
 
 impl Git<'_> {
+    /// What it is for, as far as its author said so, and the difference. An error when it is empty.
+    async fn change(&self, target: &Target) -> Result<(String, String), String> {
+        let git = self;
+        let (task, change) = match target {
+            Target::Uncommitted => (String::new(), git.uncommitted().await?),
+            Target::Against(base) => {
+                let task =
+                    git.run(&["log", "--format=- %s", "--end-of-options", &format!("{base}..HEAD")]).await?;
+                (task, git.diff(&["--end-of-options", &format!("{base}...HEAD")]).await?)
+            }
+            Target::Commit(commit) => {
+                let task =
+                    git.run(&["show", "--no-patch", "--format=%B", "--end-of-options", commit]).await?;
+                let change = [&["show", "--format="], &DIFF[..], &["--end-of-options", commit]].concat();
+                (task, git.run(&change).await?)
+            }
+            Target::PullRequest(number) => {
+                let about =
+                    ["pr", "view", number, "--json", "title,body", "--jq", ".title + \"\\n\\n\" + .body"];
+                (gh(self.folder, &about).await?, gh(self.folder, &["pr", "diff", number]).await?)
+            }
+        };
+        if change.trim().is_empty() {
+            return Err(match target {
+                Target::Uncommitted => {
+                    "No changes since the last commit. Use `/review main` to compare this branch with main."
+                        .into()
+                }
+                Target::Against(base) => {
+                    format!("No changes to review against {base}")
+                }
+                Target::Commit(_) | Target::PullRequest(_) => "No file changes to review".into(),
+            });
+        }
+        Ok((task, change))
+    }
+
     async fn run(&self, arguments: &[&str]) -> Result<String, String> {
         // Only a folder the person trusts may fetch what a partial clone lacks.
         let start = if self.is_trusted { git::careful } else { git::reading };
@@ -101,8 +234,14 @@ impl Git<'_> {
     }
 
     async fn understand(&self, asked: &str) -> Result<(Target, String), String> {
+        if self.run(&["rev-parse", "--is-inside-work-tree"]).await.is_err() {
+            return Err("This folder isn't in a Git repository. Run the review in a repository.".into());
+        }
         let mut words = asked.split_whitespace();
         let first = words.next().unwrap_or_default();
+        if first == "--uncommitted" {
+            return Ok((Target::Uncommitted, words.collect::<Vec<_>>().join(" ")));
+        }
         let option = ["--base", "--commit", "--pr"].contains(&first);
         let name = if option { words.next().unwrap_or_default() } else { first };
         let rest = words.collect::<Vec<_>>().join(" ");
@@ -241,8 +380,41 @@ async fn output(program: &str, command: std::process::Command) -> Result<String,
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test may panic")]
 mod tests {
     use super::*;
+
+    /// Somebody who began at `develop` doesn't want to pay for all that `main` lacks.
+    #[tokio::test]
+    async fn a_branch_is_compared_with_the_one_it_began_from() {
+        let (server, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let git = |folder: &Path, args: &str| {
+            let me = ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false"];
+            let mut git = std::process::Command::new("git");
+            git.args(me).args(args.split(' ')).current_dir(folder);
+            assert!(git.output().unwrap().status.success(), "git {args}");
+        };
+        let (at, here) = (server.path(), folder.path());
+        git(at, "init -q");
+        git(at, "symbolic-ref HEAD refs/heads/main");
+        git(at, "commit -q --allow-empty -m 1");
+        git(at, "checkout -q -b develop");
+        git(at, "commit -q --allow-empty -m 2");
+        git(at, "checkout -q main");
+        git(here, &format!("clone -q {} .", at.display()));
+        assert_eq!(base(here).await, None, "nothing here that the server doesn't have");
+        git(here, "commit -q --allow-empty -m 3");
+        assert_eq!(base(here).await.as_deref(), Some("origin/main"), "not sent yet");
+
+        git(here, "checkout -q -b days origin/develop --no-track");
+        git(here, "commit -q --allow-empty -m 4");
+        assert_eq!(base(here).await.as_deref(), Some("origin/develop"), "one commit away, and main is two");
+        git(here, "checkout -q -b more --no-track");
+        git(here, "commit -q --allow-empty -m 5");
+        assert_eq!(base(here).await.as_deref(), Some("origin/develop"), "`days` is nobody's beginning");
+        git(here, "branch -q --set-upstream-to days");
+        assert_eq!(base(here).await.as_deref(), Some("days"), "but this one says that it follows it");
+    }
 
     #[test]
     fn a_long_change_names_what_is_left_out() {

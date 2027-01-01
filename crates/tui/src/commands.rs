@@ -12,10 +12,14 @@ pub struct CustomCommand {
     /// What may follow, such as `[file]`. Empty when nothing does.
     pub argument: String,
     pub description: String,
+    /// What can follow comes from outside, as for our review: [`crate::Effect::FindReviews`].
+    pub finds: bool,
 }
 
 /// The engine knows this one, unless the person has a skill with this name. So it comes with the skills.
 pub const REVIEW: &str = "review";
+/// Behind it the commits are listed.
+pub const COMMIT: &str = "--commit ";
 
 /// After `/keys`, in place of an action.
 pub const RESET_KEYS: &str = "reset";
