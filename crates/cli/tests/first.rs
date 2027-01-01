@@ -352,7 +352,7 @@ async fn a_key_of_an_unknown_provider_leads_on() {
     terminal.wait_for("How do you want to connect?").unwrap();
     // 3N2: a word is answered with what does something.
     terminal.type_text("hello").unwrap();
-    terminal.wait_for("Choose 1, 2 or 3, or paste a key").unwrap();
+    terminal.wait_for("Choose 1, 2, 3 or 4, or paste a key").unwrap();
     terminal.paste("0123abcd.ef").unwrap();
     terminal.wait_for("11 characters").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -533,7 +533,7 @@ async fn the_first_page_in_words() {
     settings(&stage, &json!({"providers": {"openrouter": {"baseUrl": format!("{}/v1", other.url())}}}));
     let key = ("OPENROUTER_API_KEY", "sk-or-v1-mine");
     let terminal = open(&stage, &["--plain"], &[NOBODY, NO_LOCAL, ("BLINKCODE_MODEL", ""), key]);
-    let screen = terminal.wait_for("Type a number from 1 to 3. Esc leaves.").unwrap();
+    let screen = terminal.wait_for("Type a number from 1 to 4. Esc leaves.").unwrap();
     assert!(screen.contains("2. Use my own API key: OPENROUTER_API_KEY is set"), "{screen}");
     // 2N14: nothing is shown here, so nobody is told of dots.
     assert!(

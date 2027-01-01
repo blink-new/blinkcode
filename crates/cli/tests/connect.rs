@@ -1,0 +1,228 @@
+//! A server of one's own is connected: on the pages, in a session, and by a script.
+
+#![cfg(target_os = "linux")]
+#![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
+
+mod support;
+
+use blinkcode_testkit::look::is_idle;
+use blinkcode_testkit::{FakeModel, Key, Reply, Terminal};
+use serde_json::{Value, json};
+use support::{person::*, *};
+
+const KEY_OF_SERVER: &str = "sk-of-my-server";
+const ALONE: [(&str, &str); 3] =
+    [("BLINK_API_KEY", ""), ("BLINKCODE_MODEL", ""), ("OLLAMA_HOST", "http://127.0.0.1:9")];
+
+/// A server that speaks Chat Completions and has these models. It takes every key.
+async fn server(models: &[&str]) -> FakeModel {
+    let server = FakeModel::start([]).await.unwrap();
+    for path in ["/v1/responses", "/v1/messages", "/anthropic/v1/messages", "/model/info"] {
+        server.route(path, Reply::error(404, json!({})));
+    }
+    if models.is_empty() {
+        server.route("/v1/models", Reply::error(404, json!({})));
+    } else {
+        server.route("/v1/models", list(models));
+    }
+    server
+}
+
+fn list(models: &[&str]) -> Reply {
+    let rows: Vec<Value> =
+        models.iter().map(|id| json!({"id": id, "object": "model", "max_model_len": 32768})).collect();
+    Reply::json(json!({"object": "list", "data": rows}))
+}
+
+/// Each look asks Chat Completions once with nothing, and hears what is missing.
+fn is_looked_at(server: &FakeModel) {
+    server.push(Reply::error(400, json!({"error": {"message": "messages is required"}})));
+}
+
+fn no_key() -> Reply {
+    Reply::error(401, json!({"error": {"message": "Unauthorized"}}))
+}
+
+fn saved(stage: &Stage) -> Value {
+    let path = stage.home.path().join("blinkcode/settings.json");
+    let Ok(text) = std::fs::read_to_string(path) else { return Value::Null };
+    let mut all: Value = serde_json::from_str(&text).unwrap();
+    // Each file of settings has it.
+    all.as_object_mut().unwrap().remove("$schema");
+    all
+}
+
+fn address(server: &FakeModel) -> String {
+    server.url().trim_start_matches("http://").to_owned()
+}
+
+/// Right behind a paste or the Enter before, one means nothing.
+fn enter_until(terminal: &Terminal, next: &str) {
+    let goes_on = |screen: &str| {
+        screen.contains(next) || {
+            terminal.press(Key::Enter).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            false
+        }
+    };
+    terminal.wait_until(next, goes_on).unwrap();
+}
+
+/// From nothing to the first answer: where it is, its key, two of its models, and a name.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pages_lead_to_an_answer_of_the_server() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "claude-large", "gpt-middle"]).await);
+    server.route("/v1/models", no_key());
+    let terminal = open(&stage, &[], &ALONE);
+    terminal.wait_for("How do you want to connect?").unwrap();
+    terminal.type_text("4").unwrap();
+    terminal.wait_for("Where is your server?").unwrap();
+    terminal.type_text(&address(&server)).unwrap();
+    enter_until(&terminal, &format!("{} needs a key", address(&server)));
+    terminal.paste(KEY_OF_SERVER).unwrap();
+    terminal.wait_for("15 characters, not shown").unwrap();
+    server.route("/v1/models", list(&["small", "claude-large", "gpt-middle"]));
+    is_looked_at(&server);
+    enter_until(&terminal, "Which models do you want to use?");
+    let screen = terminal.screen();
+    assert!(screen.contains("Anthropic") && screen.contains("33k"), "{screen}");
+    terminal.type_text("small ").unwrap();
+    terminal.wait_for("1 chosen").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.type_text("gpt ").unwrap();
+    terminal.wait_for("2 chosen").unwrap();
+    enter_until(&terminal, "What should it be called?");
+    terminal.wait_for("local").unwrap();
+    enter_until(&terminal, "local is connected.");
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    server.push(Reply::text("Hello."));
+    say(&terminal, "hi");
+    terminal.wait_for("Hello.").unwrap();
+    let asked = server.requests().into_iter().rfind(|one| one.path == "/v1/chat/completions").unwrap();
+    assert_eq!(asked.header("authorization"), Some(&*format!("Bearer {KEY_OF_SERVER}")));
+    assert_eq!(asked.body["model"], "gpt-middle");
+    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
+    assert!(!raw.contains(KEY_OF_SERVER), "a key is never shown");
+    assert_eq!(leave(terminal), 0);
+    let entry = json!({
+        "name": "local", "baseUrl": format!("{}/v1", server.url()), "models": {"gpt-middle": {}, "small": {}},
+    });
+    assert_eq!(saved(&stage), json!({"providers": {"local": entry}, "model": "local:gpt-middle"}));
+}
+
+/// A mistake in the address keeps what was typed, Esc leads to the page before, and nothing is left behind.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mistake_can_be_put_right_and_esc_changes_nothing() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let terminal = open(&stage, &["connect", "http://127.0.0.1:9"], &ALONE);
+    terminal.wait_for("Where is your server?").unwrap();
+    let screen = terminal.wait_for("http://127.0.0.1:9").unwrap();
+    assert!(!screen.contains("settings"), "{screen}");
+    is_looked_at(&server);
+    // It takes the place of the wrong one.
+    terminal.paste(server.url()).unwrap();
+    enter_until(&terminal, "Which models do you want to use?");
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Where is your server?").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Nothing was changed.").unwrap();
+    assert_eq!(saved(&stage), Value::Null);
+}
+
+/// Without a list one names a model and says how much it reads, or that nobody knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_without_a_list_is_asked_for_a_model_by_its_id() {
+    for (choice, known) in [("6", json!({})), ("1", json!({"contextWindow": 32768}))] {
+        let (stage, server) = (Stage::new([]).await, server(&[]).await);
+        is_looked_at(&server);
+        let terminal = open(&stage, &["connect", server.url()], &ALONE);
+        terminal.wait_for("What is the id of the model?").unwrap();
+        terminal.type_text("qwen9").unwrap();
+        enter_until(&terminal, "How much can qwen9 read at once?");
+        terminal.type_text(choice).unwrap();
+        terminal.wait_for("What should it be called?").unwrap();
+        terminal.press(Key::Ctrl('u')).unwrap();
+        terminal.type_text("mine").unwrap();
+        enter_until(&terminal, "New sessions use mine:qwen9.");
+        assert_eq!(saved(&stage)["providers"]["mine"]["models"], json!({"qwen9": known}));
+    }
+}
+
+/// In a session it goes on with the new model at once, and sessions after it begin as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn in_a_session_the_new_server_answers_at_once() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    is_looked_at(&server);
+    say(&terminal, &format!("/connect {}", address(&server)));
+    terminal.wait_for("Which models do you want to use?").unwrap();
+    enter_until(&terminal, "What should it be called?");
+    enter_until(&terminal, "Try \"");
+    wait_for_model(&terminal, "small");
+    server.push(Reply::text("From your own."));
+    say(&terminal, "hi");
+    terminal.wait_for("From your own.").unwrap();
+    assert_eq!(leave(terminal), 0);
+    assert_eq!(saved(&stage).get("model"), None, "the usual model is somebody's choice");
+}
+
+/// The same without a question: what is missing is named, and nothing is saved before all is known.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_script_connects_it_in_one_line_and_takes_it_out_again() {
+    let (stage, server) = (Stage::new([]).await, server(&["small", "large"]).await);
+    let url = server.url().to_owned();
+    let start = ["connect", &url, "--name", "llm"];
+    server.route("/v1/models", no_key());
+    let needs = stage.run(&[&start[..], &["--model", "small"]].concat()).await;
+    assert_eq!(needs.code, Some(3), "{}", needs.stderr);
+    assert!(needs.stderr.contains("--with-key") && needs.stderr.contains("Nothing was changed."));
+    server.route("/v1/models", list(&["small", "large"]));
+    is_looked_at(&server);
+    let which = stage.run(&start).await;
+    assert_eq!(which.code, Some(2), "{}", which.stderr);
+    assert!(which.stderr.contains("Choose with --model: small, large"), "{}", which.stderr);
+    assert_eq!(saved(&stage), Value::Null);
+
+    is_looked_at(&server);
+    let more = ["--model", "small", "--context", "32k", "--with-key", "--save-in-file"];
+    let done = stage.run_with_stdin(&[&start[..], &more].concat(), KEY_OF_SERVER).await;
+    assert_eq!(done.code, Some(0), "{}", done.stderr);
+    assert!(done.stdout.contains("llm is connected. It is saved in your settings, its key in a file"));
+    assert!(done.stdout.contains("blinkcode --model llm:small"), "{}", done.stdout);
+    let entry =
+        json!({"name": "llm", "baseUrl": format!("{url}/v1"), "models": {"small": {"contextWindow": 32000}}});
+    assert_eq!(saved(&stage), json!({"providers": {"llm": entry}}));
+    let keys = stage.home.path().join("blinkcode/data/provider-keys.json");
+    assert!(std::fs::read_to_string(&keys).unwrap().contains(KEY_OF_SERVER));
+    server.push(Reply::text("It works."));
+    let answer = stage.run(&["-p", "hi", "--model", "llm:small"]).await;
+    assert_eq!((answer.code, answer.stdout.trim()), (Some(0), "It works."), "{}", answer.stderr);
+
+    let again = stage.run(&[&start[..], &["--model", "large"]].concat()).await;
+    assert_eq!(again.code, Some(2), "one that is there is not overwritten: {}", again.stderr);
+    let removed = stage.run(&["connect", "--remove", "llm"]).await;
+    assert_eq!(removed.code, Some(0), "{}", removed.stderr);
+    assert!(!std::fs::read_to_string(&keys).unwrap().contains(KEY_OF_SERVER));
+    assert_eq!(saved(&stage)["providers"].get("llm"), None);
+}
+
+/// Before anything is sent: not the address alone, and no key.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_company_does_not_allow_is_asked_nothing() {
+    let (stage, server) = (Stage::new([]).await, server(&["small"]).await);
+    let company = tempfile::tempdir().unwrap();
+    let policy = json!({"policy": {"allowedProviders": ["blink", "openai"]}});
+    std::fs::write(company.path().join("managed.json"), policy.to_string()).unwrap();
+    let rule = ("BLINKCODE_POLICY", company.path().to_str().unwrap());
+    let terminal = open(&stage, &["connect", server.url()], &[&ALONE[..], &[rule]].concat());
+    terminal.wait_for("is refused by your company").unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_for("Nothing was changed.").unwrap();
+    let mut script = stage.command(&["connect", server.url(), "--name", "llm", "--model", "small"]);
+    script.env(rule.0, rule.1);
+    let refused = stage.end(script, None).await;
+    assert_eq!(refused.code, Some(2), "{}", refused.stderr);
+    assert!(refused.stderr.contains("the provider llm is refused by your company"), "{}", refused.stderr);
+    assert_eq!((server.requests().len(), saved(&stage)), (0, Value::Null));
+}

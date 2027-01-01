@@ -226,7 +226,7 @@ impl<'a> Asking<'a> {
                     Ok(Some(model)) if is_open => self.remember_whole(&model).map(Some),
                     other => other,
                 },
-                Did::Chose(_) => self.own_key(None).await,
+                Did::Chose(Answer::OwnKey) => self.own_key(None).await,
                 Did::Pasted(key) if whose(key.expose().trim()) == Whose::Blink => {
                     match self.blink_key(key.expose()).await {
                         Ok(()) => return Ok(Some(Chosen::Blink)),
@@ -239,6 +239,7 @@ impl<'a> Asking<'a> {
                     Err(failure) => self.own_key(Some(failure.words)).await,
                     model => model,
                 },
+                _ => continue,
             };
             match model {
                 Ok(Some(model)) => return Ok(Some(Chosen::Model(model))),
@@ -301,7 +302,7 @@ impl<'a> Asking<'a> {
                     window.show(&page::waiting("Asking Blink whether this key works …", &[]));
                     trouble = paste.submit(text.expose()).await.err().map(|problem| problem.to_string());
                 }
-                Did::Chose(_) => {}
+                _ => {}
             }
         }
     }
@@ -350,8 +351,8 @@ impl<'a> Asking<'a> {
             let model = match self.ask(&page).await? {
                 Did::WentBack => return Ok(None),
                 Did::Chose(Answer::Variable(one)) => self.variable(&one).await,
-                Did::Chose(_) => continue,
                 Did::Pasted(key) => self.pasted(key.expose()).await,
+                _ => continue,
             };
             match model {
                 Ok(Some(model)) => return Ok(Some(model)),
