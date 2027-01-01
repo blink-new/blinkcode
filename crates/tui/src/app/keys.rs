@@ -40,6 +40,14 @@ impl App {
                 self.wrote_at = self.now;
             }
         }
+        // Writing moves nothing. Whatever else somebody does may have made the conversation shorter.
+        if !matches!(
+            input,
+            Input::Key(Key { code: Code::Char(_) | Code::Backspace, ctrl: false, alt: false, .. })
+        ) && !matches!(input, Input::Mouse(Mouse { kind: MouseKind::Move, .. }) | Input::Focus(_))
+        {
+            self.transcript.let_go();
+        }
         match input {
             Input::Key(key) => self.key(key),
             Input::Paste(text) => self.paste(&text),

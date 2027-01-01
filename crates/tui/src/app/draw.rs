@@ -1021,6 +1021,8 @@ impl App {
             place: self.reading.as_ref().and_then(|reading| reading.place),
             selected: None,
         };
+        self.transcript.at_time(self.now);
+        self.transcript.holds = !self.is_inline && (self.turn.is_some() || !self.own.is_empty());
         let rows = self.transcript.view(place.width, height);
         // It begins at the top as on a page. In the terminal's own scrollback it stands next to the prompt.
         let top = first + if self.is_inline { height - rows.len() } else { 0 };

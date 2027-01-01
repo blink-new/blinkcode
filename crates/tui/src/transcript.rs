@@ -18,7 +18,7 @@ use crate::{
     changes::Changed,
     diff::Diff,
     find, format,
-    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, OWN_PREVIEW},
+    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, LIVE_PREVIEW, OWN_PREVIEW},
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
@@ -32,6 +32,8 @@ use crate::{
 /// a glance needs; the session file has the rest.
 const MAX_OUTPUT: usize = 48 * 1024 * 1024;
 const GLANCE: usize = 1024;
+/// A command that is over sooner shows nothing of what it prints while it runs.
+const QUICK_MS: u64 = 1_000;
 /// So much of the end of a thought is looked at for its last sentence.
 const LAST_OF_THOUGHT: usize = 4 * 1024;
 /// Changed lines up to which a change stays open when its turn is over.
@@ -86,6 +88,10 @@ pub struct Transcript {
     anchor: Option<Anchor>,
     /// Width and height of the last view.
     size: (usize, usize),
+    /// A turn works, and somebody reads: what is there moves up to make room, and never down again.
+    pub holds: bool,
+    /// Where the last view of the newest rows began, and its size.
+    held_at: Option<(Anchor, (usize, usize))>,
     /// The items before this one are in the terminal's scrollback, where nothing changes.
     printed: usize,
     undone: Option<Undone>,
@@ -218,6 +224,9 @@ pub struct Tool {
     pub fold: Fold,
     /// The person ran it, so its output is what they want to see.
     pub is_own: bool,
+    /// It has been running for a while, so somebody wants to see what it prints. The rows of one that is over at
+    /// once would only come and go.
+    pub is_long: bool,
     /// Of a call that started an agent: who works there.
     pub worker: Option<Worker>,
 }
@@ -751,6 +760,19 @@ impl Transcript {
         }
     }
 
+    /// What time it is. A command that still runs after a moment shows what it prints.
+    pub fn at_time(&mut self, now: u64) {
+        for item in self.items.iter_mut().rev().take(256) {
+            if let Body::Tool(tool) = &mut item.body
+                && let State::Running { since } = tool.state
+                && !tool.is_long
+                && now.saturating_sub(since) >= QUICK_MS
+            {
+                (tool.is_long, item.rows) = (true, None);
+            }
+        }
+    }
+
     /// The person runs something. It stands before an answer that is being written.
     pub fn own_started(&mut self, id: &str, command: &str, now: u64) {
         self.add_asked_for(Body::Tool(Box::new(Tool {
@@ -766,6 +788,7 @@ impl Transcript {
             open: None,
             fold: Fold::Not,
             is_own: true,
+            is_long: true,
             worker: None,
         })));
     }
@@ -902,8 +925,27 @@ impl Transcript {
         if item == self.items.len() && height_so_far <= height {
             self.anchor = None;
         }
-        let first = if self.anchor.is_none() { self.newest(height) } else { from };
+        let first = if self.anchor.is_none() { self.held(height) } else { from };
+        self.held_at = self.anchor.is_none().then_some((first, self.size));
         self.collect(first, item, height)
+    }
+
+    /// Where the newest rows begin, but not above the place where they began before while a turn works: the rows of
+    /// something that got shorter stay empty until the next ones come.
+    fn held(&mut self, height: usize) -> Anchor {
+        let newest = self.newest(height);
+        let held = self.held_at.filter(|(_, size)| self.holds && *size == self.size);
+        let Some((mut at, _)) = held.filter(|(at, _)| at.item < self.items.len()) else { return newest };
+        if at.row >= self.height(at.item) {
+            at = Anchor { item: at.item + 1, row: 0 };
+        }
+        if (at.item, at.row) <= (newest.item, newest.row) || at.item >= self.items.len() {
+            return newest;
+        }
+        let left: usize = (at.item..self.items.len()).map(|item| self.height(item)).sum();
+        // So much of the window that somebody wonders what is missing.
+        let empty = height.saturating_sub(left.saturating_sub(at.row));
+        if empty > (height / 3).max(LIVE_PREVIEW + 1) { newest } else { at }
     }
 
     /// The newest rows, wherever somebody reads meanwhile.
@@ -913,6 +955,11 @@ impl Transcript {
         let first = self.newest(height);
         self.size = size;
         self.collect(first, self.items.len(), height)
+    }
+
+    /// The person has changed what is shown, so the rows may go where they belong.
+    pub fn let_go(&mut self) {
+        self.held_at = None;
     }
 
     /// Where a view of the newest rows begins: not in what the scrollback has already.
@@ -1837,6 +1884,7 @@ impl Tool {
             open: None,
             fold: Fold::Not,
             is_own: false,
+            is_long: false,
             worker: None,
         }
     }
@@ -2015,6 +2063,7 @@ pub fn changes(title: &str, files: Vec<Changed>) -> (String, Vec<Tool>) {
         open: Some(is_open),
         fold: Fold::Not,
         is_own: false,
+        is_long: false,
         worker: None,
     };
     (format!("{title}: {count}, +{added} −{removed}"), files.into_iter().map(row).collect())
