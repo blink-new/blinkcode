@@ -251,6 +251,26 @@ fn a_question_speaks_about_the_whole_line() {
             "touch 'a, so nothing is changed'",
             "This command changes 'a, so nothing is changed', so this mode asks for approval",
         ),
+        (
+            "curl https://a.example/1; curl https://b.example/2; rm -rf src; python3 x.py; touch a",
+            "`rm -rf src` deletes a folder and everything in it. It wants to reach a.example and b.example. Only these open, and your files stay behind the sandbox. It also runs Python code and changes a.",
+        ),
+        (
+            "cp README.md a; git push",
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too. It also changes a.",
+        ),
+        (
+            "ssh host ls; git push",
+            "`ssh host ls` goes to another computer without HTTP, and the sandbox opens nothing else. So all of this would run outside, where it can read and change whatever you can, your keys too. `git push` needs your Git login, which the sandbox hides.",
+        ),
+        (
+            "cargo fetch && cargo build",
+            "`cargo fetch` fetches crates. Cargo keeps them in ~/.cargo, which all your projects share. So all of this would run outside, where it can read and change whatever you can, your keys too. `cargo build` runs outside the sandbox with it, and can read and change whatever you can. `cargo build` would also run the project's own build out there.",
+        ),
+        (
+            "rm -rf src; rm -rf docs; rm -rf scripts; git push",
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too. `rm -rf src` deletes a folder and everything in it. `rm -rf docs` deletes a folder and everything in it. `rm -rf scripts` deletes a folder and everything in it. 1 more part of it needs approval.",
+        ),
         ("touch a && rm -rf src", "`rm -rf src` deletes a folder and everything in it. It also changes a."),
         (
             "npm test && rm -rf src",
@@ -258,15 +278,15 @@ fn a_question_speaks_about_the_whole_line() {
         ),
         (
             "python3 x.py && git push",
-            "`git push` needs the network, so it runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can.",
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside, where it can read and change whatever you can, your keys too. Python code runs outside the sandbox with it, and can read and change whatever you can.",
         ),
         (
             "(google-chrome --headless & echo $! >/tmp/c.pid) && node <<'JS'\nx()\nJS\nkill \"$(cat /tmp/c.pid)\"",
-            "`kill '$(…)'` only works outside the sandbox, so it needs approval. `google-chrome --headless` and JavaScript code run outside the sandbox with it, and can read and change whatever you can.",
+            "`kill '$(…)'` can't do its work inside the sandbox. So all of this would run outside, where it can read and change whatever you can, your keys too. `google-chrome --headless` and JavaScript code run outside the sandbox with it, and can read and change whatever you can.",
         ),
         (
             "curl -o a.jpg https://a.example/1; python3 x.py",
-            "`curl -o a.jpg https://a.example/1` needs the network, so all of this runs outside the sandbox after approval. Python code runs outside the sandbox with it, and can read and change whatever you can. It also changes a.jpg.",
+            "`curl -o a.jpg https://a.example/1` wants to reach a.example. Only that opens, and your files stay behind the sandbox. It also runs Python code and changes a.jpg.",
         ),
     ] {
         let got = world.run(&engine, Default, line);
@@ -989,11 +1009,7 @@ fn reasons_are_clear() {
     for (command, reason) in [
         (
             "curl https://example.com",
-<<<<<<< 9fea99d0
             "It wants to reach example.com. Only that opens, and your files stay behind the sandbox.",
-=======
-            "This command needs the network, so it runs outside the sandbox after approval",
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
         ),
         ("git fetch && git push", "Your rule `Bash(git push:*)` refuses `git push`."),
     ] {

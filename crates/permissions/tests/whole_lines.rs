@@ -5,7 +5,7 @@
 mod common;
 
 use blinkcode_config::Behavior;
-use blinkcode_permissions::{Action, Call, Evaluation, PermissionEngine, RuleSet};
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, RuleSet};
 use blinkcode_protocol::{
     Access,
     AnsweredBy::{self, Hook, Judge, Person},
@@ -26,6 +26,7 @@ fn decide(
         command: line.into(),
         cwd: world.root.clone(),
         unconfined_reason: leaves.then(|| "it needs the network".to_owned()),
+        hosts: Vec::new(),
     };
     engine.decide(&Call { tool: "Bash", input: &Value::Null, access: &access, mode })
 }
@@ -46,15 +47,20 @@ fn the_part_that_is_told_first_changes_no_answer() {
         ("touch a && rm -rf src", true, Judge, None),
         ("rm -rf src && touch a", true, Judge, None),
         ("npm test && rm -rf src", true, Judge, None),
-        ("python3 x.py && git push", false, Judge, None),
-        ("git push && python3 x.py", false, Judge, None),
+        ("python3 x.py && git push", false, Hook, None),
+        ("git push && python3 x.py", false, Hook, None),
         (
             "(google-chrome --headless & echo $! >/tmp/c.pid) && node <<'JS'\nx()\nJS\nkill \"$(cat /tmp/c.pid)\"",
             false,
-            Judge,
+            Hook,
             None,
         ),
-        ("curl -o a.jpg https://a.example/1; python3 x.py", false, Judge, None),
+        (
+            "curl -o a.jpg https://a.example/1; python3 x.py",
+            false,
+            Judge,
+            Some("Bash(curl -o a.jpg https://a.example/1)"),
+        ),
         ("touch a && echo x > .git/hooks/pre-commit", false, Hook, None),
         ("echo x > .git/hooks/pre-commit && touch a", false, Hook, None),
         ("touch a && chmod -R 777 .", true, Person, None),
@@ -120,17 +126,91 @@ fn the_judge_reads_about_the_first_part() {
             "`echo x` changes .git/config",
         ),
         (
-            "python3 x.py && curl https://a.example && git push",
-            ["`git push` needs the network", "Python code runs outside the sandbox with it"],
-            "`curl https://a.example` needs the network",
+            "python3 x.py && gh pr list && git push",
+            ["`git push` needs your Git login", "Python code runs outside the sandbox with it"],
+            "`gh pr list` needs your GitHub login",
+        ),
+        (
+            "curl https://a.example && curl https://b.example && python3 x.py",
+            ["It wants to reach a.example and b.example. Only these open", "It also runs Python code"],
+            "`curl https://a.example` wants to reach a.example. Only that opens",
         ),
     ] {
         let got = decide(&world, &engine, Auto, line, false);
         assert!(told.iter().all(|part| got.reason.contains(part)), "{line}: {}", got.reason);
         let facts = got.facts.unwrap();
-        assert!(facts.why.starts_with(judged) && !facts.why.contains(". "), "{line}: {}", facts.why);
+        let others = ["rm -rf", "git push", "b.example", "Python"];
+        assert!(facts.why.starts_with(judged), "{line}: {}", facts.why);
+        assert!(!others.iter().any(|other| facts.why.contains(other)), "{line}: {}", facts.why);
         assert_eq!(facts.does.unwrap().len(), line.split(" && ").count(), "{line}");
     }
+}
+
+/// A file can be called like our own words. They still stand there for the part that leaves.
+#[test]
+fn no_name_hides_that_a_line_leaves() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new().with(Behavior::Allow, "Bash(git push:*)"), true);
+    for name in ["x", "outside the sandbox", "needs your Git login, which the sandbox hides"] {
+        let got = decide(&world, &engine, Default, &format!("echo x > '.git/hooks/{name}'; git push"), false);
+        assert_eq!((got.action, got.hold), (Action::Ask, Some(Hold::Outside)), "{name}");
+        let told =
+            "`git push` needs your Git login, which the sandbox hides. So all of this would run outside";
+        assert!(got.reason.starts_with(told), "{name}: {}", got.reason);
+    }
+}
+
+/// What a yes opens, the question names: every host of the line, whatever else it asks about, and whoever asks.
+#[test]
+fn every_host_that_a_yes_opens_is_named() {
+    let world = World::new();
+    let parts = [
+        "curl https://a.example/x",
+        "curl -X DELETE https://b.example/x",
+        "curl -o HOME/x https://c.example/1",
+        "curl -o .git/hooks/pre-commit https://d.example/1",
+        "npm install",
+        "rm -rf src",
+        "touch a",
+        "python3 x.py",
+        "cat HOME/notes.txt",
+    ]
+    .map(|part| world.fill(part));
+    let rules = [
+        &[][..],
+        &[(Behavior::Ask, "Bash")],
+        &[(Behavior::Ask, "Bash(curl:*)"), (Behavior::Ask, "Bash(npm:*)")],
+        &[(Behavior::Ask, "Bash(network:*.example)")],
+        &[(Behavior::Allow, "Bash(python3:*)"), (Behavior::Deny, "Read(./secrets/**)")],
+    ];
+    let mut wrong = Vec::new();
+    for rules in rules {
+        let engine =
+            world.engine(rules.iter().fold(RuleSet::new(), |set, (does, rule)| set.with(*does, rule)), true);
+        for (first, second) in parts.iter().flat_map(|first| parts.iter().map(move |second| (first, second)))
+        {
+            let line = format!("{first} && {second}");
+            for mode in [Default, Auto] {
+                let got = decide(&world, &engine, mode, &line, false);
+                let Some(Hold::Sandbox { opens, .. }) = &got.hold else { panic!("{line} leaves") };
+                let untold = opens.hosts.iter().filter(|host| !got.reason.contains(host.as_str()));
+                let untold: Vec<&String> = untold.collect();
+                if got.action == Action::Ask && !untold.is_empty() {
+                    wrong.push(format!("{mode:?} {rules:?} {line}: {untold:?}\n   {}", got.reason));
+                }
+                let times = got.reason.matches("your files stay behind the sandbox").count();
+                if times > 1 {
+                    wrong.push(format!("{line}: told {times} times: {}", got.reason));
+                }
+                if got.action == Action::Ask && line.contains("DELETE") && !got.destructive {
+                    wrong.push(format!("{rules:?} {line}: not careful enough"));
+                }
+            }
+        }
+    }
+    let count = wrong.len();
+    wrong.truncate(12);
+    assert!(wrong.is_empty(), "{count}, such as\n{}", wrong.join("\n"));
 }
 
 /// Two commands in one line, in both orders, with and without a sandbox, a wish to leave it, and rules. The line is

@@ -7,7 +7,7 @@ use std::{fmt, sync::Arc};
 
 use blinkcode_protocol::{AnsweredBy, PermissionMode};
 
-use super::{Answer, Finding, STAYS, View, asked, refused, whose};
+use super::{Answer, Finding, STAYS, View, asked, refused, whose, with_more};
 use crate::{
     judge::{Effect, Judged},
     rules::Covers,
@@ -185,6 +185,12 @@ impl<'e> View<'e> {
         goes_to
     }
 
+    /// The same, where it stays in the sandbox. Outside everything is open.
+    pub(super) fn shut_for(self, part: &Judged, has_rule: bool) -> Opens {
+        let is_held = self.engine.sandbox.works && !self.leaves && !self.leaves(part);
+        if is_held { self.still_shut(part, has_rule) } else { Opens::default() }
+    }
+
     /// The question about what is still shut. It names all that a yes opens, for a whole line too.
     pub(super) fn opening(self, judged: &[Judged], shut: Opens) -> Option<Finding> {
         if shut.is_empty() {
@@ -257,15 +263,28 @@ impl<'e> View<'e> {
         opens
     }
 
-    /// Why this one can only run outside, for the person.
-    pub(super) fn why_outside(self, part: &Judged) -> String {
+    /// Why this one runs outside.
+    pub(super) fn needs_outside(self, part: &Judged) -> String {
         if let Some(outside) = &part.needs.outside {
             return outside.why();
         }
         if self.excluded(part) {
-            return "your settings let it run outside the sandbox (`sandbox.excludedCommands`)".into();
+            return "it may run outside the sandbox, as your settings say (`sandbox.excludedCommands`)"
+                .into();
         }
         "it only works outside the sandbox".into()
+    }
+
+    /// The same with what it means for the person, when it is the whole line.
+    pub(super) fn why_outside(self, part: &Judged) -> String {
+        let means = match &part.needs.outside {
+            Some(Outside::Crates) => Some("so fetching runs outside the sandbox. The build stays inside"),
+            Some(_) => {
+                Some("so it would run outside, where it can read and change whatever you can, your keys too")
+            }
+            None => None,
+        };
+        with_more(self.needs_outside(part), means)
     }
 
     /// A line where one command has to leave the sandbox and another one must not: it fetches what somebody

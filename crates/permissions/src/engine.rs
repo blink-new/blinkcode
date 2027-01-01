@@ -1,18 +1,13 @@
 //! The decision.
 
-<<<<<<< 9fea99d0
 mod online;
+mod whole;
 
 pub use online::{Busy, Listener, Listeners, Opens, Variables};
 
 use std::{
-    ffi::{OsStr, OsString},
-=======
-mod whole;
-
-use std::{
     borrow::Cow,
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -566,11 +561,7 @@ impl PermissionEngine {
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
-<<<<<<< 9fea99d0
-        View { engine: self, extra, leaves: false, mode: PermissionMode::Default }
-=======
-        View { engine: self, extra, leaves: false, is_auto: false, shows_edit: false }
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
+        View { engine: self, extra, leaves: false, mode: PermissionMode::Default, shows_edit: false }
     }
 
     fn refusal(&self, spot: &Spot, writes: bool) -> Option<&Rule> {
@@ -680,15 +671,9 @@ struct View<'e> {
     extra: Option<&'e Ready>,
     /// The line gives a reason to run outside the sandbox.
     leaves: bool,
-<<<<<<< 9fea99d0
     mode: PermissionMode,
-=======
-    /// In `auto` the judge stands where a person would be asked, and a rule that lets anything run
-    /// would leave it nothing to judge.
-    is_auto: bool,
     /// A direct file edit already shows the path and diff beside the question.
     shows_edit: bool,
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
 }
 
 impl<'e> View<'e> {
@@ -1251,7 +1236,13 @@ impl<'e> View<'e> {
         let leaves = leaves.filter(|_| sandbox.works);
         let view = Self { leaves: leaves.is_some(), ..self };
         let again = (sandbox.works && leaves.is_none()).then(|| view.again(&judged, asked_for)).flatten();
-        let finding = stricter(for_tool, view.line(call.mode, line, &judged, leaves));
+        let finding = view.line(call.mode, line, &judged, leaves);
+        // A rule that asks about the tool doesn't know the hosts that a yes opens.
+        let for_tool = for_tool.map(|asks| match view.opening(&judged, finding.opens.clone()) {
+            Some(opening) => Finding { why: with_more(asks.why, Some(&opening.why)), ..asks },
+            None => asks,
+        });
+        let finding = stricter(for_tool, finding);
         let finding = stricter(again, finding);
         let hold = view.hold(call.mode, &judged, asked_for);
         let can_offer = finding.level == Answer::Ask
@@ -1290,13 +1281,10 @@ impl<'e> View<'e> {
         let mut opens = Opens::default();
         for (index, part) in judged.iter().enumerate() {
             let finding = self.part(mode, judged, index, whole);
-<<<<<<< 9fea99d0
-            opens.join(&finding.opens);
-=======
             if finding.level == Answer::Ask {
+                opens.join(&finding.opens);
                 asks.push((index, finding.clone()));
             }
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
             if worst.as_ref().is_none_or(|worst| finding.level > worst.level) {
                 worst = Some(if judged.len() > 1 && finding.level == Answer::Deny {
                     Finding { why: name_the_part(&part.shown, &finding.why), ..finding }
@@ -1310,41 +1298,31 @@ impl<'e> View<'e> {
                 worst = Some(finding);
             }
         }
-<<<<<<< 9fea99d0
-        let finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
-        let finding = if finding.level == Answer::Ask && finding.opens != opens {
-            match self.opening(judged, opens) {
-                Some(all) if finding.opens.is_empty() => {
-                    let why = format!("{}. {}", finding.why, sentence(&all.why).trim_end_matches('.'));
-                    Finding { why, opens: all.opens, ..finding }
-                }
-                Some(all) => Finding { file: None, ..besides(all, finding) },
-                None => finding,
-            }
-        } else {
-            finding
-        };
-=======
+        // Outside everything is open.
+        if judged.iter().any(|part| self.leaves(part)) {
+            opens = Opens::default();
+        }
         // One yes is for all of them, so all of them say what it takes.
         let destructive = asks.iter().any(|(_, finding)| finding.destructive);
         let answered_by = asks.iter().map(|(_, finding)| finding.answered_by).max().unwrap_or_default();
         if worst.as_ref().is_some_and(|worst| worst.level == Answer::Ask) {
-            let for_judge = asks.first().map(|(index, first)| match judged {
-                [_] => first.why.clone().into(),
-                _ => name_the_part(&judged[*index].shown, &first.why).into(),
+            let for_judge = asks.first().map(|(index, first)| {
+                let part = &judged[*index];
+                let why = self.about_one(part, first);
+                if judged.len() == 1 { why.into() } else { name_the_part(&part.shown, &why).into() }
             });
             asks.sort_by_key(|(index, finding)| std::cmp::Reverse(self.weight(&judged[*index], finding)));
-            let why = self.about_all(mode, judged, &asks);
+            let why = self.about_all(mode, judged, &asks, &opens);
             // A rule that asks isn't forgotten because another part is worse.
             let rule = asks.iter().find_map(|(_, finding)| finding.rule.clone());
-            worst = asks.into_iter().next().map(|(_, first)| Finding { why, for_judge, rule, ..first });
+            worst =
+                asks.into_iter().next().map(|(_, first)| Finding { why, for_judge, rule, opens, ..first });
         }
         let mut finding = worst.unwrap_or_else(|| Finding::new(Answer::Fine, "it does nothing"));
         if finding.level != Answer::Fine {
             finding.destructive |= destructive;
             finding = finding.at_least(answered_by);
         }
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
         if finding.level == Answer::Deny || mode == PermissionMode::Bypass && self.engine.sandbox.may_leave {
             return finding;
         }
@@ -1367,42 +1345,23 @@ impl<'e> View<'e> {
             } else if mode == PermissionMode::Plan {
                 (Answer::Deny, PLANS_STAY.to_owned())
             } else {
-                (Answer::Ask, with_more(format!("{LEAVES}: “{}”", reason.trim()), started.as_deref()))
+                (
+                    Answer::Ask,
+                    with_more(format!("{LEAVES}{AND_THERE}: “{}”", reason.trim()), started.as_deref()),
+                )
             };
-<<<<<<< 9fea99d0
-            let destructive = finding.destructive;
-            return Finding { destructive, answered_by, plain: Some(LEAVES), ..Finding::new(level, why) };
-        }
-        // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
-        let along = judged.iter().find(|part| self.goes_along(part));
-        match (finding.level, along) {
-            (Answer::Fine, None) => finding,
-            (Answer::Fine, Some(_)) => {
-                let why = "one part of it has to run outside the sandbox, and the rest would go with it";
-                Finding::new(Answer::Ask, with_more(why.into(), started.as_deref())).at_least(answered_by)
-            }
-            (_, along) => {
-                let along = along.map(|part| format!("`{}` would go there with it", part.shown));
-                // The part that leaves has told its own already.
-                let told =
-                    started.filter(|started| !finding.why.contains(sentence(started).trim_end_matches('.')));
-                let why = with_more(with_more(finding.why.clone(), along.as_deref()), told.as_deref());
-                Finding { why, answered_by, ..finding }
-            }
-=======
-            let for_judge = Some(LEAVES.into());
+            let (destructive, for_judge) = (finding.destructive, Some(LEAVES.into()));
             return Finding { destructive, answered_by, for_judge, ..Finding::new(level, why) };
         }
-        // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
-        if finding.level == Answer::Fine
-            && mode != PermissionMode::Bypass
-            && judged.iter().any(|part| self.leaves(part))
-            && judged.iter().any(|part| self.goes_along(part))
-        {
-            let why = "part of this command must run outside the sandbox, so the rest runs there too";
-            return Finding::new(Answer::Ask, why);
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
+        if finding.level == Answer::Ask {
+            return finding.at_least(answered_by);
         }
+        // A yes, or a rule, to leave the sandbox was for one part. The others would go with it.
+        if !judged.iter().any(|part| self.goes_along(part)) {
+            return finding;
+        }
+        let why = "part of this command must run outside the sandbox, so the rest runs there too";
+        Finding::new(Answer::Ask, with_more(why.into(), started.as_deref())).at_least(answered_by)
     }
 
     /// Whether this one can only run outside the sandbox that is there.
@@ -1524,10 +1483,8 @@ impl<'e> View<'e> {
             Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook)
         });
         let careful = self.engine.careful.then(Finding::careful);
-        let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all)).then(|| {
-            let why = "this command runs outside the sandbox, so blocked files and folders aren't protected";
-            Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
-        });
+        let unkept = (part.effect != Effect::Harmless && self.nothing_keeps_closed_places(all))
+            .then(|| Finding::new(Answer::Ask, UNKEPT).at_least(AnsweredBy::Person));
         let veiled = part.files.iter().find(|file| file.veiled);
         let veiled = veiled.filter(|_| self.rules(Behavior::Deny).any(|ready| ready.path.is_some()));
         let veiled = veiled.map(|file| {
@@ -1598,7 +1555,10 @@ impl<'e> View<'e> {
             if plan {
                 return Finding::new(Answer::Deny, format!("{why}, {WHILE_PLANNING}"));
             }
-            return Finding { destructive: true, ..Finding::new(Answer::Ask, why) };
+            // A rule that doesn't name this opens hosts for it only where it covers every word.
+            let covers = rule.is_some() && part.uncovered.is_none() && part.hidden.is_none();
+            let opens = self.shut_for(part, covers);
+            return Finding { destructive: true, opens, ..Finding::new(Answer::Ask, why) };
         }
         // What it starts there could be anybody's, so no rule lets it go there for good.
         let mut starts = if self.leaves(part) { starts(part, &self.engine.places) } else { None };
@@ -1620,14 +1580,14 @@ impl<'e> View<'e> {
         if plan && part.needs.installs {
             return Finding::new(Answer::Deny, format!("it installs packages, {WHILE_PLANNING}"));
         }
-        let shut = if self.engine.sandbox.works && !self.leaves {
-            self.still_shut(part, rule.is_some())
-        } else {
-            Opens::default()
-        };
+        let shut = self.shut_for(part, rule.is_some());
         let found = self.inside(mode, part, rule, whole.is_some(), everything);
         match self.opening(std::slice::from_ref(part), shut) {
-            Some(opening) if found.level != Answer::Deny => besides(opening, found),
+            // The hosts say that it goes online, and a file is a question of its own.
+            Some(opening) if found.level == Answer::Ask && found.file.is_some() => {
+                Finding { opens: opening.opens, ..found }
+            }
+            Some(opening) if found.level != Answer::Deny => opening.at_least(found.answered_by),
             _ => found,
         }
     }
@@ -1789,21 +1749,12 @@ impl<'e> View<'e> {
             files.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
         match (file, rule) {
             (None, Some(rule)) => allowed(rule),
-<<<<<<< 9fea99d0
             (Some(finding), Some(_)) => finding,
             (file, None) => {
                 let why = with_more(self.why_outside(part), starts);
                 let leaving =
                     Finding::new(Answer::Ask, why).at_least(self.let_out_by(std::slice::from_ref(part)));
                 file.map_or(leaving.clone(), |file| besides(leaving, file))
-=======
-            (None, None) if part.why == GOES_ONLINE => Finding::new(
-                Answer::Ask,
-                "this command needs the network, so it runs outside the sandbox after approval",
-            ),
-            (None, None) => {
-                Finding::new(Answer::Ask, "this command only works outside the sandbox, so it needs approval")
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
             }
         }
     }
@@ -2079,13 +2030,10 @@ impl<'e> View<'e> {
     }
 }
 
-<<<<<<< 9fea99d0
-const LEAVES: &str =
-    "it wants to run outside the sandbox, where it can read and change whatever you can, your keys too";
-=======
 const LEAVES: &str = "it wants to run outside the sandbox";
+const AND_THERE: &str = ", where it can read and change whatever you can, your keys too";
+const UNKEPT: &str = "this command runs outside the sandbox, so blocked files and folders aren't protected";
 const BY_MODE: &str = "so this mode asks for approval";
->>>>>>> 8fe6b3d74729122e67bc082e70529083f9d988a5
 const STAYS: &str = "your settings let no command run outside the sandbox (`sandbox.allowUnconfined`)";
 const PLANS_STAY: &str = "in plan mode no command runs outside the sandbox";
 const WHILE_PLANNING: &str = "and nothing is changed while a plan is made";
@@ -2144,14 +2092,20 @@ fn together(questions: impl Iterator<Item = Finding>) -> Option<Finding> {
     questions.reduce(|first, next| first.at_least(next.answered_by))
 }
 
-/// A question that stands whatever comes after it, unless that is a refusal.
+/// A question that stands whatever comes after it, unless that is a refusal. A yes to it is one to the other question
+/// too, so it keeps what that destroys and opens.
 fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
     match question {
         Some(question)
             if question.level > rest.level || question.level == rest.level && rest.level == Answer::Ask =>
         {
-            let answered_by = if rest.level == Answer::Ask { rest.answered_by } else { AnsweredBy::Judge };
-            question.at_least(answered_by)
+            if rest.level != Answer::Ask {
+                return question;
+            }
+            let mut opens = question.opens.clone();
+            opens.join(&rest.opens);
+            let destructive = question.destructive || rest.destructive;
+            Finding { destructive, opens, ..question }.at_least(rest.answered_by)
         }
         _ => rest,
     }
@@ -2203,7 +2157,12 @@ fn evaluation(finding: Finding, hold: Option<Hold>, offer: Option<Offer>) -> Eva
             Answer::Ask => Action::Ask,
             Answer::Deny => Action::Deny,
         },
-        reason: if finding.level == Answer::Ask { capitalized(&finding.why) } else { sentence(&finding.why) },
+        // One sentence is a line of its own on the screen and ends without a stop. Several need theirs.
+        reason: if finding.level == Answer::Ask && !finding.why.contains(". ") {
+            capitalized(&finding.why)
+        } else {
+            sentence(&finding.why)
+        },
         rule: finding.rule,
         hold,
         offer,

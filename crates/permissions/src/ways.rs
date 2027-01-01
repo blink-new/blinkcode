@@ -54,9 +54,7 @@ pub(crate) enum Outside {
 impl Outside {
     /// As a sentence that begins with "it", without its end.
     pub(crate) fn why(&self) -> String {
-        const THERE: &str =
-            "So it would run outside, where it can read and change whatever you can, your keys too";
-        let why = match self {
+        match self {
             Self::Login(what) => format!("it needs {what}, which the sandbox hides"),
             Self::Direct => {
                 "it goes to another computer without HTTP, and the sandbox opens nothing else".into()
@@ -66,13 +64,10 @@ impl Outside {
             }
             Self::Wide => "it installs something for your whole computer".into(),
             Self::Crates => {
-                return "it fetches crates. Cargo keeps them in ~/.cargo, which all your projects share, so \
-                        fetching runs outside the sandbox. The build stays inside"
-                    .into();
+                "it fetches crates. Cargo keeps them in ~/.cargo, which all your projects share".into()
             }
             Self::Other => "it can't do its work inside the sandbox".into(),
-        };
-        format!("{why}. {THERE}")
+        }
     }
 
     /// Whether it can't be allowed for good: everything in it could be somebody else's code.

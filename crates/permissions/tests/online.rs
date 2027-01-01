@@ -269,7 +269,15 @@ fn what_starts_code_of_the_project_outside_is_up_to_the_person() {
     for (line, told) in [
         ("git push", "It would also run the project's hook `pre-push` out there."),
         ("git push --no-verify", "It leaves out the project's hook `pre-push`."),
-        ("git commit -m x && git push", "It would also run the project's hook `pre-commit` out there."),
+        (
+            "git commit -m x && git push",
+            "`git commit -m x` would also run the project's hook `pre-commit` out there.",
+        ),
+        ("git push && git commit -m x", "It would also run the project's hook `pre-push` out there."),
+        (
+            "git push && git commit -m x",
+            "`git commit -m x` would also run the project's hook `pre-commit` out there.",
+        ),
         ("npm publish", "It would also run the project's own build out there."),
         ("docker compose up -d", "It would also run what the project's compose file says out there."),
     ] {
@@ -478,7 +486,8 @@ fn a_judge_lets_out_only_what_goes_somewhere() {
         assert_eq!((got.action, got.answered_by, &got.hold), (Ask, by, &Some(Hold::Outside)), "{line}");
     }
     let along = world.run(&engine, Default, "./evil; gh pr list").reason;
-    assert!(along.contains("`./evil` would go there with it"), "{along}");
+    assert!(along.contains("So all of this would run outside"), "{along}");
+    assert!(along.contains("`./evil` runs outside the sandbox with it, and can read and change"), "{along}");
     // A rule for `curl` was made for the network, not for the router.
     let engine = world.engine(allow(&["Bash(curl:*)"]), true);
     assert_eq!(world.run(&engine, Default, "curl http://192.168.1.1/admin").action, Ask);
