@@ -95,6 +95,10 @@ pub enum EventBody {
         /// It can destroy something. A front end must not let one careless key say yes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         destructive: bool,
+        /// Nobody asks but the mode: no rule, no hook, and nothing about the call itself. A front end that shows
+        /// the mode needn't repeat it in `reason`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        by_mode: bool,
     },
     PermissionResolved {
         request_id: String,

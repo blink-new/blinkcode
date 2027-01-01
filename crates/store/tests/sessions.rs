@@ -206,6 +206,7 @@ fn an_open_permission_question_survives() {
         reason: "it deletes".into(),
         suggested_rule: None,
         destructive: true,
+        by_mode: false,
     };
     add(&session, ask("p1"));
     add(&session, ask("p2"));

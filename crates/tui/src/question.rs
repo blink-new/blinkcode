@@ -54,6 +54,8 @@ pub struct Permission {
     pub rule: Option<String>,
     /// The permission engine says that this can destroy something.
     pub destructive: bool,
+    /// Only the mode asks: no rule, no hook, and nothing about the call itself.
+    pub by_mode: bool,
     /// The mode asks about every edit, and another one wouldn't.
     pub may_free_edits: bool,
     /// The whole change with its place in the file, when somebody could work it out.
@@ -111,7 +113,7 @@ pub struct Questions {
     is_next_step: bool,
     /// Pages scrolled in the middle of a long command.
     scroll: usize,
-    /// A part of what it is about had no room in the last frame.
+    /// Something of it had no room in the last frame.
     hides: bool,
     /// Somebody reads all of that in the whole window, from this row on. It takes no answer meanwhile.
     whole: Option<usize>,
@@ -511,7 +513,12 @@ impl Questions {
         let Some(question) = self.permission() else { return Panel::default() };
         let mut rows = vec![question.title(&self.root, width, self.len() - 1), Line::default()];
         let mut subject = Vec::new();
+        question.places(&self.root, width, &mut subject);
         question.subject(self.folder.as_deref(), width, &mut subject);
+        // Why it is asked stands behind what it is about, as in the question itself.
+        subject.push(Line::default());
+        subject.extend(question.purpose(width));
+        question.facts(self.folder.as_deref(), width, &mut subject);
         let room = height.saturating_sub(rows.len() + 2).max(1);
         let most = subject.len().saturating_sub(room);
         let from = self.whole.unwrap_or_default().min(most);
@@ -610,9 +617,12 @@ impl Questions {
 
         // The choices and the title always fit; then the command, then the reasons, then the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
-        // What changes goes before our own words, unless they say what is dangerous about it.
+        // What changes goes before our own words. That the mode asks stands below the prompt already. What a rule or a
+        // hook says was written to be read now, so a row of it stays.
         let is_change = matches!(question.access, Access::Write { .. }) && !question.is_risky();
-        if is_change && fixed + subject.len() + facts.len() + 4 > height {
+        let gives_way = is_change && fixed + subject.len() + facts.len() + 4 > height;
+        let all_facts = facts.len();
+        if gives_way && question.by_mode {
             facts.clear();
         }
         // One that is read in pages gives them their row in every window that isn't low.
@@ -622,18 +632,29 @@ impl Questions {
         let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
         let left = spare.saturating_sub(subject.len() + 1);
-        let facts_room = if subject.len() < spare { left } else { 2.min(spare.saturating_sub(TAIL + 3)) };
+        let facts_room = match subject.len() < spare {
+            _ if gives_way => 1.min(spare.saturating_sub(LEAST + 1)),
+            true => left,
+            false => 2.min(spare.saturating_sub(TAIL + 3)),
+        };
         if facts.len() > facts_room {
             facts.truncate(facts_room);
             if let Some(last) = facts.last_mut() {
-                let shown = text::shorten(&last.text, width.saturating_sub(2));
+                // A narrow window needs the cells for the words.
+                let hint = if width >= 60 { 2 + SHOWS_ALL.len() } else { 0 };
+                let shown = text::shorten(&last.text, width.saturating_sub(2 + hint));
                 *last = last.slice(0, shown.trim_end_matches('…').len());
                 last.push(" …", WARN);
+                if hint > 0 {
+                    last.push(&" ".repeat(width.saturating_sub(last.width() + SHOWS_ALL.len())), TEXT);
+                    last.push(SHOWS_ALL, SOFT);
+                }
             }
         }
         let gap = usize::from(!facts.is_empty());
         let mut room = spare.saturating_sub(facts.len() + gap);
         // The agent's own words change nothing about what runs, so they are the first to go in a low window.
+        let has_purpose = purpose.is_some();
         let purpose = purpose.filter(|_| subject.len() + 2 <= room || room >= ROOMY);
         room = room.saturating_sub(if purpose.is_some() { 2 } else { 0 });
         // Air and reasons are the first to go in a low window. What will run has to be there.
@@ -643,8 +664,11 @@ impl Questions {
             room = height.saturating_sub(fixed - 2);
         }
         let air = |out: &mut Vec<Line>| out.extend((!is_tight).then(Line::default));
-        let hides = subject.len() > room.max(LEAST);
-        let folded = fold_with(subject, (room, self.scroll), width, "ctrl+o shows all");
+        let hides = subject.len() > room.max(LEAST)
+            || facts.len() < all_facts
+            || facts.last().is_some_and(|last| last.text.ends_with(SHOWS_ALL))
+            || has_purpose && purpose.is_none();
+        let folded = fold_with(subject, (room, self.scroll), width, SHOWS_ALL);
 
         air(&mut head);
         head.extend(purpose.into_iter().flat_map(|purpose| [purpose, Line::default()]));
@@ -655,9 +679,9 @@ impl Questions {
             head.push(Line::default());
         }
         let mut areas = Vec::new();
-        if hides && let Some(row) = head.iter().position(|line| line.text.starts_with('⋯')) {
-            areas.push(Area::new(row, 0..width, Hit::Key(Key { ctrl: true, ..Key::new(Code::Char('o')) })));
-        }
+        let shows_all = Key { ctrl: true, ..Key::new(Code::Char('o')) };
+        let rows = head.iter().enumerate().filter(|(_, line)| hides && line.text.ends_with(SHOWS_ALL));
+        areas.extend(rows.map(|(row, _)| Area::new(row, 0..width, Hit::Key(shows_all))));
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
@@ -795,6 +819,8 @@ pub struct Panel {
     /// The row that names the keys.
     pub keys_at: Option<usize>,
 }
+
+const SHOWS_ALL: &str = "ctrl+o shows all";
 
 /// Rows of a text that doesn't fit: one to read it in, one that says how much is hidden, and its end.
 const LEAST: usize = 3;
@@ -1106,6 +1132,7 @@ mod tests {
             reason: "no rule allows it".into(),
             rule: Some("Bash(make:*)".into()),
             destructive: false,
+            by_mode: false,
             may_free_edits: false,
             preview: None,
             is_new: false,

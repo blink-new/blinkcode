@@ -522,7 +522,7 @@ fn a_change_goes_before_our_words() {
     person.app.preview("r1".into(), "/work/shop/a.js", &format!("@@ -1,0 +1,18 @@\n{added}"), false);
     person.sees(
         None,
-        json!({"type": "permission_requested", "request_id": "r1", "reason": "This mode asks before changing files",
+        json!({"type": "permission_requested", "request_id": "r1", "reason": "This mode asks before changing files", "by_mode": true,
             "call": {"id": "c1", "name": "Edit", "arguments": "{}"}, "access": {"kind": "write", "paths": ["/work/shop/a.js"]}}),
     );
     let screen = has_read(&mut person);
@@ -530,4 +530,70 @@ fn a_change_goes_before_our_words() {
         assert!(screen.contains(&format!("line {n:02}")), "{n}\n{screen}");
     }
     assert!(!screen.contains("hidden") && !screen.contains("This mode asks"), "{screen}");
+}
+
+/// Somebody wants to change 40 lines of a file, for this reason.
+fn wants_to_change(person: &mut Person, reason: &str, by_mode: bool) -> String {
+    let added: String = (1..=40).map(|n| format!("+line {n:02}\n")).collect();
+    person.app.preview("r1".into(), "/work/shop/a.js", &format!("@@ -1,0 +1,40 @@\n{added}"), false);
+    person.sees(
+        None,
+        json!({"type": "permission_requested", "request_id": "r1", "reason": reason, "by_mode": by_mode,
+            "call": {"id": "c1", "name": "Edit", "arguments": "{}"},
+            "access": {"kind": "write", "paths": ["/work/shop/a.js"]}}),
+    );
+    has_read(person)
+}
+
+/// 4S11: what a rule or a hook says was written to be read now, so a row of it stays beside the largest change. Only
+/// that the mode asks gives way. All of both is behind ctrl+o, below the change.
+#[test]
+fn a_reason_stays_unless_only_the_mode_asks() {
+    let rule = "The rule Edit(*.js) in .claude/settings.json of this project asks, because the files there are \
+        generated and a change by hand is lost with the next build";
+    let mode = "This mode asks before changing files";
+    for (reason, by_mode, stays) in [(rule, false, true), (mode, true, false), (mode, false, true)] {
+        let mut person = Person::with_agents(0);
+        person.size = (100, 24);
+        let screen = wants_to_change(&mut person, reason, by_mode);
+        let rows = screen.lines().filter(|row| row.contains("Why ") || row.contains("generated")).count();
+        assert_eq!(rows, usize::from(stays), "{by_mode}\n{screen}");
+        assert!(screen.contains("rows hidden") && screen.contains("ctrl+o shows all"), "{screen}");
+        person.ctrl('o');
+        let end = person.press(Code::End);
+        let words: Vec<&str> = end.split_whitespace().collect();
+        assert!(words.join(" ").contains(reason), "{end}");
+        let place = |words: &str| end.lines().position(|row| row.contains(words)).unwrap();
+        assert!(place("line 40") < place("Why "), "{end}");
+    }
+}
+
+/// 4S11: also in the view of everything the keys that end something do what they do everywhere.
+#[test]
+fn what_ends_something_does_so_while_all_is_read() {
+    let opened = || {
+        let mut person = Person::with_agents(0);
+        person.size = (100, 24);
+        wants_to_change(&mut person, "a rule asks", false);
+        let screen = person.ctrl('o');
+        assert!(screen.contains("back to the answers"), "{screen}");
+        person.sent();
+        person
+    };
+    let mut person = opened();
+    person.ctrl('c');
+    assert_eq!(person.sent(), [Command::Interrupt], "ctrl+c stops the work");
+
+    let mut person = opened();
+    let screen = person.ctrl('d');
+    assert!(screen.contains("ctrl+d again stops the work and leaves"), "{screen}");
+    assert_eq!(person.sent(), []);
+    person.ctrl('d');
+    assert_eq!(person.sent(), [Command::Shutdown], "ctrl+d twice leaves");
+
+    // With Esc it is the other way round: here it goes back, and only there it is a no.
+    let mut person = opened();
+    let screen = person.press(Code::Escape);
+    assert!(screen.contains("Yes, this once"), "{screen}");
+    assert_eq!(person.sent(), []);
 }

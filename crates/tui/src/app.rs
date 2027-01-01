@@ -901,6 +901,7 @@ impl App {
                 reason,
                 suggested_rule,
                 destructive,
+                by_mode,
             } => {
                 let agent = self.asker(event.agent_id);
                 self.asked_about.push((request_id.clone(), call.id.clone()));
@@ -913,6 +914,7 @@ impl App {
                     reason,
                     rule: suggested_rule,
                     destructive,
+                    by_mode,
                     may_free_edits: self.mode == PermissionMode::Default,
                     preview: None,
                     is_new: false,
