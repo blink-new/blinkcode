@@ -205,7 +205,9 @@ impl AgentHost {
             Ok(access) => access,
             Err(error) => return self.finish(&id, refused(error.to_string()), Duration::ZERO, None),
         };
-        let only_looks = matches!(access, Access::None | Access::Read { .. });
+        // An agent can change files, also that of a skill, and its call says nothing of them.
+        let only_looks = matches!(access, Access::None | Access::Read { .. })
+            && ![TASK, "Skill"].contains(&ready.call.name.as_str());
         if self.has_left_one.load(Ordering::SeqCst) && !only_looks {
             let text = "Not run: what you called before it went on in the background and may not be over. Call it again if \
                         it doesn't depend on that, or once that has ended.";
@@ -273,6 +275,10 @@ impl AgentHost {
         let asked = self.waited.so_far();
         let mut outcome = self.drive(&ready, context, &mut pieces, &cancel).await;
         let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
+        // Whether a key sent it there, its time was up or it waits for input.
+        if let Ok(ToolOutput { goes_on: Some(GoesOn { began_there: false, .. }), .. }) = &outcome {
+            self.has_left_one.store(true, Ordering::SeqCst);
+        }
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
         {

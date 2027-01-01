@@ -19,5 +19,5 @@
 ### Fixed
 
 - When the window closes while a message waits, the message is there again when you open the session. It was only among the earlier prompts.
-- Ctrl+b on a command no longer starts the next one of the same answer beside it. The agent hears that it didn't run, and decides.
+- Ctrl+b on a command no longer starts the next one of the same answer beside it, and neither does a command that goes to the background because it took too long or waits for input. The agent hears that the next one didn't run, and decides.
 - A command that is queued with Tab, such as `/compact`, runs. It was sent to the model as words.

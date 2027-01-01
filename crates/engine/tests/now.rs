@@ -10,7 +10,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::{Tool, ToolContext, ToolError, ToolOutput};
+use blinkcode_api::{GoesOn, Tool, ToolContext, ToolError, ToolOutput};
 use blinkcode_engine::{RetryPolicy, Session};
 use blinkcode_protocol::{
     Access, Command, Decision, Event, EventBody, Message, ModelEvent, ModelRequest, Part, Role, ToolSpec,
@@ -60,12 +60,13 @@ impl Tool for Lasting {
             () = context.session.sent_to_background(&context.call_id) => {
                 let id = format!("bg-{command}");
                 context.session.background_left(&id, &command);
+                let goes_on = Some(GoesOn { id: id.clone(), began_there: false });
                 let (ends, session) = (Arc::clone(&self.ends), Arc::clone(&context.session));
                 tokio::spawn(async move {
                     ends.notified().await;
                     session.background_ended(&id, format!("{command} ended"), Some(0));
                 });
-                Ok(ToolOutput::text("it goes on in the background"))
+                Ok(ToolOutput { goes_on, ..ToolOutput::text("it goes on in the background") })
             }
         }
     }
@@ -241,9 +242,10 @@ async fn ctrl_b_holds_back_what_comes_after() {
         ("c1", "Bash", r#"{"command": "sleep 600"}"#),
         ("c2", "Look", "{}"),
         ("c3", "Bash", r#"{"command": "./deploy.sh"}"#),
+        ("c4", "Task", r#"{"description": "a", "prompt": "deploy it"}"#),
     ];
     let mut stage =
-        Stage::new([call(&all), call(&[("c4", "Bash", r#"{"command": "./again.sh"}"#)]), say("So.")]);
+        with_agents([call(&all), call(&[("c5", "Bash", r#"{"command": "./again.sh"}"#)]), say("So.")]);
     let tool = Lasting::new();
     stage.more_tools.push(tool.clone());
     stage.more_tools.push(Arc::new(FakeTool::echo("Look").reads()));
@@ -258,7 +260,8 @@ async fn ctrl_b_holds_back_what_comes_after() {
     let texts: Vec<String> = results.iter().map(text_of).collect();
     assert!(texts[0].contains("in the background") && !texts[1].contains("Not run"), "{texts:?}");
     assert!(texts[2].contains("Not run") && texts[2].contains("once that has ended"), "{texts:?}");
-    session.send(Command::ToBackground { id: "c4".into() }).await;
+    assert!(texts[3].contains("Not run"), "an agent can change files: {texts:?}");
+    session.send(Command::ToBackground { id: "c5".into() }).await;
     until_turn_ends(&session).await;
     assert_eq!(tool.runs(), ["sleep 600", "./again.sh"], "the next answer counts on nothing");
 }

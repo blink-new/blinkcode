@@ -249,6 +249,44 @@ async fn what_the_model_waits_for_goes_to_the_background() {
     }
 }
 
+/// Two calls of one answer. The second one counts on the end of the first.
+fn two(first: serde_json::Value) -> Script {
+    call(&[("c1", "Bash", &first.to_string()), ("c2", "Bash", r#"{"command": "touch second"}"#)])
+}
+
+/// When its time is up it goes on without us. Then it is no more over than after a key.
+#[tokio::test]
+async fn what_comes_after_a_command_that_took_too_long_is_not_run() {
+    let (stage, folder) =
+        stage([two(json!({"command": WAITS, "timeout": 1_000})), say("I wait."), say("So.")]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    until_turn_ends(&session).await;
+    let results = results(&stage.requests()[1]);
+    assert!(text_of(&results[0]).contains("goes on in the background"), "{results:?}");
+    assert!(text_of(&results[1]).contains("Not run"), "{results:?}");
+    assert!(!folder.path().join("second").exists());
+    std::fs::write(folder.path().join("go"), "").unwrap();
+    until_turn_ends(&session).await;
+}
+
+/// What the person sends there is theirs, and the calls of the model go on as they were.
+#[tokio::test]
+async fn a_command_of_the_person_holds_nothing_back() {
+    let (stage, folder) = stage([two(json!({"command": WAITS})), say("Done.")]);
+    let session = stage.start();
+    session.send(prompt_of("go")).await;
+    until_there(&folder.path().join("runs")).await;
+    session.send(typed("mine", "touch mine; until [ -e never ]; do sleep 0.05; done")).await;
+    until_there(&folder.path().join("mine")).await;
+    session.send(Command::ToBackground { id: "mine".into() }).await;
+    let (how, ..) = end_of(wait_for(&session, "it to be left alone", is_done).await);
+    assert_eq!(how, OwnEnd::InBackground);
+    std::fs::write(folder.path().join("go"), "").unwrap();
+    until_turn_ends(&session).await;
+    assert!(folder.path().join("second").exists());
+}
+
 /// A key of ours never gets into it, and one that is printed gets no further than the screen's
 /// own terminal would show it.
 #[tokio::test]
