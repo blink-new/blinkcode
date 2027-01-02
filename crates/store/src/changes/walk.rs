@@ -27,7 +27,7 @@ use ignore::{
 
 use super::{
     ChangeLimits, UncoveredReason,
-    place::{Kind, Stat, is_only_online, is_temporary, kind_of, read_some, stat_of},
+    place::{Kind, Stamp, Stat, is_only_online, is_temporary, kind_of, read_some, stat_of},
 };
 
 #[derive(Debug, Clone)]
@@ -35,12 +35,15 @@ pub(crate) struct Found {
     pub path: PathBuf,
     pub kind: Kind,
     pub stat: Stat,
+    pub stamp: Stamp,
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Walked {
     pub found: Vec<Found>,
     pub left_out: Vec<(PathBuf, UncoveredReason)>,
+    /// When each folder was looked at, in nanoseconds since 1970. What is in it was looked at later.
+    pub seen: Vec<(PathBuf, i64)>,
     /// Folders among them that aren't there: gone since, or only standing in for something.
     not_there: HashSet<PathBuf>,
 }
@@ -257,6 +260,11 @@ impl Queue {
     }
 }
 
+pub(crate) fn now() -> i64 {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    i64::try_from(since.as_nanos()).unwrap_or(i64::MAX)
+}
+
 pub(crate) fn threads() -> usize {
     available_parallelism().map_or(2, |n| n.get()).clamp(1, 8)
 }
@@ -277,6 +285,7 @@ impl Walk<'_> {
                     let mut all = all.lock().unwrap_or_else(PoisonError::into_inner);
                     all.found.append(&mut mine.found);
                     all.left_out.append(&mut mine.left_out);
+                    all.seen.append(&mut mine.seen);
                     all.not_there.extend(mine.not_there);
                 });
             }
@@ -289,6 +298,7 @@ impl Walk<'_> {
     }
 
     fn folder(&self, job: &Job, out: &mut Walked, new: &mut Vec<Job>) {
+        out.seen.push((job.path.clone(), now()));
         let entries = match fs::read_dir(&job.path) {
             Ok(entries) => entries,
             // Deleted meanwhile is not the same as closed to us.
@@ -372,7 +382,7 @@ impl Walk<'_> {
     }
 
     fn found(&self, path: PathBuf, kind: Kind, meta: &fs::Metadata) -> Found {
-        Found { path, kind, stat: stat_of(meta).unless_fresh(self.now) }
+        Found { path, kind, stat: stat_of(meta).unless_fresh(self.now), stamp: Stamp::of(meta) }
     }
 
     /// Everything in a folder, or `None` as soon as it is more than the limit.

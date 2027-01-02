@@ -17,7 +17,8 @@ STARTERS=(blinkcode-[0-9]*.tgz blinkdotnew-blinkcode-[0-9]*.tgz)
 REGISTRY=${REGISTRY:-https://registry.npmjs.org}
 # npm's servers around the world may repeat an answer for so long (`cache-control: max-age=300`).
 CACHED=${CACHED:-300}
-PATIENCE=${PATIENCE:-600}
+# npm has shown a program up to a quarter of an hour late. The job has an hour.
+PATIENCE=${PATIENCE:-1800}
 STEP=${STEP:-10}
 LOG=$(mktemp)
 

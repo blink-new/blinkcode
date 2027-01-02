@@ -35,13 +35,18 @@ pub(super) struct Written<'a> {
     pub path: &'a Path,
     /// It wasn't there before.
     pub is_new: bool,
+    /// When it was changed last, as the system has written it down.
+    pub changed: Option<SystemTime>,
 }
 
 /// Which of the files a command left behind may have been written by the person.
 pub(super) fn may_be_theirs(command: &Command, root: &Path, all: &[Written]) -> Vec<bool> {
     let written = |file: &Written| {
         let meta = fs::symlink_metadata(file.path).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+        let modified = meta.modified().ok()?;
+        // A copy or an archive gives a file an old time. When it really came is written down beside that.
+        let time = if modified < command.began { file.changed.max(Some(modified))? } else { modified };
+        Some((time, meta.len()))
     };
     let times: Vec<Option<(SystemTime, u64)>> = all.iter().map(written).collect();
     let alone = |at: usize, time: SystemTime| {

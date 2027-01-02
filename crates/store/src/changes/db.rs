@@ -48,7 +48,10 @@ CREATE TABLE IF NOT EXISTS forgotten(session TEXT PRIMARY KEY, event INTEGER NOT
 CREATE TABLE IF NOT EXISTS watches(
   id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, event INTEGER NOT NULL,
   call TEXT NOT NULL, agent TEXT, command TEXT NOT NULL DEFAULT '', began INTEGER NOT NULL DEFAULT 0,
-  behind INTEGER NOT NULL DEFAULT 0 -- it goes on in the background; 2: it began there
+  behind INTEGER NOT NULL DEFAULT 0, -- it goes on in the background; 2: it began there
+  alone INTEGER NOT NULL DEFAULT 0, -- the person was looking on from its start to its end
+  unseen INTEGER NOT NULL DEFAULT 0, -- it began before the look at the project was over
+  ended INTEGER NOT NULL DEFAULT 0 -- and what it changed is still looked for
 );
 CREATE TABLE IF NOT EXISTS facts(name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 ";
@@ -60,6 +63,9 @@ fn add_missing_columns(db: &Connection) -> rusqlite::Result<()> {
         ("watches", "command", "TEXT NOT NULL DEFAULT ''"),
         ("watches", "began", "INTEGER NOT NULL DEFAULT 0"),
         ("watches", "behind", "INTEGER NOT NULL DEFAULT 0"),
+        ("watches", "alone", "INTEGER NOT NULL DEFAULT 0"),
+        ("watches", "unseen", "INTEGER NOT NULL DEFAULT 0"),
+        ("watches", "ended", "INTEGER NOT NULL DEFAULT 0"),
     ];
     for (table, column, kind) in columns {
         let query = "SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2";

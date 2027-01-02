@@ -906,6 +906,333 @@ fn what_the_person_runs_meanwhile_is_asked_about() {
     assert_eq!((plan.files.len(), plan.conflicts.len()), (1, 0));
 }
 
+/// What the person writes themselves is never taken back without a question, whenever it comes: just before the look at
+/// the project that a command of the agent waits for, in the middle of that look, or while the command runs. What was
+/// there before the command isn't even asked about, and stays when everything else goes back.
+#[test]
+fn what_the_person_writes_is_safe_at_any_moment() {
+    // Asked when the files beside it have been looked at, and before the look is over.
+    let writes_during_the_look = |path: &Path| {
+        let root = path.parent().unwrap();
+        if path.ends_with("gap") && fs::remove_file(root.with_file_name("now")).is_ok() {
+            fs::write(root.join("notes.txt"), "mine, and more").unwrap();
+        }
+        false
+    };
+    for moment in ["before", "in the middle", "during"] {
+        let limits = ChangeLimits { stands_in: writes_during_the_look, ..ChangeLimits::default() };
+        let work = Work::with(limits, |root| {
+            fs::write(root.join("notes.txt"), "mine").unwrap();
+            fs::create_dir(root.join("gap")).unwrap();
+        });
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        work.journal.person_begins();
+        match moment {
+            "before" => work.put("notes.txt", "mine, and more"),
+            "in the middle" => fs::write(work.root.with_file_name("now"), "").unwrap(),
+            _ => {}
+        }
+        let watch = work.journal.watch_command("call", "make", LONG).unwrap();
+        if moment == "during" {
+            assert_eq!(work.get("notes.txt"), b"mine");
+            work.put("notes.txt", "mine, and more");
+        }
+        assert_eq!(work.get("notes.txt"), b"mine, and more", "{moment}");
+        work.journal.person_ends(false);
+        work.put("made.txt", "by the agent");
+        watch.nobody_else().unwrap();
+        watch.finish().unwrap();
+
+        let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        let asked: Vec<_> = plan.conflicts.iter().map(|one| one.path.file_name().unwrap()).collect();
+        // A look that reads the file after that has all of it.
+        let is_known_before = moment == "before" || moment == "in the middle" && asked.len() == 1;
+        let wanted: &[&str] = if is_known_before { &["made.txt"] } else { &["made.txt", "notes.txt"] };
+        assert_eq!(asked, wanted, "{moment}");
+        work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+        assert_eq!(work.get("notes.txt"), b"mine, and more", "{moment}");
+        // The person says that everything may go that changed while the command ran.
+        let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        let all = plan.conflicts.iter().map(|one| one.path.clone()).collect();
+        work.journal.rewind(&plan, OnConflict::Overwrite(all)).unwrap();
+        assert!(!work.exists("made.txt"), "{moment}");
+        let stays: &[u8] = if is_known_before { b"mine, and more" } else { b"mine" };
+        assert_eq!(work.get("notes.txt"), stays, "{moment}");
+    }
+}
+
+/// A look stands still in the folder `gap`, until somebody takes the mark away.
+fn stands_still(path: &Path) -> bool {
+    let beside = |name| path.parent().unwrap().with_file_name(name);
+    if path.ends_with("gap") && beside("hold").exists() {
+        fs::write(beside("looking"), "").unwrap();
+        while beside("hold").exists() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    false
+}
+
+type Does = fn(&Path);
+
+/// What a person does to their files, what the command does to the same ones, and what undo has to ask about.
+const HANDS: [(&str, Does, Does, &[&str]); 8] = {
+    fn saves(root: &Path) {
+        fs::write(root.join("notes.txt"), "mine, and more").unwrap();
+    }
+    fn saves_by_renaming(root: &Path) {
+        fs::write(root.join("notes.txt~"), "mine, and more").unwrap();
+        fs::rename(root.join("notes.txt~"), root.join("notes.txt")).unwrap();
+    }
+    // As an archive, a copy or Git does.
+    fn puts_an_older_one(root: &Path) {
+        let (new, old) = (root.join("notes.txt~"), Duration::from_secs(90 * 24 * 60 * 60));
+        fs::write(&new, "mine, from a copy").unwrap();
+        let time = std::time::SystemTime::now() - old;
+        fs::File::options().append(true).open(&new).unwrap().set_modified(time).unwrap();
+        fs::rename(new, root.join("notes.txt")).unwrap();
+    }
+    fn deletes(root: &Path) {
+        fs::remove_file(root.join("notes.txt")).unwrap();
+    }
+    fn makes(root: &Path) {
+        fs::write(root.join("idea.txt"), "a new one").unwrap();
+    }
+    fn renames(root: &Path) {
+        fs::rename(root.join("notes.txt"), root.join("idea.txt")).unwrap();
+    }
+    fn nothing(_: &Path) {}
+    fn writes_it_too(root: &Path) {
+        fs::write(root.join("notes.txt"), "by the command").unwrap();
+    }
+    [
+        ("saves", saves, nothing, &["notes.txt"]),
+        ("saves by renaming", saves_by_renaming, nothing, &["notes.txt"]),
+        ("puts an older one", puts_an_older_one, nothing, &["notes.txt"]),
+        ("deletes", deletes, nothing, &["notes.txt"]),
+        ("makes", makes, nothing, &["idea.txt"]),
+        ("renames", renames, nothing, &["idea.txt", "notes.txt"]),
+        ("saves what the command writes", saves, writes_it_too, &["notes.txt"]),
+        ("deletes what the command writes", deletes, writes_it_too, &["notes.txt"]),
+    ]
+};
+
+/// Undo leaves what the person did, and says so. What is only the command's goes. A redo brings back all there was, and
+/// everything goes back when the person wants that.
+fn leaves_what_is_theirs(
+    work: &Work,
+    prompt: u64,
+    original: &BTreeMap<String, String>,
+    (wanted, may_be_nobodys): (&[&str], bool),
+    of: &str,
+) {
+    let now = work.picture();
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let mut asked = work.journal.describe(&plan, String::new(), 100).maybe_yours;
+    // Where the system doesn't say when a file was made, nobody can tell for that one either.
+    let tells = fs::metadata(work.root.join("made.txt")).unwrap().created().is_ok();
+    asked.retain(|name| tells || name != "made.txt");
+    asked.sort_unstable();
+    // What came when the look had passed already is known as nobody's, and undo has nothing to do with it.
+    let goes_back = |name: &&&str| plan.files.iter().any(|file| file.path.ends_with(name));
+    let listed: Vec<&str> = wanted.iter().filter(goes_back).copied().collect();
+    assert_eq!(asked, listed, "{of}");
+    assert!(may_be_nobodys || listed == wanted, "{of}: {listed:?}");
+    let undone = work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+    let after = work.picture();
+    for name in wanted {
+        assert_eq!(after.get(*name), now.get(*name), "{of}: {name}");
+    }
+    assert!(!tells || !work.exists("made.txt"), "{of}: what is the command's own goes");
+    let redo = |event: Option<u64>| {
+        let plan = work.journal.plan_rewind(event.unwrap(), RewindScope::Files).unwrap();
+        work.journal.rewind(&plan, OnConflict::Keep).unwrap();
+        assert_eq!(work.picture(), now, "{of}: a redo brings back what was there");
+    };
+    if undone.event.is_some() {
+        redo(undone.event);
+    }
+    let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+    let all = plan.conflicts.iter().map(|one| one.path.clone()).collect();
+    let undone = work.journal.rewind(&plan, OnConflict::Overwrite(all)).unwrap();
+    for (name, was) in original {
+        let stays = wanted.contains(&&**name) && !listed.contains(&&**name);
+        assert_eq!(work.picture().get(name), if stays { now.get(name) } else { Some(was) }, "{of}: {name}");
+    }
+    redo(undone.event);
+}
+
+/// In a large project the look before a command takes longer than anybody waits, and the command begins in the middle of
+/// it. What the person does to their files just before is nobody's to take back: not when that look finds it, and not
+/// when it had passed the file already.
+#[test]
+fn what_the_person_does_while_a_command_begins_stays() {
+    for (what, person, command, wanted) in HANDS {
+        for (is_passed, looks_on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let of = format!("{what}, passed: {is_passed}, looking on: {looks_on}");
+            let work =
+                Work::with(ChangeLimits { stands_in: stands_still, ..ChangeLimits::default() }, |root| {
+                    fs::write(root.join("notes.txt"), "mine").unwrap();
+                    fs::create_dir(root.join("gap")).unwrap();
+                });
+            let beside = |name: &str| work.root.with_file_name(name);
+            let prompt = work.prompt();
+            work.journal.prepare().unwrap();
+            let original = work.picture();
+            if !is_passed {
+                person(&work.root);
+            }
+            fs::write(beside("hold"), "").unwrap();
+            let watch = work.journal.watch_command("call", "make", Duration::from_millis(1)).unwrap();
+            assert!(!watch.uncovered().is_empty(), "{of}: nobody waited for the look");
+            while !beside("looking").exists() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if is_passed {
+                person(&work.root);
+            }
+            // As if the command began only now. The clock of a file is a little behind.
+            began_at(&work.place, std::time::SystemTime::now());
+            std::thread::sleep(Duration::from_millis(20));
+            command(&work.root);
+            work.put("made.txt", "by the command");
+            if looks_on {
+                watch.nobody_else().unwrap();
+            }
+            fs::remove_file(beside("hold")).unwrap();
+            watch.finish().unwrap();
+            leaves_what_is_theirs(&work, prompt, &original, (wanted, false), &of);
+        }
+    }
+}
+
+/// The look after a command takes as long, and the person is at their files again before it comes to them, or when it has
+/// passed them and hasn't read them yet.
+#[test]
+fn what_the_person_does_right_after_a_command_stays() {
+    for (what, person, command, wanted) in HANDS {
+        for (is_passed, looks_on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let of = format!("{what}, passed: {is_passed}, looking on: {looks_on}");
+            let work =
+                Work::with(ChangeLimits { stands_in: stands_still, ..ChangeLimits::default() }, |root| {
+                    fs::write(root.join("notes.txt"), "mine").unwrap();
+                    fs::create_dir(root.join("gap")).unwrap();
+                });
+            let beside = |name: &str| work.root.with_file_name(name);
+            let prompt = work.prompt();
+            work.journal.prepare().unwrap();
+            let original = work.picture();
+            let watch = work.journal.watch_command("call", "make", LONG).unwrap();
+            command(&work.root);
+            work.put("made.txt", "by the command");
+            if looks_on {
+                watch.nobody_else().unwrap();
+            }
+            // Another program looks at the project now, and ours has to wait for it.
+            let held =
+                fs::File::options().write(true).open(history(&work.place).1.join("look.lock")).unwrap();
+            if is_passed {
+                fs::write(beside("hold"), "").unwrap();
+            } else {
+                held.lock().unwrap();
+            }
+            assert!(watch.finish_within(Duration::from_millis(1)).unwrap().is_none(), "{of}");
+            while is_passed && !beside("looking").exists() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The clock of a file is a little behind. Where a disk counts seconds, or a time can be set, as on Windows,
+            // only the clock of the look helps.
+            let changed = fs::metadata(work.root.join("made.txt")).unwrap().modified().unwrap();
+            let since = changed.duration_since(std::time::UNIX_EPOCH).unwrap();
+            std::thread::sleep(Duration::from_millis(if cfg!(windows) || since.subsec_nanos() == 0 {
+                200
+            } else {
+                20
+            }));
+            person(&work.root);
+            if is_passed {
+                fs::remove_file(beside("hold")).unwrap();
+            } else {
+                held.unlock().unwrap();
+            }
+            leaves_what_is_theirs(&work, prompt, &original, (wanted, is_passed), &of);
+        }
+    }
+}
+
+/// To read what a command has closed, our own look opens it for a moment. That is no change of anybody's, however long
+/// after the command it comes.
+#[test]
+#[cfg(unix)]
+fn what_our_own_look_opens_is_still_the_commands() {
+    use std::os::unix::fs::PermissionsExt;
+    let work = Work::with(ChangeLimits::default(), |root| {
+        fs::create_dir(root.join("src")).unwrap();
+        for name in ["notes.txt", "src/a.txt"] {
+            fs::write(root.join(name), "mine").unwrap();
+        }
+        // Large enough to be cloned where the disk can do that.
+        fs::write(root.join("large.bin"), vec![7; 200 << 10]).unwrap();
+    });
+    let prompt = work.prompt();
+    work.journal.prepare().unwrap();
+    let original = work.picture();
+    let watch = work.journal.watch_command("call", "make", LONG).unwrap();
+    work.put("large.bin", vec![8; 200 << 10]);
+    for name in ["notes.txt", "src"] {
+        fs::set_permissions(work.root.join(name), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let held = fs::File::options().write(true).open(history(&work.place).1.join("look.lock")).unwrap();
+    held.lock().unwrap();
+    assert!(watch.finish_within(Duration::from_millis(1)).unwrap().is_none());
+    std::thread::sleep(Duration::from_millis(50));
+    held.unlock().unwrap();
+    work.back(prompt);
+    assert_eq!(work.picture(), original);
+}
+
+/// The next command begins while the look after the last one still waits. What they make is no question to anybody,
+/// whichever look comes first.
+#[test]
+fn what_two_commands_make_is_not_questioned() {
+    for is_first in [true, false] {
+        let work = Work::new();
+        let prompt = work.prompt();
+        work.journal.prepare().unwrap();
+        let watch = work.journal.watch_command("one", "make", LONG).unwrap();
+        work.put("one.txt", "1");
+        let held = fs::File::options().write(true).open(history(&work.place).1.join("look.lock")).unwrap();
+        let next = std::thread::scope(|scope| {
+            held.lock().unwrap();
+            let one = if is_first {
+                let one = scope.spawn(|| watch.finish().unwrap());
+                let has_ended = "SELECT ended > 0 FROM watches";
+                while !history(&work.place).0.query_row(has_ended, [], |row| row.get::<_, bool>(0)).unwrap() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                one
+            } else {
+                // Another look was there before, and takes the first one's work along.
+                assert!(watch.finish_within(Duration::ZERO).unwrap().is_none());
+                scope.spawn(blinkcode_store::CommandChanges::default)
+            };
+            let next = work.journal.watch_command("two", "make more", Duration::from_millis(1)).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            work.put("two.txt", "2");
+            let next = scope.spawn(|| next.finish().unwrap());
+            held.unlock().unwrap();
+            // It finds what was made until it looked.
+            assert_eq!(!one.join().unwrap().files.is_empty(), is_first);
+            next.join().unwrap()
+        });
+        let plan = work.journal.plan_rewind(prompt, RewindScope::Files).unwrap();
+        let tells = fs::metadata(work.root.join("two.txt")).unwrap().created().is_ok();
+        assert_eq!(plan.files.len(), 2, "{next:?} {plan:?}");
+        assert!(plan.conflicts.is_empty() || !tells, "{next:?} {plan:?}");
+    }
+}
+
 /// It began before the agent's command and still runs when that has ended: a look in the middle knows it too.
 #[test]
 fn a_long_command_of_the_person_is_seen_by_every_look() {
@@ -978,10 +1305,20 @@ fn a_command_that_outlives_the_program_stays_in_the_record() {
     assert_eq!(watches(&place), 0);
 }
 
+/// The history of undo and the folder it is in.
+fn history(place: &Place) -> (rusqlite::Connection, PathBuf) {
+    let folder = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap().path();
+    (rusqlite::Connection::open(folder.join("undo-v1.sqlite")).unwrap(), folder)
+}
+
+/// The commands that run began at this time.
+fn began_at(place: &Place, time: std::time::SystemTime) {
+    let began = time.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    history(place).0.execute("UPDATE watches SET began = ?1", [began]).unwrap();
+}
+
 fn watches(place: &Place) -> i64 {
-    let changes = fs::read_dir(place.store.data().join("changes")).unwrap().next().unwrap().unwrap();
-    let db = rusqlite::Connection::open(changes.path().join("undo-v1.sqlite")).unwrap();
-    db.query_row("SELECT COUNT(*) FROM watches", [], |row| row.get(0)).unwrap()
+    history(place).0.query_row("SELECT COUNT(*) FROM watches", [], |row| row.get(0)).unwrap()
 }
 
 /// Nobody ever opens that session again, but others of the same folder. The first of them ends its watch, so
@@ -1564,9 +1901,13 @@ fn the_work_of_ordinary_commands_is_not_questioned() {
         work.put("Cargo.toml", "before\n");
         let prompt = work.prompt();
         let watch = work.journal.watch_command("call", command, LONG).unwrap();
+        // What came quickly has come already.
+        let quick = Duration::from_secs_f64(if after < 1.0 { after } else { 0.0 });
+        let from = std::time::SystemTime::now() - quick;
+        write_after(from, &work.root.join(file), text, Duration::from_secs_f64(after));
         // As if the look before it had taken no time, also on a machine that stands still.
-        let began = std::time::SystemTime::now() - Duration::from_secs(if after < 1.0 { 60 } else { 0 });
-        write_after(began, &work.root.join(file), text, Duration::from_secs_f64(after));
+        let written = fs::metadata(work.root.join(file)).unwrap().modified().unwrap();
+        began_at(&work.place, written - Duration::from_secs_f64(after));
         if here {
             watch.nobody_else().unwrap();
         }
