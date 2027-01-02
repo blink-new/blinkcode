@@ -112,6 +112,7 @@ impl App {
     /// The only place that makes such a command. Only Enter leads here, at once or when its turn in the line has come.
     /// Gives its id.
     pub(super) fn start_own(&mut self, command: &str) -> String {
+        self.tips_hear_own(command);
         self.own_count += 1;
         let id = format!("own{}", self.own_count);
         self.commands.push(Command::RunOwn(OwnCommand::typed_by_the_person(&*id, command)));
@@ -154,6 +155,7 @@ impl App {
         let works = self.turn.is_some();
         let found = own.or_else(|| self.transcript_of(None).can_go_on().filter(|(_, runs)| *runs || works));
         let Some((id, has_started)) = found else { return false };
+        self.tips.used("background");
         if has_started {
             self.commands.push(Command::ToBackground { id });
         } else {

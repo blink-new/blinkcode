@@ -74,7 +74,7 @@ impl App {
                     self.stays_until_a_key();
                 }
             }
-            Input::PasteKey => self.effects.push(Effect::TakeClipboard(self.shown_agent.clone())),
+            Input::PasteKey => self.take_clipboard(),
         }
         self.second = None;
     }
@@ -363,6 +363,9 @@ impl App {
             turn.is_stopping = true;
             self.commands.push(Command::Interrupt);
         }
+        if self.on_its_way().next().is_some() {
+            self.tips.happened(Moment::StoppedToBeHeard);
+        }
         self.tell_why_it_waits();
     }
 
@@ -539,7 +542,7 @@ impl App {
             Code::Char('b') if key.ctrl && self.let_go_on() => {}
             Code::Char('s') if key.ctrl => self.put_aside(),
             Code::Char('v') if key.ctrl => {
-                self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+                self.take_clipboard();
             }
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
@@ -728,8 +731,14 @@ impl App {
         }
     }
 
+    fn take_clipboard(&mut self) {
+        self.tips.used("ctrl+v");
+        self.effects.push(Effect::TakeClipboard(self.shown_agent.clone()));
+    }
+
     /// The prompts of this session, to go back to before one of them.
     fn open_prompts(&mut self) {
+        self.tips.used("rewind");
         if self.transcript.prompts().next().is_none() {
             // An answer, so it goes with the next key.
             self.is_answering = true;
@@ -773,6 +782,7 @@ impl App {
     /// The modes in the order of what may happen without a question. The one that never asks is there
     /// only for who started with it, because one key must not lead there.
     fn next_mode(&mut self) {
+        self.tips.used("mode");
         const MODES: [PermissionMode; 5] = [
             PermissionMode::Default,
             PermissionMode::AcceptEdits,
@@ -849,6 +859,7 @@ impl App {
         }
         self.remember();
         let draft = std::mem::take(&mut self.draft);
+        self.tips_hear_prompt(draft.text());
         self.send_prompt(draft);
     }
 
@@ -963,6 +974,12 @@ impl App {
             asked => asked,
         };
         (self.is_answering, self.has_asked) = (true, true);
+        let known = commands::find(&name).map_or(name.as_str(), |builtin| builtin.name);
+        self.tips.used(&if self.custom.iter().any(|custom| custom.name == name) && name != commands::INIT {
+            "a command of one's own".to_owned()
+        } else {
+            format!("/{known}")
+        });
         let plans = matches!(&asked, Asked::Plan(what) if !what.is_empty());
         if self.shown_agent.is_some() && (plans || matches!(asked, Asked::Engine(_) | Asked::Redo)) {
             self.say(&format!("Use /{name} in the main conversation    esc back"));
@@ -1325,6 +1342,9 @@ impl App {
         } else {
             word_text.starts_with('@').then_some((Kind::File, word + 1))
         };
+        if matches!(found, Some((Kind::File, _))) {
+            self.tips.used("@");
+        }
         let Some((kind, from)) = found else {
             self.menu = None;
             return;

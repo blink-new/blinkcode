@@ -261,6 +261,19 @@ pub trait Host: Send + Sync {
         None
     }
 
+    /// What is known about tips from earlier sessions, and that one more has begun. `None` when nobody wants any. It
+    /// may take a moment.
+    fn tips(&self) -> Option<crate::tips::Known> {
+        None
+    }
+
+    fn keep_tip(&self, _news: &crate::tips::News) {}
+
+    /// Whether the one tip that asks for a star may come now. Only one window ever hears a yes, once.
+    fn may_ask_for_star(&self) -> bool {
+        false
+    }
+
     /// For `/changelog`, in Markdown.
     fn changelog(&self) -> String {
         String::new()

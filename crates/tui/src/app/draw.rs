@@ -100,6 +100,7 @@ impl App {
     /// Draw the whole frame. The caller sends it to the terminal and then calls [`Self::shown`].
     pub fn draw(&mut self, screen: &mut Screen) {
         screen.clear();
+        self.tip_is_there.set(false);
         let place = self.place(screen.cols());
         if place.width == 0 || screen.rows() == 0 {
             return;
@@ -123,6 +124,7 @@ impl App {
         if !is_page && !self.draw_start(screen, floor) {
             self.draw_session(screen, &place, floor);
         }
+        self.tips.on_screen(self.tip_is_there.get(), self.now);
         self.draw_own_lines(screen, &place, floor);
         self.places.areas.clone_from(&screen.areas);
         self.draw_pointer(screen);
@@ -1131,6 +1133,32 @@ impl App {
             let after = screen.put(from, row, place.right, name, ACCENT.bold());
             end = screen.put(after, row, place.right, does, SOFT);
             screen.areas.push(Area::new(row, from..end, Hit::Key(key)));
+        }
+        // The blank row below is there anyway, so nothing moves when a tip comes or goes.
+        if air > 0
+            && let Some((label, words)) = self.tip_in_view()
+        {
+            // Under each other with what waits, if there is room for that.
+            let fits = text::width(label) < VERBS && VERBS + text::width(words) <= place.width;
+            let mut tip =
+                if fits { frame::label(label, SOFT) } else { Line::new(&text::shorten(label, 20), SOFT) };
+            if !fits {
+                tip.push("   ", SOFT);
+            }
+            let link = self.tips.link().and_then(|(end, page)| Some((words.strip_suffix(end)?, end, page)));
+            tip.push(link.map_or(words, |(before, ..)| before), SOFT);
+            if let Some((_, end, page)) = link
+                && tip.width() + text::width(end) <= place.width
+            {
+                let from = place.left + tip.width();
+                tip.push_link(end, SOFT.underline(), Some(page.into()));
+                let cols = from..from + text::width(end);
+                screen.areas.push(Area::new(row + 1, cols, Hit::Address(page.to_owned())));
+            }
+            if tip.width() <= place.width {
+                screen.put_line(place.left, row + 1, place.right, &tip);
+                self.tip_is_there.set(true);
+            }
         }
         // Behind the clock and the keys, so that those never move while it writes. Less than this says nothing.
         let from = end + GAP.len() + 1;

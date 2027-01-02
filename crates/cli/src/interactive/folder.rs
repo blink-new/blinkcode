@@ -30,7 +30,7 @@ use super::{
     model_list::{self, Ordered},
     news,
     paying::Paying,
-    reviews, settings,
+    reviews, settings, tips,
     trust::Waiting,
 };
 use crate::{
@@ -322,6 +322,18 @@ impl Host for Folder {
         self.waiting.change_rules(order)?;
         self.waiting.saved();
         Ok(())
+    }
+
+    fn tips(&self) -> Option<blinkcode_tui::tips::Known> {
+        Some(tips::begin(&look::load(&self.path).ok()?))
+    }
+
+    fn keep_tip(&self, news: &blinkcode_tui::tips::News) {
+        tips::keep(news);
+    }
+
+    fn may_ask_for_star(&self) -> bool {
+        tips::may_ask_for_star()
     }
 
     fn settings(&self) -> Kept {

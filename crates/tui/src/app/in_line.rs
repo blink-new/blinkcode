@@ -586,6 +586,7 @@ impl App {
     /// Nobody waits for the end of this step: what was written is read now, with everything that was sent before. With
     /// an empty prompt it is only that, and then also what would have waited for the end of the turn.
     pub(super) fn send_now(&mut self) {
+        self.tips.used("send-now");
         if self.line.editing.take().is_some() && self.draft.is_blank() {
             self.uncover_draft();
         }
@@ -622,6 +623,7 @@ impl App {
 
     /// For when this turn is done. Until then it is ours.
     pub(super) fn send_later(&mut self) {
+        self.tips.used("send-later");
         if self.shown_agent.is_some() {
             // It has only one turn, so it hears this while it works or never.
             return self.say("Agents have no queue    enter send now");

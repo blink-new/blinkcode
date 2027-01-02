@@ -203,7 +203,8 @@ fn what_only_another_program_knows_is_no_mistake_in_its_own_file() {
     let idle: Vec<_> = config.idle_settings().iter().map(|idle| idle.path).collect();
     assert_eq!(idle, ["plansDirectory", "screen.tips"]);
     // Any other word nobody knows still does, and so does one of them in another place.
-    for unknown in [r#"{"screen": {"tipps": false}}"#, r#"{"tips": false}"#, r#"{"policy": {"tips": false}}"#]
+    for unknown in
+        [r#"{"screen": {"tipps": false}}"#, r#"{"tipps": false}"#, r#"{"policy": {"tips": false}}"#]
     {
         world.company(unknown);
         assert!(Config::load(world.options()).is_err(), "{unknown}");
@@ -546,6 +547,39 @@ fn claude_settings_are_read_as_they_are() {
     assert!(settings.permissions.block_reads_outside);
     world.user(r#"{"claudeFiles": false}"#);
     assert_eq!(world.load().settings().language, None);
+}
+
+/// The tips of Claude Code's settings: all fields from the person, and from a project only plain texts.
+#[test]
+fn claude_codes_tips_count() {
+    let world = World::new();
+    world.trusted();
+    let theirs = r#"{"spinnerTipsEnabled": false, "spinnerTipsOverride": {"label": "Team", "excludeDefault": true,
+        "tipsFile": "~/tips.json", "tips": ["use make", {"id": "j", "text": "use just", "cooldownSessions": 3,
+        "priority": -5}]}}"#;
+    world.write("home/.claude/settings.json", theirs);
+    let config = world.load();
+    assert_eq!(messages(&config), "");
+    let tips = &config.settings().tips;
+    assert_eq!((tips.enabled, tips.only_own, tips.label.as_deref()), (Some(false), Some(true), Some("Team")));
+    assert_eq!(tips.file.as_deref(), Some("~/tips.json"));
+    let own: Vec<_> = tips
+        .own
+        .iter()
+        .map(|tip| (tip.text.as_str(), tip.cooldown_sessions, tip.priority.as_ref().and_then(Value::as_i64)))
+        .collect();
+    assert_eq!(own, [("use make", None, None), ("use just", Some(3), Some(-5))]);
+
+    // A stranger's sentence waits for the person's yes to this project.
+    let world = World::new();
+    world.trusted();
+    world.write("project/.claude/settings.json", theirs);
+    let before = world.load();
+    assert!(before.settings().tips.of_project.is_empty() && !before.held_back().is_empty());
+    let tips = world.trusted().settings().tips.clone();
+    assert_eq!(tips.of_project, ["use make"]);
+    assert_eq!((tips.enabled, tips.only_own, tips.label, tips.file), (None, None, None, None));
+    assert!(tips.own.is_empty(), "{:?}", tips.own);
 }
 
 /// CC-475, CC-476, CC-485: whoever has closed something for the other tool has it closed here.

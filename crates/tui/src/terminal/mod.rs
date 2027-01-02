@@ -251,7 +251,10 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         });
     });
     let (host, ideas) = (Arc::clone(&setup.host), inbox.clone());
-    thread::spawn(move || host.idea().into_iter().for_each(|idea| ideas.system(Message::Idea(idea))));
+    thread::spawn(move || {
+        host.idea().into_iter().for_each(|idea| ideas.system(Message::Idea(idea)));
+        host.tips().into_iter().for_each(|tips| ideas.system(Message::Tips(tips)));
+    });
     // Once in the life of the program, where there are colors for it.
     let is_first = !HAS_MOVED.swap(true, Ordering::SeqCst);
     app.let_name_move(is_first && kind == Kind::Modern && matches!(setup.depth, Depth::Many | Depth::True));
@@ -647,6 +650,14 @@ impl Window<'_> {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
                     }
+                    Effect::Tip(crate::tips::News::Asks) => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || inbox.system(Message::MayAsk(host.may_ask_for_star())));
+                    }
+                    Effect::Tip(news) => {
+                        let host = Arc::clone(&self.host);
+                        self.saver.add(move || host.keep_tip(&news));
+                    }
                     Effect::Favorite { model, is_on } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         self.saver.add(move || {
@@ -860,6 +871,11 @@ impl Window<'_> {
                 }
                 Message::Idea(idea) => {
                     app.suggest(&idea);
+                    self.is_dirty = true;
+                }
+                Message::Tips(tips) => app.set_tips(tips),
+                Message::MayAsk(may) => {
+                    app.may_ask_for_star(may);
                     self.is_dirty = true;
                 }
                 Message::News(news) => {

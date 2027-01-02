@@ -56,6 +56,8 @@ pub enum Message {
     Named(String),
     /// What the empty prompt can suggest.
     Idea(String),
+    Tips(crate::tips::Known),
+    MayAsk(bool),
     News(String),
     /// A page over the conversation: its title, and its words in Markdown.
     Show(String, String),
