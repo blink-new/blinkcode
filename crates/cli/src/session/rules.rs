@@ -4,6 +4,7 @@
 
 use std::{
     collections::HashSet,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
@@ -467,8 +468,9 @@ impl Rules {
         let places = with_private_places(config, places).with_readable(&self.outputs);
         let places = readable_main_folder(config).into_iter().fold(places, Places::with_readable);
         // One that was switched off since is shut. None is resolved again.
-        let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
-        let brought = self.brought.iter().filter(|folder| on.contains(*folder)).cloned();
+        let on = config.readable_folders(&self.found).into_iter().map(PathBuf::into_os_string);
+        let on: HashSet<OsString> = on.collect();
+        let brought = self.brought.iter().filter(|folder| on.contains(folder.as_os_str())).cloned();
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
         let places = places.with_readable_real(brought).with_wide(self.walls.usual.wide());
         notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))

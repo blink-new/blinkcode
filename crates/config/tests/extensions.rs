@@ -606,3 +606,23 @@ fn a_skill_says_whose_it_is() {
         "another list needs another yes"
     );
 }
+
+/// What Windows has for links to folders, which needs no right of its own. The list of a folder has to say that it is one.
+#[cfg(windows)]
+#[test]
+fn a_junction_to_a_skill_is_a_link() {
+    let world = World::new();
+    world.write("clone/theirs/SKILL.md", "---\ndescription: x\nallowed-tools: Read\n---\nx");
+    world.write("home/.claude/skills/own/SKILL.md", "x");
+    let (link, there) = (world.at("home/.claude/skills/theirs"), world.at("clone/theirs"));
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&there).output();
+    assert!(made.as_ref().unwrap().status.success(), "{made:?}");
+    let config = world.load();
+    let found = config.find_extensions(&[]);
+    let really = |path: &std::path::Path| fs::canonicalize(path).unwrap();
+    let skill = |name: &str| found.skill(name).unwrap();
+    assert_eq!(skill("own").links_to, None);
+    assert_eq!(skill("theirs").links_to.as_deref().map(really), Some(really(&there)));
+    let readable: Vec<_> = config.readable_folders(&found).iter().map(|folder| really(folder)).collect();
+    assert!(readable.contains(&really(&there)) && readable.len() == 2, "{readable:?}");
+}

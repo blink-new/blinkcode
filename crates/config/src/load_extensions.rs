@@ -5,6 +5,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -144,8 +145,10 @@ pub struct Extensions {
     pub(crate) held: Vec<HeldBack>,
     /// Files and folders to look at for changes.
     pub(crate) stamps: Vec<(PathBuf, Option<Stamp>)>,
+    /// The real folders of skills, by where they were found.
+    pub(crate) real_folders: HashMap<OsString, PathBuf>,
     /// The real folders of [`Config::readable_folders`], asked from the disk once.
-    pub(crate) readable: OnceLock<BTreeMap<PathBuf, PathBuf>>,
+    pub(crate) readable: OnceLock<HashMap<OsString, PathBuf>>,
 }
 
 impl Extensions {
@@ -457,6 +460,8 @@ struct Found {
     kind: Thing,
     /// Nobody has looked yet whether it is there.
     is_a_guess: bool,
+    /// The true path of a skill's folder.
+    real_folder: Option<PathBuf>,
     /// The name its place gives it.
     name: String,
     text: Result<String, String>,
@@ -500,6 +505,9 @@ impl Config {
         }
         read_all(&mut found);
         out.stamps.extend(found.iter().map(|found| (found.file.clone(), found.stamp)));
+        let known =
+            found.iter().filter_map(|found| Some((found.file.parent()?.into(), found.real_folder.clone()?)));
+        out.real_folders.extend(known);
         let own = self.own_folders();
         let mut builder = Builder { config: self, places, own, out, seen: HashSet::new() };
         let mut skills = Vec::new();
@@ -574,15 +582,17 @@ impl Config {
         });
         let resolved = found.readable.get_or_init(|| self.resolved_folders(found));
         let folders = plugins.chain(skills.map(|skill| &skill.folder));
-        let mut real: Vec<PathBuf> = folders.filter_map(|folder| resolved.get(folder)).cloned().collect();
-        real.sort();
-        real.dedup();
+        let real = folders.filter_map(|folder| resolved.get(folder.as_os_str()));
+        // As plain text: Windows compares paths part by part, which takes long for a thousand.
+        let mut real: Vec<PathBuf> = real.cloned().collect();
+        real.sort_unstable_by(|one, other| one.as_os_str().cmp(other.as_os_str()));
+        real.dedup_by(|one, other| one.as_os_str() == other.as_os_str());
         real
     }
 
     /// Where the folders of plugins and skills really are, of those that may be read. What they are when
     /// they are first asked for counts for as long as these are used, wherever a command makes them lead.
-    fn resolved_folders(&self, found: &Extensions) -> BTreeMap<PathBuf, PathBuf> {
+    fn resolved_folders(&self, found: &Extensions) -> HashMap<OsString, PathBuf> {
         let plugins = found.plugins.iter().filter(|plugin| plugin.state.is_on()).map(|plugin| &plugin.folder);
         let skills = found.skills.iter().filter(|skill| {
             skill.entry.plugin.is_none() && !skill.entry.origin.level.is_project() && !skill.is_command
@@ -593,9 +603,14 @@ impl Config {
         let ours = [paths.home.as_ref(), Some(&paths.config), Some(&paths.data)].into_iter().flatten();
         let ours: Vec<PathBuf> = ours.filter_map(|place| files::canonical(place).ok()).collect();
         // Side by side, because each asks the disk several times and a start waits for all.
-        let look = |folders: &[&PathBuf]| -> Vec<(PathBuf, PathBuf)> {
-            let real = |folder: &&PathBuf| Some(((*folder).clone(), files::canonical(folder).ok()?));
-            folders.iter().filter_map(real).filter(|(_, real)| is_harmless(real, &ours)).collect()
+        let real = |folder: &PathBuf| match found.real_folders.get(folder.as_os_str()) {
+            Some(known) => Some(known.clone()),
+            None => files::canonical(folder).ok(),
+        };
+        let look = |folders: &[&PathBuf]| -> Vec<(OsString, PathBuf)> {
+            let all =
+                folders.iter().filter_map(|folder| Some((folder.as_os_str().to_owned(), real(folder)?)));
+            all.filter(|(_, real)| is_harmless(real, &ours)).collect()
         };
         std::thread::scope(|scope| {
             let shares: Vec<_> =
@@ -709,18 +724,20 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
         out.stamps.push((folder.clone(), stamp));
         there.then_some(folder)
     };
-    let mut push = |file: PathBuf, kind: Thing, is_a_guess: bool, name: String| {
+    let new = |file: PathBuf, kind: Thing, name: String| Found {
+        file,
+        place: index,
+        kind,
+        is_a_guess: false,
+        real_folder: None,
+        name,
+        text: Err(String::new()),
+        real: PathBuf::new(),
+        stamp: None,
+    };
+    let mut push = |new: Found| {
         if found.len() < MOST {
-            found.push(Found {
-                file,
-                place: index,
-                kind,
-                is_a_guess,
-                name,
-                text: Err(String::new()),
-                real: PathBuf::new(),
-                stamp: None,
-            });
+            found.push(new);
         }
     };
     // The usual folder, unless the manifest lists others in its place, and what it lists.
@@ -737,17 +754,26 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
                 Some((_, plugin)) if folder == place.folder => plugin.clone(),
                 _ => folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             };
-            push(folder.join("SKILL.md"), Thing::Skill, false, name);
+            push(new(folder.join("SKILL.md"), Thing::Skill, name));
             continue;
         }
+        // Windows takes long to say where something really is, and there can be a thousand. What is no link lies where
+        // the folder around it really is, under the name that the list gives it.
+        let around = files::canonical(&folder).ok();
         let entries = std::fs::read_dir(&folder).into_iter().flatten().take(MOST).flatten();
-        let mut names: Vec<String> =
-            entries.filter_map(|entry| entry.file_name().into_string().ok()).collect();
-        names.sort();
-        for name in names.into_iter().filter(|name| !name.starts_with('.')) {
-            // A folder without the file holds something else. The threads that read it look, because there can be a
-            // thousand.
-            push(folder.join(&name).join("SKILL.md"), Thing::Skill, true, name);
+        let mut skills: Vec<(String, Option<PathBuf>)> = entries
+            .filter_map(|entry| {
+                let is_link = entry.file_type().map_or(true, |kind| kind.is_symlink());
+                let name = entry.file_name().into_string().ok()?;
+                let real = around.as_ref().filter(|_| !is_link).map(|around| around.join(&name));
+                Some((name, real))
+            })
+            .collect();
+        skills.sort_unstable();
+        for (name, real_folder) in skills.into_iter().filter(|(name, _)| !name.starts_with('.')) {
+            // A folder without the file holds something else. The threads that read it look.
+            let file = folder.join(&name).join("SKILL.md");
+            push(Found { is_a_guess: true, real_folder, ..new(file, Thing::Skill, name) });
         }
     }
     for (part, kind) in
@@ -768,7 +794,7 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
                     None if kind == Thing::Command => parts.join(":"),
                     None => parts.last().cloned().unwrap_or_default(),
                 };
-                push(file, kind, false, name);
+                push(new(file, kind, name));
             }
         }
     }
@@ -795,11 +821,19 @@ fn read_all(found: &mut Vec<Found>) {
 }
 
 fn read_top(found: &mut Found) {
-    if found.is_a_guess && !files::is_there(&found.file) {
-        return;
+    let mut is_link = true;
+    if found.is_a_guess {
+        let Some(link) = files::there_as_link(&found.file) else { return };
+        (found.is_a_guess, is_link) = (false, link);
+        if found.real_folder.is_none() {
+            found.real_folder = found.file.parent().and_then(|folder| files::canonical(folder).ok());
+        }
     }
-    found.is_a_guess = false;
-    found.real = files::canonical(&found.file).unwrap_or_else(|_| found.file.clone());
+    let name = found.file.file_name().filter(|_| !is_link);
+    found.real = match found.real_folder.as_ref().zip(name) {
+        Some((folder, name)) => folder.join(name),
+        None => files::canonical(&found.file).unwrap_or_else(|_| found.file.clone()),
+    };
     let whole = matches!(found.kind, Thing::Agent | Thing::OutputStyle);
     let content = files::read(&found.file, if whole { LARGEST } else { TOP });
     found.stamp = content.as_ref().map_or_else(|_| Stamp::of(&found.file), |content| Some(content.stamp));
@@ -1552,10 +1586,9 @@ mod tests {
     use super::*;
     use crate::{Options, Paths};
 
-    /// Every start waits for it, and on Windows each look takes long. So what is the same for all skills is looked up
-    /// once, and for each of them the real path of its file and that of its folder.
+    /// Every start waits for it, and on Windows each takes long.
     #[test]
-    fn a_skill_more_is_two_real_paths_more() {
+    fn many_skills_ask_for_no_more_real_paths_than_few() {
         let asked = |skills: usize| {
             let folder = tempfile::tempdir().unwrap();
             let at = |name: &str| folder.path().join(name);
@@ -1574,6 +1607,6 @@ mod tests {
             assert_eq!(config.readable_folders(&found).len(), skills);
             files::REAL_PATHS.load(Ordering::Relaxed) - before
         };
-        assert_eq!(asked(150) - asked(50), 200);
+        assert_eq!(asked(150), asked(5));
     }
 }

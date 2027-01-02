@@ -19,7 +19,13 @@ fn is_empty_folder(path: &Path) -> bool {
 
 /// Whether something of somebody's is there, also a link that leads nowhere.
 pub(crate) fn is_there(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() || !is_empty_folder(path))
+    there_as_link(path).is_some()
+}
+
+/// The same, and whether it is a link.
+pub(crate) fn there_as_link(path: &Path) -> Option<bool> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    (meta.is_file() || !is_empty_folder(path)).then(|| meta.is_symlink())
 }
 
 /// What tells that a file changed.
