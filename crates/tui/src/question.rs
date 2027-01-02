@@ -23,7 +23,6 @@ use crate::{
     format,
     input::{Code, Key},
     look::frame,
-    own_folder::without_cd,
     plan::Plan,
     quiet::Quiet,
     style::{Paper, SOFT, TEXT, WARN},
@@ -101,6 +100,15 @@ impl Pending {
             Self::Plan(plan) => &plan.request_id,
         }
     }
+
+    /// Who asks, when it isn't the main agent.
+    fn agent(&self) -> Option<&Asker> {
+        match self {
+            Self::Permission(permission) => permission.agent.as_ref(),
+            Self::Ask(ask) => ask.agent.as_ref(),
+            Self::Plan(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +131,8 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Words stand in the prompt.
     pub has_words: bool,
+    /// The main agent is at work.
+    pub is_at_work: bool,
     /// The question that somebody went to from those words. Another one doesn't have the keyboard yet.
     lent_to: Option<String>,
     /// The question beside which words were sent.
@@ -140,8 +150,6 @@ pub struct Questions {
     /// A no in the person's own words, and whether they are writing it.
     words: Composer,
     is_writing: bool,
-    /// The folder that the head of the window names.
-    folder: Option<String>,
     /// The folder of the project.
     pub root: String,
 }
@@ -191,14 +199,14 @@ impl Questions {
 
     /// The agents that wait for an answer.
     pub fn agents(&self) -> Vec<String> {
-        fn agent(pending: &Pending) -> Option<&Asker> {
-            match pending {
-                Pending::Permission(permission) => permission.agent.as_ref(),
-                Pending::Ask(ask) => ask.agent.as_ref(),
-                Pending::Plan(_) => None,
-            }
-        }
-        self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
+        self.waiting.iter().filter_map(Pending::agent).map(|agent| agent.id.clone()).collect()
+    }
+
+    /// Esc stops the work, as it does wherever the main agent works. "No" is for who wants it to go on without this.
+    /// Another agent that asks isn't what Esc stops, so there it is a no.
+    pub fn esc_stops(&self) -> bool {
+        let is_of_main = self.waiting.front().is_some_and(|front| front.agent().is_none());
+        self.is_at_work && is_of_main && !(self.is_writing || self.confirming)
     }
 
     pub fn len(&self) -> usize {
@@ -240,10 +248,6 @@ impl Questions {
         if self.waiting.len() == 1 {
             self.reset();
         }
-    }
-
-    pub fn set_folder(&mut self, folder: Option<String>) {
-        self.folder = folder;
     }
 
     /// Look at the next question first. This one waits behind the others. False when it is alone.
@@ -536,7 +540,8 @@ impl Questions {
         let panel = self.panel(width, height);
         self.is_cut = panel.rows.len() > height;
         if self.is_cut {
-            return Panel { rows: choices::too_small(width, height), ..Panel::default() };
+            let esc = if self.esc_stops() { choices::STOP } else { "no" };
+            return Panel { rows: choices::too_small(width, height, esc), ..Panel::default() };
         }
         panel
     }
@@ -549,11 +554,11 @@ impl Questions {
         let mut rows = vec![question.title(&self.root, width, self.len() - 1), Line::default()];
         let mut subject = Vec::new();
         question.places(&self.root, width, &mut subject);
-        question.subject(self.folder.as_deref(), width, &mut subject);
+        question.subject(width, &mut subject);
         // Why it is asked stands behind what it is about, as in the question itself.
         subject.push(Line::default());
         subject.extend(question.purpose(width));
-        question.facts(self.folder.as_deref(), width, &mut subject);
+        question.facts(width, &mut subject);
         let room = height.saturating_sub(rows.len() + 2).max(1);
         let most = subject.len().saturating_sub(room);
         let from = self.whole.unwrap_or_default().min(most);
@@ -611,10 +616,16 @@ impl Questions {
     /// All of it, also when that is more than `height` rows. Marks in the margin are returned with their row.
     fn panel(&mut self, width: usize, height: usize) -> Panel {
         let (armed, keyboard) = (self.is_armed(), self.keyboard());
+        let esc = if self.esc_stops() { choices::STOP } else { "no answer" };
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
+        let more = self.len().saturating_sub(1);
         if let Some(ask) = self.asked() {
             ask.may_send = may_send;
-            let (panel, is_last_page) = (ask.rows(width, height, armed, keyboard), ask.is_last_page());
+            let (mut panel, is_last_page) =
+                (ask.rows(width, height, (armed, esc), keyboard), ask.is_last_page());
+            if let Some(first) = panel.rows.first_mut() {
+                says_who_waits(first, width, more);
+            }
             if !is_last_page {
                 (self.last_page_in_frame, self.last_page) = (None, None);
             } else if self.last_page_in_frame.is_none() {
@@ -632,7 +643,7 @@ impl Questions {
         question.places(&self.root, width, &mut head);
         let purpose = question.purpose(width);
         let mut facts = Vec::new();
-        question.facts(self.folder.as_deref(), width, &mut facts);
+        question.facts(width, &mut facts);
         let mut choices = self.choice_rows(question, width, armed);
         let mut cursor = None;
         if let (Some(((col, row), drawn)), Some(last)) = (words, choices.last_mut()) {
@@ -646,12 +657,18 @@ impl Questions {
             cursor = Some((col, row));
         }
         let mut subject = Vec::new();
-        question.subject(self.folder.as_deref(), width, &mut subject);
-        let esc = if self.confirming || self.is_writing { "back" } else { "no" };
+        question.subject(width, &mut subject);
+        let esc = match self.confirming || self.is_writing {
+            true => "back",
+            false if self.esc_stops() => choices::STOP,
+            false => "no",
+        };
         let enter = if self.is_writing { "send" } else { "choose" };
         let keys = keyboard.keys((enter, esc), choices::LATER, armed, width);
 
-        // The choices and the title always fit; then the command, then the reasons, then the keys.
+        // The choices and the title always fit; then the command, a row of the reasons, the keys, and the other reasons.
+        // Who doesn't know how to go on is helped by no reason, and `ctrl+o` shows the rest of them. Only what makes a
+        // question risky goes before the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
         // What changes goes before our own words. That the mode asks stands below the prompt already. What a rule or a
         // hook says was written to be read now, so a row of it stays.
@@ -663,7 +680,8 @@ impl Questions {
         }
         // One that is read in pages gives them their row in every window that isn't low.
         let is_whole = fixed + subject.len() < height;
-        let has_keys = fixed + subject.len() + facts.len() + 3 <= height
+        let least = if question.is_risky() { facts.len() } else { facts.len().min(1) };
+        let has_keys = fixed + subject.len() + least + 3 <= height
             || !is_whole && height >= choices::FOR_KEYS && fixed + LEAST + 3 <= height;
         let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
@@ -721,6 +739,12 @@ impl Questions {
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
+        if !has_keys && let Some(row) = head.last_mut().filter(|row| row.is_empty()) {
+            // Without a row of its own, the key that is no choice stands in the empty one above them.
+            let way_out = choices::keys_of(&[("esc", esc)], width);
+            row.push(&" ".repeat(width.saturating_sub(way_out.width())), TEXT);
+            row.push_line(&way_out);
+        }
         let mut mark = 0;
         for (at, choice) in choices.into_iter().enumerate() {
             if at == self.selected {
@@ -761,7 +785,7 @@ impl Questions {
                     let what = in_words(&rule, &self.root);
                     choices::Choice::new(format!("Yes, and don't ask again for {what} in this project"), "")
                 }
-                Choice::No => choices::Choice::new("No", "esc"),
+                Choice::No => choices::Choice::new("No", ""),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
             };
             self.choices().iter().map(label).collect()
@@ -954,17 +978,7 @@ impl Permission {
             what = format!("{}: {what}", text::exact_row(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
-        let waiting = match more {
-            0 => vec!["Waiting for you".to_owned()],
-            _ => {
-                vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")]
-            }
-        };
-        let room = width.saturating_sub(line.width() + 1);
-        if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
-            line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
-            line.push(&waiting, SOFT);
-        }
+        says_who_waits(&mut line, width, more);
         line
     }
 
@@ -986,8 +1000,8 @@ impl Permission {
         if self.is_risky() { Paper::Careful } else { Paper::Panel }
     }
 
-    /// Exactly what will run or change. `known` is the folder that the window names already.
-    pub fn subject(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+    /// Exactly what will run or change.
+    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
             let paper = self.paper();
             let fill = TEXT.on(paper);
@@ -1000,11 +1014,7 @@ impl Permission {
             }
         };
         match &self.access {
-            Access::Execute { command, cwd, .. } => {
-                // Elsewhere the way back is part of what happens.
-                let known = known.filter(|known| cwd.as_os_str() == *known);
-                quoted(without_cd(command, known.unwrap_or_default()), Language::named("sh"), out);
-            }
+            Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
                 quoted(&each_in_a_row(self.named(paths).0), None, out);
@@ -1074,8 +1084,7 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    /// `known` is the folder that the window names already.
-    pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         if !self.reason.trim().is_empty() {
             let label = if self.is_risky() { "Risk" } else { "Why" };
             let words = text::exact_row(self.reason.trim());
@@ -1091,11 +1100,22 @@ impl Permission {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());
             }
-            let folder = cwd.display().to_string();
-            if known != Some(folder.as_str()) {
-                fact("Folder", &folder);
-            }
+            fact("Folder", &cwd.display().to_string());
         }
+    }
+}
+
+/// At the right end of a title, where there is room: that nothing goes on without an answer, or how many more questions
+/// there are.
+fn says_who_waits(title: &mut Line, width: usize, more: usize) {
+    let waiting = match more {
+        0 => vec!["Waiting for you".to_owned()],
+        _ => vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")],
+    };
+    let room = width.saturating_sub(title.width() + 1);
+    if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
+        title.push(&" ".repeat(width - title.width() - waiting.len()), TEXT);
+        title.push(&waiting, SOFT);
     }
 }
 
@@ -1187,8 +1207,8 @@ mod tests {
             (question.access, question.call.arguments) = (access, arguments.to_string());
             let mut rows = vec![question.title("", 1_000_000, 0)];
             question.places("", 1_000_000, &mut rows);
-            question.subject(None, 1_000_000, &mut rows);
-            question.facts(None, 1_000_000, &mut rows);
+            question.subject(1_000_000, &mut rows);
+            question.facts(1_000_000, &mut rows);
             rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
         };
         // A path has no NUL, and its parts end at a slash.
@@ -1292,21 +1312,6 @@ mod tests {
             let mut question = run("r", "make");
             question.call.arguments = arguments.into();
             assert_eq!(question.purpose(60), None, "{arguments}");
-        }
-    }
-
-    #[test]
-    fn a_question_leaves_out_the_way_into_the_folder_that_stands_above_it() {
-        let question = run("r", "cd /work && make");
-        let shown = |known| {
-            let mut out = Vec::new();
-            question.subject(known, 80, &mut out);
-            out.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>().join("\n")
-        };
-        assert_eq!(shown(Some("/work")), "make");
-        // The shell stands somewhere else, or nobody has said where: then it is part of what happens.
-        for known in [Some("/work/shop"), None] {
-            assert_eq!(shown(known), "cd /work && make");
         }
     }
 

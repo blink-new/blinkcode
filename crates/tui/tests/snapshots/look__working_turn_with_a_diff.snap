@@ -3,7 +3,9 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"working-turn\", 110, 44)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
+
+
+    ~/code/orders   on main                                                                         vvvvvv
 
 
       ›   The client ignores Retry-After when the server sends a date. Fix it and prove it with a test.
@@ -36,12 +38,10 @@ expression: "screen(\"working-turn\", 110, 44)"
           Run         cargo test retry                                                                 12s
                       running 4 tests
 
-
-
      ▂▄▆  Working    18s    esc stop
 
 
       ›    Say more while it works                                       @ files    / commands    ? help
 
 
-          deepseek-v4.1-flash  high    ?  Ask first on                                          4% context
+          deepseek-v4.1-flash  thinking high    ?  Ask first on                         4% of context used

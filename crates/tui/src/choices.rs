@@ -90,13 +90,24 @@ impl Keyboard {
         match self {
             Self::Question => keys(enter, esc, armed, width),
             Self::Lent => keys(enter, "back", armed, width),
-            Self::NextWords => keys_of(&[("↑↓", "answer")], width),
-            Self::Words if sends.is_empty() => keys_of(&[("↑↓", "answer")], width),
-            Self::Words => keys_of(&[("↑↓", "answer"), ("enter", sends)], width),
+            Self::NextWords | Self::Words => {
+                let enter = (self == Self::Words && !sends.is_empty()).then_some(("enter", sends));
+                // At a question Esc is for the question, whatever stands in the prompt.
+                let esc = (esc == STOP || esc.starts_with("no")).then_some(("esc", esc));
+                // What nobody guesses goes last: how to answer, and then how to stop.
+                let rows = [[enter, esc], [None, esc], [None, None]].map(|more| {
+                    let parts: Vec<_> = [Some(("↑↓", "answer"))].into_iter().chain(more).flatten().collect();
+                    keys_of(&parts, width)
+                });
+                let fits = rows.iter().position(|row| row.text.starts_with('↑'));
+                rows.into_iter().nth(fits.unwrap_or(0)).unwrap_or_default()
+            }
         }
     }
 }
 
+/// What Esc does wherever the main agent is at work, also at what it asks.
+pub const STOP: &str = "stop";
 /// What Enter does with the words while the agent waits for an answer.
 pub const LATER: &str = "send after this";
 /// Nothing: what stands there has the place of the prompt, and nobody sends words they can't see.
@@ -115,24 +126,40 @@ pub fn keys_of(parts: &[(&str, &str)], width: usize) -> Line {
     line
 }
 
+/// The same where not the first ones go when there is too little room, but those at these places, one after the other.
+pub fn keys_without(parts: &[(&str, &str)], goes_first: &[usize], width: usize) -> Line {
+    let mut left: Vec<usize> = (0..parts.len()).collect();
+    for goes in std::iter::once(None).chain(goes_first.iter().map(Some)) {
+        left.retain(|at| Some(at) != goes);
+        let parts: Vec<_> = left.iter().map(|at| parts[*at]).collect();
+        let whole = keys_of(&parts, usize::MAX / 2);
+        if whole.width() <= width {
+            return whole;
+        }
+    }
+    keys_of(parts, width)
+}
+
 /// In the place of a question that has no room. Nobody can have read it, so it takes no answer but a no.
-pub fn too_small(width: usize, height: usize) -> Vec<Line> {
+pub fn too_small(width: usize, height: usize, esc: &str) -> Vec<Line> {
     let none = Line::default();
     let mut out = Vec::new();
     text::wrap(&Line::new("Make the window larger to answer", TEXT.bold()), width, &none, &none, &mut out);
-    out.push(keys_of(&[("esc", "no")], width));
+    out.push(keys_of(&[("esc", esc)], width));
     out.truncate(height.max(1));
     out
 }
 
-/// From this height on a card has a row with its keys.
+/// From this height on a card keeps a row free for its keys.
 pub const FOR_KEYS: usize = 14;
 
-/// That row at the foot of a card of `height` rows, when there is room for it.
-pub fn end(out: &mut Vec<Line>, keys: Line, height: usize) {
-    if height >= FOR_KEYS && out.len() + 2 <= height {
+/// That row at the foot of a card of `height` rows, when there is room for it, and where it is then.
+pub fn end(out: &mut Vec<Line>, keys: Line, height: usize) -> Option<usize> {
+    let has_room = out.len() + 2 <= height;
+    has_room.then(|| {
         out.extend([Line::default(), keys]);
-    }
+        out.len() - 1
+    })
 }
 
 /// Give the rows of a choice its number at the left edge, and a band while Enter takes it.

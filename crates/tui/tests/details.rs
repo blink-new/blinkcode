@@ -458,3 +458,167 @@ fn a_failed_command_shows_what_went_wrong() {
         "three rows and how many more\n{screen}"
     );
 }
+
+/// 4P38: how long a turn took that failed stands there once. What it changed is still said.
+#[test]
+fn a_failed_turn_says_its_time_once() {
+    let after = |changed: usize| {
+        let mut person = Person::with_agents(0);
+        person.size = (100, 40);
+        person.sees(None, json!({"type": "error", "kind": "internal", "message": "The provider says no."}));
+        let files = json!({"changed": changed, "created": 0, "deleted": 0, "lines_added": changed, "lines_removed": 0});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+        person.sees(
+            None,
+            json!({"type": "turn_finished", "turn": 1, "outcome": "failed", "duration_ms": 2_000}),
+        );
+        person.screen()
+    };
+    let screen = after(0);
+    assert!(screen.contains("Failed after 2.0s") && screen.matches("2.0s").count() == 1, "{screen}");
+    let screen = after(1);
+    assert!(screen.contains("Failed after 2.0s") && screen.contains("1 changed"), "{screen}");
+}
+
+/// 4P40: an edit that didn't fit and did at the second try is no fault any more. One that failed for good stays red.
+#[test]
+fn an_edit_that_was_tried_again_is_not_red() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 40);
+    let edits = |person: &mut Person, id: &str, file: &str, fits: bool| {
+        let call = json!({"id": id, "name": "Edit", "arguments": "{}"});
+        let access = json!({"kind": "write", "paths": [file]});
+        person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": file}));
+        let said = if fits { "Changed." } else { "old_string is in the file 2 times" };
+        let result = json!({"call_id": id, "is_error": !fits, "content": [{"type": "text", "text": said}]});
+        let display = json!({"path": file, "diff": "@@ -1 +1 @@\n-one\n+two\n"});
+        let mut finished =
+            json!({"type": "tool_finished", "call_id": id, "result": result, "duration_ms": 5});
+        if fits {
+            finished["display"] = display;
+        }
+        person.sees(None, finished);
+        person.screen()
+    };
+    let screen = edits(&mut person, "a", "cart.js", false);
+    assert!(screen.contains("failed") && screen.contains("old_string"), "{screen}");
+    edits(&mut person, "b", "other.js", false);
+    let screen = edits(&mut person, "c", "cart.js", true);
+    assert!(screen.contains("tried again"), "{screen}");
+    assert_eq!(screen.matches("old_string").count(), 1, "the other one didn't work: {screen}");
+    assert_eq!(screen.matches("failed").count(), 1, "{screen}");
+}
+
+/// 4P41: a long paste that was opened says how much of it is out of sight, and the same key folds it again.
+#[test]
+fn an_opened_paste_says_how_much_there_is_and_folds_again() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 36);
+    person.turn_ends();
+    let lines: Vec<String> = (1..=100).map(|n| format!("line {n:03}")).collect();
+    person.app.input(Input::Paste(lines.join("\n")));
+    assert!(person.screen().contains("[pasted 100 lines]"), "{}", person.screen());
+    let screen = person.ctrl('o');
+    assert!(screen.contains("line 100") && screen.contains("88 more ↑"), "{screen}");
+    assert!(screen.contains("ctrl+o fold") && !screen.contains("more ↓"), "{screen}");
+    for _ in 0..30 {
+        person.press(Code::Up);
+    }
+    let screen = person.screen();
+    assert!(screen.contains("more ↑") && screen.contains("more ↓"), "{screen}");
+    let screen = person.ctrl('o');
+    assert!(screen.contains("[pasted 100 lines]") && !screen.contains("line 100"), "{screen}");
+    // Who has changed something in it doesn't lose that.
+    person.ctrl('o');
+    let screen = person.types("x");
+    assert!(screen.contains("line 100x") && !screen.contains("ctrl+o fold"), "{screen}");
+    person.ctrl('o');
+    assert!(person.press(Code::Escape).contains("line 100x"), "{}", person.screen());
+}
+
+/// 4P22: an earlier prompt with a long paste comes back as it was written, so Up goes on to the one before it.
+#[test]
+fn an_earlier_paste_comes_back_folded() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 36);
+    person.turn_ends();
+    person.types("the first one");
+    person.press(Code::Enter);
+    person.turn_ends();
+    person.types("look at this ");
+    let lines: Vec<String> = (1..=100).map(|n| format!("line {n:03}")).collect();
+    person.app.input(Input::Paste(lines.join("\n")));
+    person.press(Code::Enter);
+    person.turn_ends();
+    person.types("/quit");
+    person.press(Code::Enter);
+    person.press(Code::Escape);
+    person.ctrl('u');
+    let screen = person.press(Code::Up);
+    assert!(screen.marks("look at this [pasted 100 lines]"), "{screen}");
+    assert!(person.press(Code::Up).marks("the first one"), "{}", person.screen());
+    person.press(Code::Down);
+    person.sent();
+    person.press(Code::Enter);
+    let sent = format!("{:?}", person.sent());
+    assert!(sent.contains("look at this") && sent.contains("line 100"), "all of it is sent again: {sent}");
+    assert!(!person.ctrl('r').contains("/quit"), "{}", person.screen());
+}
+
+/// 4P27: the page of a command has all of it, also a script that came behind its first line.
+#[test]
+fn the_page_of_a_command_has_its_script() {
+    let mut person = Person::with_agents(0);
+    person.size = (80, 30);
+    let command = "python - <<'PY'\nimport sys\nprint(\"two\", sys.argv)\nPY";
+    let call = json!({"id": "c", "name": "Bash", "arguments": "{}"});
+    let access = json!({"kind": "execute", "command": command, "cwd": "/work/shop"});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+    let result = json!({"call_id": "c", "content": [{"type": "text", "text": "two ['-']"}]});
+    person.sees(None, json!({"type": "tool_finished", "call_id": "c", "result": result, "duration_ms": 9}));
+    person.turn_ends();
+    let screen = person.screen();
+    assert!(screen.contains("python - <<'PY' …") && !screen.contains("import sys"), "{screen}");
+    let screen = person.ctrl('o');
+    for words in ["python - <<'PY'", "import sys", "print(\"two\", sys.argv)", "two ['-']"] {
+        assert!(screen.contains(words), "{words} is missing: {screen}");
+    }
+    assert!(screen.find("import sys") < screen.find("two ['-']"), "{screen}");
+}
+
+/// A long line of what the person ran goes on in the next rows. One without an end doesn't fill the window.
+#[test]
+fn long_lines_of_an_own_command_are_not_cut() {
+    let mut person = Person::with_agents(0);
+    person.size = (60, 30);
+    person.turn_ends();
+    person.sees(None, json!({"type": "own_started", "id": "own1", "command": "git show"}));
+    let words: Vec<String> = (0..20).map(|n| format!("word{n:02}")).collect();
+    let output = format!("{}\n{}\nend", words.join(" "), "x".repeat(5_000));
+    person.sees(
+        None,
+        json!({"type": "own_finished", "id": "own1", "how": "ended", "exit_code": 0, "output": output,
+        "duration_ms": 9}),
+    );
+    let screen = person.screen();
+    assert!(words.iter().all(|word| screen.contains(word.as_str())) && screen.contains("end"), "{screen}");
+    assert_eq!(screen.lines().filter(|row| row.contains("xxxx")).count(), 4, "{screen}");
+}
+
+/// Nobody waited for a turn that took a moment, so "12ms" below its answer says nothing.
+#[test]
+fn a_moment_is_no_time() {
+    for (ms, shown) in [(12, "12ms"), (999, "1.0s"), (1_000, "1.0s"), (61_000, "1m 01s")] {
+        let mut person = Person::with_agents(0);
+        person.size = (80, 24);
+        let files = json!({"changed": 0, "created": 0, "deleted": 0, "lines_added": 0, "lines_removed": 0});
+        let usage = json!({"input": 1, "cache_read": 0, "cache_write": 0, "output": 1, "reasoning": 0});
+        let receipt = json!({"checks": [], "unproved": [], "files": files, "usage": usage});
+        person.sees(None, json!({"type": "turn_receipt", "turn": 1, "receipt": receipt}));
+        person.sees(None, json!({"type": "turn_finished", "turn": 1, "outcome": "done", "duration_ms": ms}));
+        let screen = person.screen();
+        assert_eq!(screen.contains(shown), ms >= 1_000, "{ms}\n{screen}");
+    }
+}

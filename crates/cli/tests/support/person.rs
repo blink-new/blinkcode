@@ -74,7 +74,7 @@ pub fn say(terminal: &Terminal, text: &str) {
 /// until all of its questions are there, or some of them get the new answers.
 pub fn until_looked(stage: &Stage, terminal: &Terminal) {
     let is_asked = |path: &str| stage.model.requests().iter().any(|one| one.path.starts_with(path));
-    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/usage/summary"];
+    let paths = ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/v1/plan"];
     terminal.wait_until("the account to be asked", |_| paths.iter().all(|path| is_asked(path))).unwrap();
 }
 
@@ -106,7 +106,8 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     // the turn then, and has to come again.
     let pressed = Cell::new(None::<Instant>);
     let asks_again = |screen: &str| {
-        let asks = screen.contains("ctrl+c again leaves");
+        // It may say first what it stops.
+        let asks = screen.contains("ctrl+c again");
         if !asks && pressed.get().is_none_or(|at| at.elapsed() > Duration::from_secs(4)) {
             terminal.press(Key::Ctrl('c')).unwrap();
             pressed.set(Some(Instant::now()));
@@ -118,11 +119,18 @@ pub fn leave(mut terminal: Terminal) -> u32 {
     terminal.wait_for_exit().unwrap()
 }
 
-/// Waits until this is the model of the moment: in the last line, or at the top of the first screen.
+/// The row at the beginning of the conversation that says where the session works, without the version at its end. What
+/// it has changed and how it is called stand there as well.
+pub fn row_of_the_folder(screen: &str) -> Option<&str> {
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    screen.lines().find_map(|row| Some(row.trim().strip_suffix(version)?.trim_end()))
+}
+
+/// Waits until this is the model of the moment: in the last line, or below the folder on the first screen.
 pub fn wait_for_model(terminal: &Terminal, words: &str) {
     let is_there = |screen: &str| {
         let mut rows = screen.lines().filter(|line| !line.trim().is_empty());
-        let first = rows.next().is_some_and(|line| line.trim_start().starts_with(words));
+        let first = rows.nth(1).is_some_and(|line| line.trim_start().starts_with(words));
         first || rows.next_back().is_some_and(|line| line.contains(words))
     };
     terminal.wait_until(&format!("the model {words:?}"), is_there).unwrap();

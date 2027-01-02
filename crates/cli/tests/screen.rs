@@ -109,9 +109,9 @@ async fn an_enter_from_before_a_standstill_allows_nothing() {
     std::thread::sleep(std::time::Duration::from_millis(1_500));
     assert!(!stage.project.path().join("made").exists(), "{}", terminal.screen());
     assert!(terminal.screen().contains("Run this outside the sandbox?"), "{}", terminal.screen());
-    // Esc is a no at any time, also before anybody could have read it.
+    // Esc allows nothing and stops the work at any time, also before anybody could have read it.
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Done.").unwrap();
+    terminal.wait_for("Stopped after").unwrap();
     assert!(!stage.project.path().join("made").exists());
 }
 
@@ -128,7 +128,7 @@ async fn an_early_esc_is_never_lost() {
     // At once, before anybody can have read it.
     terminal.wait_for("Run this outside the sandbox?").unwrap();
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("As you like.").unwrap();
+    terminal.wait_for("Stopped after").unwrap();
     assert!(!stage.project.path().join("made").exists());
 }
 
@@ -241,10 +241,10 @@ async fn a_yes_to_a_file_outside_the_project_counts_once() {
     yes("+  two");
     // The second one asks again, and gets a no.
     terminal.wait_for("+  three").unwrap();
-    // Before it takes keys, Esc would stop the whole turn.
-    terminal.wait_for("enter").unwrap();
-    assert_eq!(text(), "two\n", "the yes counted: {}", terminal.screen());
-    terminal.press(Key::Escape).unwrap();
+    let screen = terminal.wait_for("enter").unwrap();
+    assert_eq!(text(), "two\n", "the yes counted: {screen}");
+    let no = screen.lines().find_map(|row| row.trim_end().strip_suffix("   No")).unwrap();
+    terminal.type_text(no.trim()).unwrap();
     yes("Create new.txt?");
     let screen = terminal.wait_for("All tried.").unwrap();
     // A no is nothing that went wrong, and what the model hears about it isn't for the person.
@@ -442,8 +442,9 @@ async fn a_session_is_copied_and_named_at_the_screen() {
     ask("about apples", "Apples are red.");
     say(&terminal, "/rename all the fruit");
     terminal.wait_for("It is called “all the fruit” now").unwrap();
-    let head = |screen: &str| screen.lines().find(|row| row.contains("Blink Code")).unwrap().to_owned();
-    assert!(head(&terminal.screen()).contains("all the fruit"), "{}", terminal.screen());
+    let is_called =
+        |screen: &str, name: &str| row_of_the_folder(screen).is_some_and(|row| row.ends_with(name));
+    assert!(is_called(&terminal.screen(), "   all the fruit"), "{}", terminal.screen());
     say(&terminal, "/fork");
     let is_copy = |screen: &str| screen.contains("Apples are red.") && !screen.contains("/fork");
     terminal.wait_until("the copy to be there", is_copy).unwrap();
@@ -451,7 +452,7 @@ async fn a_session_is_copied_and_named_at_the_screen() {
         &terminal,
         "This is a copy, called “all the fruit (fork)”. The original session stays as it is",
     );
-    assert!(head(&terminal.screen()).contains("all the fruit (fork)"), "{}", terminal.screen());
+    assert!(is_called(&terminal.screen(), "   all the fruit (fork)"), "{}", terminal.screen());
     ask("about pears", "Pears are green.");
 
     // The first one has only what was said in it.
@@ -884,6 +885,28 @@ async fn plain_mode_is_a_conversation_in_lines() {
     terminal.wait_for("It is a shop.").unwrap();
     terminal.wait_for("Your turn.").unwrap();
     assert!(!terminal.raw_output().contains(&0x1b) || cfg!(windows), "no code at all");
+}
+
+/// F-0031: from a running session, too. One program writes one file, and says which as often as it is asked. Nothing that
+/// was said stands in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_log_is_begun_from_a_running_session() {
+    let stage = Stage::new([Reply::text("It is a shop.")]).await;
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/debug");
+    wait_for_words(&terminal, "It holds no prompt, no file and no key");
+    say(&terminal, "private words");
+    terminal.wait_for("It is a shop.").unwrap();
+    say(&terminal, "/debug");
+    wait_for_words(&terminal, "It is being written already, to");
+    let logs = stage.home.path().join("blinkcode/data/logs");
+    let is_ours = |name: &str| name.starts_with("debug-");
+    let files: Vec<_> = std::fs::read_dir(logs).unwrap().map(|file| file.unwrap()).collect();
+    let files: Vec<_> = files.iter().filter(|file| is_ours(file.file_name().to_str().unwrap())).collect();
+    assert_eq!(files.len(), 1);
+    let log = std::fs::read_to_string(files[0].path()).unwrap();
+    assert!(log.contains("turn started") && !log.contains("private words"), "{log}");
 }
 
 /// What the agent says about a command stays in one row of a narrow terminal, so no part of it stands where our own

@@ -9,7 +9,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Write as _,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
     time::Instant,
 };
 
@@ -26,6 +26,8 @@ use crate::{headless::args::RunArgs, out};
 /// What `--debug` can name. A line with any other target, such as one of a library, is not
 /// written: nobody here has looked at what is in it. The one of [`REACHED`] is looked at.
 const PARTS: [&str; 6] = ["start", "engine", "hooks", "model", "net", "keychain"];
+/// The file, once there is one. A program writes only one.
+static WRITTEN: OnceLock<PathBuf> = OnceLock::new();
 /// Where the library says that it reached a server, which it alone knows. Encryption comes after that.
 const REACHED: (&str, &str) = ("hyper_util::client::legacy::connect::http", "connected to ");
 
@@ -60,8 +62,18 @@ pub fn start_if_asked(args: &RunArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// The same from a running session, for all parts. Gives words for the person.
+pub fn start_now() -> Result<String, String> {
+    let file = start(Wanted::default(), None)?;
+    let file = out::short(&file.display().to_string());
+    Ok(format!("What happens from now on is written to {file}. It holds no prompt, no file and no key"))
+}
+
 /// Begins to write, into `file` or a new one among the program's own, and says which.
 fn start(wanted: Wanted, file: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(there) = WRITTEN.get() {
+        return Err(format!("It is being written already, to {}", out::short(&there.display().to_string())));
+    }
     let path = match file {
         Some(path) => path.to_owned(),
         None => {
@@ -83,7 +95,7 @@ fn start(wanted: Wanted, file: Option<&Path>) -> Result<PathBuf, String> {
         processor = std::env::consts::ARCH,
         "started"
     );
-    Ok(path)
+    Ok(WRITTEN.get_or_init(|| path).clone())
 }
 
 /// Opens it to write at its end. Nobody else may read it.

@@ -69,23 +69,14 @@ const ON_LIGHT: Tones = Tones {
 /// The colors of Blink itself, which no theme changes. Where nobody knows the ground, they are those of the text.
 #[derive(Debug, Clone, PartialEq)]
 struct Ours {
-    logo: Rgb,
-    /// The ground, and the letter on it.
-    icon: (Rgb, Rgb),
     /// Of the large name: the first color and the last, a letter before it is lit, and the gleam.
     name: [Rgb; 4],
 }
 
-const OURS_ON_DARK: Ours = Ours {
-    logo: Rgb(0xff, 0xff, 0xff),
-    icon: (Rgb(0x31, 0x39, 0x4a), Rgb(0xf2, 0xf6, 0xff)),
-    name: [Rgb(255, 255, 255), Rgb(64, 116, 255), Rgb(38, 46, 66), Rgb(255, 255, 255)],
-};
-const OURS_ON_LIGHT: Ours = Ours {
-    logo: Rgb(0x0a, 0x0a, 0x0a),
-    icon: (Rgb(0xdf, 0xe5, 0xef), Rgb(0x10, 0x17, 0x27)),
-    name: [Rgb(10, 10, 10), Rgb(37, 99, 235), Rgb(222, 228, 240), Rgb(37, 99, 235)],
-};
+const OURS_ON_DARK: Ours =
+    Ours { name: [Rgb(255, 255, 255), Rgb(64, 116, 255), Rgb(38, 46, 66), Rgb(255, 255, 255)] };
+const OURS_ON_LIGHT: Ours =
+    Ours { name: [Rgb(10, 10, 10), Rgb(37, 99, 235), Rgb(222, 228, 240), Rgb(37, 99, 235)] };
 
 /// Words on a badge are one of these, whichever can be read better.
 const TAGS: [Rgb; 2] = [Rgb(0x06, 0x11, 0x28), Rgb(0xff, 0xff, 0xff)];
@@ -525,12 +516,13 @@ impl Palette {
 
     /// The color of words on this background. `None` is the text color itself.
     fn ink(&self, ink: Ink, paper: Paper) -> Option<Rgb> {
-        if paper == Paper::Icon {
-            return self.ours.as_ref().map(|ours| ours.icon.1);
+        if let Ink::Name(at) = ink {
+            let [first, last, ..] = self.ours.as_ref()?.name;
+            return Some(mix(first, last, f32::from(at) / 255.0));
         }
         let inks = self.sheet(paper).map_or(&self.inks, |sheet| &sheet.inks);
         Some(match ink {
-            Ink::Text | Ink::Ansi(_) => return None,
+            Ink::Text | Ink::Name(_) | Ink::Ansi(_) => return None,
             Ink::Soft | Ink::Comment => inks.soft,
             Ink::Past => inks.past,
             Ink::Faint => inks.faint,
@@ -550,13 +542,11 @@ impl Palette {
 
     fn paper(&self, paper: Paper) -> Option<Rgb> {
         match paper {
-            Paper::Logo => self.ours.as_ref().map(|ours| ours.logo),
             Paper::Name { at, lit, hot } => {
                 let part = |byte: u8| f32::from(byte) / 255.0;
                 let [first, last, dark, gleam] = self.ours.as_ref()?.name;
                 Some(mix(mix(dark, mix(first, last, part(at)), part(lit)), gleam, part(hot)))
             }
-            Paper::Icon => self.ours.as_ref().map(|ours| ours.icon.0),
             _ => self.sheet(paper).map(|sheet| sheet.color),
         }
     }
@@ -578,9 +568,7 @@ impl Palette {
             | Paper::Proved
             | Paper::Asks
             | Paper::Failed
-            | Paper::Logo
-            | Paper::Name { .. }
-            | Paper::Icon => {
+            | Paper::Name { .. } => {
                 return None;
             }
             Paper::Field => &papers.field,
@@ -662,9 +650,7 @@ fn is_strong(paper: Paper) -> bool {
             | Paper::Proved
             | Paper::Asks
             | Paper::Failed
-            | Paper::Logo
             | Paper::Name { .. }
-            | Paper::Icon
     )
 }
 
@@ -679,15 +665,17 @@ fn write_sixteen(style: Style, out: &mut Vec<u8>) {
         // Three steps towards the blue.
         Paper::Name { at: 86..=170, .. } => b";104",
         Paper::Name { at: 171.., .. } => b";44",
-        Paper::Chosen | Paper::Slate | Paper::Logo | Paper::Name { .. } | Paper::Icon => b";7",
+        Paper::Chosen | Paper::Slate | Paper::Name { .. } => b";7",
         _ => b"",
     };
     if !badge.is_empty() {
         return out.extend_from_slice(badge);
     }
     let code: &[u8] = match style.ink {
-        Ink::Text | Ink::Soft | Ink::Past | Ink::Faint | Ink::Comment | Ink::Tag | Ink::Ansi(_) => b"",
-        Ink::Accent | Ink::Brand => b";34",
+        Ink::Name(171..) | Ink::Accent | Ink::Brand => b";34",
+        Ink::Name(86..) => b";94",
+        Ink::Text | Ink::Soft | Ink::Past | Ink::Faint | Ink::Comment | Ink::Tag => b"",
+        Ink::Name(_) | Ink::Ansi(_) => b"",
         Ink::Good | Ink::Str => b";32",
         Ink::Bad => b";31",
         Ink::Warn | Ink::Number => b";33",

@@ -184,7 +184,7 @@ async fn a_session_works_on_a_branch_and_in_a_folder_of_its_own() {
     for words in [
         "Working in the new worktree fix:",
         "(feat)",
-        "stays there: draft.txt",
+        "Not committed, so it stays where you started: draft.txt",
         "has 1 file without a commit",
     ] {
         assert!(ended.stderr.contains(words), "{words:?} is missing in {}", ended.stderr);

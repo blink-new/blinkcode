@@ -8,10 +8,12 @@ mod chosen;
 mod commands;
 pub mod earlier;
 mod effort;
+mod favorites;
 mod folder;
 mod hooks;
 mod ideas;
 pub mod look;
+mod model_list;
 mod news;
 mod own_line;
 mod paying;
@@ -28,6 +30,7 @@ mod takeover;
 mod trust;
 
 use std::{
+    collections::HashSet,
     io::IsTerminal,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -80,6 +83,8 @@ use crate::{
 const COMMAND_QUEUE: usize = 256;
 /// How long the session may take to end its work after the screen has closed.
 const GOODBYE: Duration = Duration::from_secs(2);
+/// The first thing somebody does goes before what nobody waits for.
+const AFTER_THE_START: Duration = Duration::from_secs(1);
 
 /// How to show the session. They mean nothing to a run without a screen.
 #[derive(Debug, Args)]
@@ -403,6 +408,18 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
     let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
         (before, unread) = earlier::for_the_screen(&session_id);
+        // What an earlier program still had in the background isn't ours to show or to stop.
+        let ends = |event: &Event| match &event.body {
+            EventBody::BackgroundFinished { id, note, .. } if !note.is_empty() => Some(id.clone()),
+            _ => None,
+        };
+        let ended: HashSet<String> = before.iter().filter_map(ends).collect();
+        before.retain(|event| match &event.body {
+            EventBody::BackgroundStarted { id, .. } => ended.contains(id),
+            // What it was summarising when it was closed is summarised by nobody.
+            EventBody::CompactionStarted => false,
+            _ => true,
+        });
         name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
@@ -609,6 +626,11 @@ impl OnScreen {
     }
 }
 
+/// Who is paid for the model of now: the plan, or the provider while nobody has said which plan it is.
+fn name_payer(paying: &Paying, switch: &Switch, inbox: &Inbox) {
+    inbox.payer(Some(paying.plan().unwrap_or_else(|| switch.title())));
+}
+
 /// Asks the account who it is and what it has left, and tells the screen. Gives what is wrong with it.
 fn look_at_account(
     paying: &Paying,
@@ -616,6 +638,8 @@ fn look_at_account(
     who_pays: &Arc<WhoPays>,
 ) -> impl Future<Output = Option<Help>> + Send + 'static {
     let (paying, inbox, who_pays) = (paying.clone(), inbox.clone(), Arc::clone(who_pays));
+    let of_plan = paying.clone();
+    tokio::spawn(async move { of_plan.look_at_plan().await });
     async move {
         let help = paying.trouble().await;
         // The answer names the plan as well.
@@ -653,7 +677,6 @@ async fn relay(
                 let chosen = Chosen::of(&started.before, &started.switch);
                 *background.chosen() = if shown.is_none() { chosen.without(&args) } else { chosen };
             }
-            inbox.payer(Some(started.client.endpoint().title().to_owned()));
             paying.hold(started.payer.take(), started.switch.is_on_blink());
             Current::show(started, &inbox, &waiting)
         }
@@ -681,6 +704,7 @@ async fn relay(
     let refused = chosen.take_refused(&now.started.live, &now.started.switch).await;
     refused.into_iter().for_each(|why| inbox.send(notice(why)));
     paying.goes_on(now.started.switch.new_payer(), now.started.switch.is_on_blink());
+    name_payer(&paying, &now.started.switch, &inbox);
     chosen.goes_on_in(now.started.goes_on_in, is_its_own);
     *background.chosen() = chosen.clone();
     if is_its_own {
@@ -700,15 +724,21 @@ async fn relay(
     let answered = inbox.clone();
     tokio::spawn(async move { asked.await.into_iter().for_each(|help| answered.trouble(help)) });
     // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
-    // neither does the end of the program.
+    // neither does the end of the program. What was spent in the last days is for `/usage`, and comes after a moment of
+    // rest: on a computer with two cores both together would hold up whoever opens a list at once.
     let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
-    let _ = std::thread::Builder::new().name("session-index".into()).spawn(refresh);
+    let of_week = paying.clone();
+    let _ = std::thread::Builder::new().name("session-index".into()).spawn(move || {
+        refresh();
+        std::thread::sleep(AFTER_THE_START);
+        of_week.week();
+    });
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
     let mut switching: Option<JoinHandle<Command>> = None;
     let (called, calls) = watch::channel(0);
     let (warner, warned) = (paying.clone(), inbox.clone());
-    tokio::spawn(async move { warner.warn_once(calls, |text| warned.send(notice(text))).await });
+    tokio::spawn(async move { warner.watch(calls, |text| warned.send(notice(text))).await });
     let mut server_here = ServerHere::default();
     server_here.look(now.started.effort.who_answers(), inbox.clone());
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
@@ -731,6 +761,7 @@ async fn relay(
                     let payer = switch.new_payer();
                     let is_new = payer.is_some();
                     paying.goes_on(payer, switch.is_on_blink());
+                    name_payer(&paying, switch, &inbox);
                     if is_new {
                         let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
                         tokio::spawn(async move { asked.await; });
@@ -765,6 +796,7 @@ async fn relay(
                         }
                         let may_have_changed = now.changing.event(&event.body);
                         if may_have_changed {
+                            inbox.work_may_be_new();
                             now.changed.send_replace(());
                             inbox.branch(folder::branch(Path::new(now.started.facts.folder())));
                         }
@@ -772,7 +804,8 @@ async fn relay(
                             inbox.preview(request_id, path, change.text, change.is_new);
                         }
                         inbox.send(shortened(event));
-                        paid.into_iter().for_each(|text| inbox.send(notice(text)));
+                        // Nothing of the conversation, so it goes with the next key.
+                        paid.into_iter().for_each(|text| inbox.say_once(text));
                     }
                     now.started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
                     now.count_notes(&inbox);
@@ -916,6 +949,7 @@ impl Current {
             masker: started.session.masker(),
             rules: started.rules.clone(),
             providers: started.providers.clone(),
+            model: None,
         };
         inbox.hold(waiting.hold(started.config.clone(), held, about, desk, Arc::clone(&saved)));
         inbox.commands(std::mem::take(&mut started.commands));

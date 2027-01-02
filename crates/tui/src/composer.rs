@@ -203,12 +203,16 @@ impl Composer {
 
     /// The words between the pictures, and the pictures.
     fn pieces(&self) -> Vec<Piece<'_>> {
+        self.pieces_of(&self.now.words)
+    }
+
+    fn pieces_of(&self, all: &Words) -> Vec<Piece<'_>> {
         let mut pieces = Vec::new();
         let mut words = Words::default();
         let mut from = 0;
-        for (at, letter) in self.now.text().char_indices() {
+        for (at, letter) in all.text().char_indices() {
             let Some(chip) = self.chip(letter) else { continue };
-            words.push(&self.now.words.slice(from..at));
+            words.push(&all.slice(from..at));
             from = at + letter.len_utf8();
             match &chip.content {
                 Content::Paste(pasted) => words.push(&Words::brought(pasted)),
@@ -218,7 +222,7 @@ impl Composer {
                 }
             }
         }
-        words.push(&self.now.words.slice(from..self.now.text().len()));
+        words.push(&all.slice(from..all.text().len()));
         pieces.push(Piece::Words(words));
         pieces
     }
@@ -357,13 +361,26 @@ impl Composer {
         self.insert(&typed(text).into());
     }
 
-    /// Put text in the place of the bytes `from..cursor`, as completion does.
+    /// Put text in the place of the bytes `from..cursor`, as completion does. Nothing changes when there are none.
     pub fn complete(&mut self, from: usize, text: &str) {
+        if self.now.text().get(from..self.now.cursor).is_none() {
+            return;
+        }
         self.change(Last::Other);
         let cursor = self.now.cursor;
         self.now.words.replace(from..cursor, &Words::default());
         self.now.cursor = from;
         self.insert(&typed(text).into());
+    }
+
+    /// What was written from this byte on, out of the line. None when it has a picture, and then it stays.
+    pub fn take_behind(&mut self, from: usize) -> Option<Words> {
+        self.now.text().get(from..self.now.cursor)?;
+        let words = self.now.words.slice(from..self.now.cursor);
+        let mut pieces = self.pieces_of(&words);
+        let Some(Piece::Words(words)) = pieces.pop().filter(|_| pieces.is_empty()) else { return None };
+        self.complete(from, "");
+        Some(words)
     }
 
     /// Without what stands before these bytes, such as the command that the rest is for.
@@ -380,6 +397,17 @@ impl Composer {
     /// Put it where the cursor is. What is long and from elsewhere becomes one character.
     pub fn put(&mut self, words: &Words) {
         self.change(Last::Other);
+        self.insert_folded(words);
+    }
+
+    /// An earlier prompt in the place of this one, with its long pastes as short names again.
+    pub fn recall(&mut self, words: &Words) {
+        self.change(Last::Other);
+        self.now = State::default();
+        self.insert_folded(words);
+    }
+
+    fn insert_folded(&mut self, words: &Words) {
         for (text, is_brought) in words.pieces() {
             if is_brought && (text.lines().count() > PASTE_LINES || text.len() > PASTE_BYTES) {
                 self.insert_chip(Chip::paste(text));
@@ -767,6 +795,21 @@ mod tests {
         let mut composer = Composer::default();
         composer.type_text(text);
         composer
+    }
+
+    /// A list that begins behind the cursor, or in the middle of a letter, has nothing to put there.
+    #[test]
+    fn nothing_is_completed_where_there_is_no_word() {
+        let mut composer = Composer::default();
+        composer.type_text("für @mai");
+        composer.complete(2, "main.rs");
+        assert_eq!(composer.text(), "für @mai");
+        composer.key(Key { ctrl: true, ..Key::new(Code::Char('a')) });
+        composer.complete(6, "main.rs");
+        composer.complete(99, "main.rs");
+        assert_eq!((composer.text(), composer.cursor()), ("für @mai", 0));
+        composer.complete(0, "all ");
+        assert_eq!(composer.text(), "all für @mai");
     }
 
     /// TUI-004, TUI-233, TUI-256

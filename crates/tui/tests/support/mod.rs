@@ -109,3 +109,10 @@ pub fn message(role: &str, text: &str) -> Value {
 pub fn allowed(id: &str) -> Vec<Command> {
     vec![Command::Permission { request_id: id.into(), decision: blinkcode_protocol::Decision::Allow }]
 }
+
+/// The pictures hold a mark where our version stands, or each release would need new ones.
+pub fn of_any_version(text: &str) -> String {
+    // As wide as it was, so that nothing else moves.
+    let version = concat!("v", env!("CARGO_PKG_VERSION"));
+    text.replace(version, &"v".repeat(version.len()))
+}

@@ -6,11 +6,12 @@ expression: of_any_version(&screen.text())
 
 
 
-                    Blink Code   vvvvvv
-
-                    ~/code
 
 
+
+
+
+    ~/code                                                            vvvvvv
 
 
 
@@ -24,5 +25,4 @@ expression: of_any_version(&screen.text())
 
 
 
-
-          ?  Ask first on (shift+tab change)                      0% context
+          ?  Ask first on (shift+tab change)

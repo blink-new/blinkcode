@@ -188,7 +188,7 @@ fn background_commands_without_an_end_are_known() {
         add(&session, begin(id));
     }
     let _ = session.append(Some("a1"), begin("shell_4")).unwrap();
-    add(&session, EventBody::BackgroundFinished { id: "shell_1".into(), note: "over".into() });
+    add(&session, EventBody::BackgroundFinished { id: "shell_1".into(), note: "over".into(), code: None });
     add(&session, EventBody::BackgroundLeft { id: "shell_3".into() });
     let left = session.reader().unwrap().replay(None).unwrap().commands;
     let left: Vec<_> = left.iter().map(|command| (command.id.as_str(), command.goes_on)).collect();

@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeSet,
     io::{Read, Write},
     num::NonZero,
     path::PathBuf,
@@ -436,6 +437,12 @@ impl Terminal {
         lock(&self.raw).clone()
     }
 
+    /// The most rows that were blank for a moment within one frame, in a terminal of this size that shows every byte
+    /// as it comes.
+    pub fn blinks(&self, rows: u16, cols: u16) -> Result<usize> {
+        blinks(&self.raw_output(), rows, cols)
+    }
+
     /// What a person finds when they scroll up: the lines that left the window at its top, and
     /// then the window.
     pub fn scrollback(&self) -> String {
@@ -531,6 +538,37 @@ impl Drop for Terminal {
     }
 }
 
+/// The most rows that lost what was in them, and had something again at the end of the same frame. Each is known by its
+/// line and not by its place in the window, so one that only scrolls on has lost nothing.
+fn blinks(raw: &[u8], rows: u16, cols: u16) -> Result<usize> {
+    let mut parser = vt100::Parser::new(cells(rows)?, cells(cols)?, raw.len());
+    let mut written = |piece: &[u8]| -> Result<BTreeSet<usize>> {
+        parser.process(piece);
+        let screen = parser.screen_mut();
+        screen.set_scrollback(usize::MAX);
+        let above = screen.scrollback();
+        screen.set_scrollback(0);
+        let lines = screen.rows(0, cells(cols)?.get()).enumerate();
+        Ok(lines.filter(|(_, row)| !row.trim().is_empty()).map(|(at, _)| above + at).collect())
+    };
+    // Before each order to the terminal, and right after one that clears.
+    let pieces: Vec<&[u8]> = raw.split_inclusive(|byte| matches!(byte, 0x1b | b'\n' | b'J' | b'K')).collect();
+    let (mut most, mut end) = (0, BTreeSet::new());
+    for frame in pieces.chunk_by(|_, next| !next.starts_with(&HIDE[1..])) {
+        let mut seen = end;
+        let mut gone = Vec::new();
+        for piece in frame {
+            let now = written(piece)?;
+            gone.push(seen.difference(&now).copied().collect::<Vec<usize>>());
+            seen.extend(now);
+        }
+        end = written(b"")?;
+        let back = gone.iter().map(|lines| lines.iter().filter(|line| end.contains(line)).count());
+        most = most.max(back.max().unwrap_or(0));
+    }
+    Ok(most)
+}
+
 fn cells(count: u16) -> Result<NonZero<u16>> {
     NonZero::new(count).context("a terminal has at least one row and one column")
 }
@@ -554,6 +592,19 @@ mod tests {
             cols: 40,
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_row_blinks_when_it_goes_away_and_comes_back() {
+        let blinks = |frame: &str| {
+            let first = "\x1b[?25l\x1b[1;1Ha\r\n\r\nb\r\nc\x1b[?25h";
+            blinks(format!("{first}\x1b[?25l{frame}\x1b[?25h").as_bytes(), 4, 10).unwrap()
+        };
+        assert_eq!(blinks("\x1b[1;1H\x1b[Jx\r\n\r\ny\r\nz"), 3, "all of it was cleared");
+        assert_eq!(blinks("\x1b[1;1Hx\x1b[3;1Hy\x1b[4;1H\x1b[Jz"), 1, "the last one was");
+        assert_eq!(blinks("\x1b[4;1H\x1b[J"), 0, "gone for good");
+        // Rows leave the window one by one, and some of the new ones are empty: none of that is a hole.
+        assert_eq!(blinks("\x1b[4;1H\r\n\x1b[m\r\n\x1b[m\r\nd\x1b[m\r\ne"), 0);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use blinkcode_protocol::{Event, EventBody};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
-    all_output::AllOutput,
+    all_output::{AllOutput, End},
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
     changes::{Changed, Others, Since},
@@ -116,6 +116,8 @@ pub enum Message {
         call: String,
         read: Result<AllOutput, String>,
     },
+    /// What the commands in the background printed last, each with its id.
+    Ends(Vec<(String, Result<End, String>)>),
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),
@@ -141,6 +143,7 @@ pub enum Message {
     PullRequest(Option<PullRequest>),
     Branch(Option<String>),
     Work(Vec<Changed>, u64),
+    WorkMayBeNew,
     Others(Others),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
@@ -161,6 +164,8 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// The same, and it stays until the next key.
+    SaidOnce(String),
     /// Something was kept that somebody wanted when so many notices had been there.
     Saved {
         said: String,
@@ -286,6 +291,11 @@ impl Inbox {
         self.system(Message::Said(text));
     }
 
+    /// The same for what is said once and never again, so it stays until somebody is at the keys.
+    pub fn say_once(&self, text: String) {
+        self.system(Message::SaidOnce(text));
+    }
+
     /// The change that the question `request_id` asks about, as a unified diff. Best sent before
     /// the question itself.
     pub fn preview(&self, request_id: String, path: String, change: String, is_new: bool) {
@@ -320,6 +330,11 @@ impl Inbox {
     /// The branch of the folder, which the agent or the person may have left for another one.
     pub fn branch(&self, branch: Option<String>) {
         self.system(Message::Branch(branch));
+    }
+
+    /// Something may have changed files, and it is being looked at. The answer is [`Self::work`].
+    pub fn work_may_be_new(&self) {
+        self.system(Message::WorkMayBeNew);
     }
 
     /// What this session changed and nobody has committed yet, and how many files more there are.

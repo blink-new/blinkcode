@@ -7,7 +7,7 @@ mod support;
 use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_testkit::look::Marks as _;
 use blinkcode_tui::{Code, Effect, Input, Key, Look, Mouse, MouseKind};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::*;
 
 fn shift(code: Code) -> Key {
@@ -119,7 +119,7 @@ fn an_answer_in_ones_own_words_can_be_long() {
     assert_eq!(person.sent(), [Command::Answer { request_id: "q".into(), answers: vec![lines.join("\n")] }]);
     ask(&mut person, "r");
     person.press(Code::Escape);
-    assert_eq!(person.sent(), [Command::Answer { request_id: "r".into(), answers: vec![] }]);
+    assert_eq!(person.sent(), [Command::Interrupt]);
 }
 
 /// AGENT-415: no file is called like that, so Enter sends.
@@ -718,7 +718,7 @@ fn a_hundred_questions_are_answered_one_by_one() {
         let screen = person.screen();
         assert!(screen.contains(&format!("make part-{n}")), "{n}:\n{screen}");
         person.waits(1_000);
-        person.press(if n % 2 == 0 { Code::Enter } else { Code::Escape });
+        person.press(if n % 2 == 0 { Code::Enter } else { Code::Char('2') });
         let decision = if n % 2 == 0 {
             blinkcode_protocol::Decision::Allow
         } else {
@@ -927,4 +927,48 @@ fn an_older_answer_keeps_no_newer_one_out() {
             "{screen}"
         );
     }
+}
+
+/// What the engine asks for a call, such as whether a server may be used. The title says that nothing goes on without an
+/// answer, and the clock of that call stands still, or it looks like work that hangs. A command beside it goes on.
+#[test]
+fn a_call_that_waits_for_an_answer_has_no_clock() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    let starts = |person: &mut Person, id: &str, name: &str, arguments: Value, access: Value| {
+        let call = json!({"id": id, "name": name, "arguments": arguments.to_string()});
+        person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": ""}));
+    };
+    starts(&mut person, "a", "ToolSearch", json!({"query": "weather"}), json!({"kind": "none"}));
+    person.waits(4_000);
+    let clock = |person: &mut Person, name: &str| {
+        let screen = person.screen();
+        let row = screen.lines().find(|row| row.contains(name)).unwrap_or_else(|| panic!("{screen}"));
+        row.split_whitespace().last().unwrap().to_owned()
+    };
+    assert_eq!(clock(&mut person, "Tools"), "4s");
+
+    let options =
+        [json!({"label": "Yes", "description": ""}), json!({"label": "Not now", "description": ""})];
+    let question = json!({"question": "weather is set up in Claude Code. Use it here too?", "header": "Server",
+                          "options": options, "multi_select": false});
+    person.sees(None, json!({"type": "question_asked", "request_id": "q", "questions": [question]}));
+    for _ in 0..3 {
+        person.waits(7_000);
+        assert_eq!(clock(&mut person, "Tools"), "weather");
+        let screen = person.screen();
+        let title = screen.lines().find(|row| row.contains("Use it here too?")).unwrap();
+        assert!(title.trim_end().ends_with("Waiting for you"), "{screen}");
+    }
+    person.sees(None, json!({"type": "question_answered", "request_id": "q", "answers": ["Yes"]}));
+    person.waits(3_000);
+    assert_eq!(clock(&mut person, "Tools"), "7s", "only the time in which it worked");
+    assert!(!person.screen().contains("Waiting for you"));
+
+    // Something that works meanwhile says for how long.
+    let access = json!({"kind": "execute", "command": "make", "cwd": "/work"});
+    starts(&mut person, "b", "Bash", json!({"command": "make"}), access);
+    person.sees(None, json!({"type": "question_asked", "request_id": "r", "questions": [question]}));
+    person.waits(5_000);
+    assert_eq!(clock(&mut person, "Run"), "5s");
 }

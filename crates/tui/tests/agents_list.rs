@@ -3,7 +3,7 @@
 mod support;
 
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, Effect, Model};
+use blinkcode_tui::{Choice, Code, Effect, Key, Model};
 use serde_json::json;
 use support::*;
 
@@ -222,4 +222,41 @@ fn an_agent_is_named_like_a_file() {
         let list = offers(&mut person, &format!(" @{name}"), &[file]);
         assert!(list.contains(file) && !list.contains("Does it well"), "{list}");
     }
+}
+
+/// The same key shows the agents, then the steps of the work, then neither. What there is none of is passed over.
+#[test]
+fn one_key_goes_through_agents_and_steps() {
+    let plans = |person: &mut Person| {
+        let todos = json!([{"text": "Read the router", "status": "in_progress"}]);
+        person.sees(None, json!({"type": "todos_changed", "todos": todos}));
+    };
+    // Once it stands in the conversation, and once more above the prompt.
+    let has_steps = |screen: &str| screen.matches("Read the router").count() == 2;
+    let mut person = Person::with_agents(2);
+    plans(&mut person);
+    let has_list = |screen: &str| screen.contains("2 agents") && screen.contains("enter open");
+    for _ in 0..2 {
+        let screen = person.ctrl('t');
+        assert!(has_list(&screen), "the agents: {screen}");
+        let screen = person.ctrl('t');
+        assert!(!has_list(&screen) && has_steps(&screen), "the steps: {screen}");
+        let screen = person.ctrl('t');
+        assert!(!has_list(&screen) && !has_steps(&screen), "neither: {screen}");
+    }
+    // Whoever has the steps there all the time still gets to the agents with one press.
+    person.press(Key { alt: true, ..Key::new(Code::Char('s')) });
+    assert!(has_list(&person.ctrl('t')));
+
+    let mut person = Person::with_agents(0);
+    assert!(person.ctrl('t').contains("Nothing runs in the background"));
+    plans(&mut person);
+    assert!(has_steps(&person.ctrl('t')));
+    assert!(!has_steps(&person.ctrl('t')));
+
+    let mut person = Person::with_agents(2);
+    let screen = person.ctrl('t');
+    assert!(has_list(&screen), "{screen}");
+    let screen = person.ctrl('t');
+    assert!(!has_list(&screen), "{screen}");
 }

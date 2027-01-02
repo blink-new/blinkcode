@@ -3,17 +3,17 @@ source: crates/tui/tests/look.rs
 expression: "screen(\"plan\", 100, 40)"
 ---
 
-      B   Blink Code   ~/code/orders   on main
+
+
+
+
+    ~/code/orders   on main                                                               vvvvvv
 
 
       ›   Orders that time out are charged twice. Fix it.
 
           Read        src/payments/retry.ts                                               1 line
           Search      idempotencyKey                                                     1 match
-
-
-
-
 
       ?   Plan                                                    ctrl+g opens it in your editor
 
@@ -38,6 +38,6 @@ expression: "screen(\"plan\", 100, 40)"
       2   Yes, and change files without asking
       3   No, go on planning
 
-          ↑↓ move    enter choose    esc go on planning
+          ↑↓ move    enter choose    esc stop
 
-          deepseek-v4.1-flash    =  Plan mode on                                      0% context
+          deepseek-v4.1-flash    =  Plan mode on

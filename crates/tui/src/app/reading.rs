@@ -110,6 +110,7 @@ impl App {
                 reading.is_typing = true;
                 reading.query.clear();
             }
+            Code::Char('?') => self.open_page(Page::new(pages::KEYS, About::Keys)),
             Code::Char('n') => self.next_hit(1),
             Code::Char('N') => self.next_hit(-1),
             Code::Char('c') => self.copy_item(item),

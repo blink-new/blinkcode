@@ -146,7 +146,9 @@ impl Spent {
                         // How many dollars the balance gave for the rest isn't said.
                         self.has_unknown |= !paid.whole;
                     }
-                    None => self.in_dollars += cost.usd,
+                    None if cost.reported => self.in_dollars += cost.usd,
+                    // We worked the price out ourselves, and nobody said who paid.
+                    None => self.unrecorded += cost.usd,
                 }
             }
             None => self.has_unknown = true,
@@ -155,7 +157,7 @@ impl Spent {
 
     /// The same for a call to another provider than Blink. It takes no credits, whatever its answers say.
     pub fn add_of_another(&mut self, cost: Option<Cost>) {
-        self.add(cost.map(|cost| Cost { paid: None, ..cost }));
+        self.add(cost.map(|cost| Cost { paid: None, reported: true, ..cost }));
     }
 
     pub fn add_all(&mut self, other: Self) {
@@ -194,6 +196,16 @@ pub fn elapsed(ms: u64) -> String {
         0..60 => format!("{seconds}s"),
         60..3_600 => format!("{}m {:02}s", seconds / 60, seconds % 60),
         _ => format!("{}h {:02}m", seconds / 3_600, seconds / 60 % 60),
+    }
+}
+
+/// How long ago, in one unit: `5 min`, `3 hours`, `2 days`.
+pub fn ago(ms: u64) -> String {
+    let minutes = ms / 60_000;
+    match minutes {
+        0..60 => format!("{} min", minutes.max(1)),
+        60..2_880 => plural(minutes as usize / 60, "hour", "hours"),
+        _ => plural(minutes as usize / 1_440, "day", "days"),
     }
 }
 

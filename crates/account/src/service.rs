@@ -65,15 +65,35 @@ impl Account {
         }
     }
 
-    /// All of it at once. Call it right after a sign-in, and say at once when a plan is missing.
-    pub async fn standing(&self, key: &Secret) -> Result<Standing, AccountError> {
-        if !KeyKind::of(key).is_some_and(KeyKind::is_workspace) {
-            return Ok(Standing { key: self.key_info(key).await?, credits: None, workspace: None });
+    /// What the key is good for and what is left, asked at once. The name of the workspace takes the service several
+    /// times as long as all the rest, so it is asked for only where a page to add money has to open for the right one.
+    /// `workspace_id` is what the sign-in says about it.
+    pub async fn standing(&self, key: &Secret, workspace_id: Option<&str>) -> Result<Standing, AccountError> {
+        let standing =
+            Standing { workspace_id: workspace_id.map(str::to_owned), ..self.what_is_left(key).await? };
+        if standing.workspace_id.is_some() || !standing.names_the_page() {
+            return Ok(standing);
         }
-        let (info, credits, workspace) =
-            tokio::join!(self.key_info(key), self.credits(key), self.workspace(key));
+        Ok(standing.of(self.workspace(key).await.ok()))
+    }
+
+    /// The same with the name, for a sign-in, which has to say whose it is.
+    pub async fn named_standing(&self, key: &Secret) -> Result<Standing, AccountError> {
+        if !KeyKind::of(key).is_some_and(KeyKind::is_workspace) {
+            return self.what_is_left(key).await;
+        }
+        let (standing, workspace) = tokio::join!(self.what_is_left(key), self.workspace(key));
         // The name is a nicety; a sign-in must not fail for it.
-        Ok(Standing { key: info?, credits: Some(credits?), workspace: workspace.ok() })
+        Ok(standing?.of(workspace.ok()))
+    }
+
+    async fn what_is_left(&self, key: &Secret) -> Result<Standing, AccountError> {
+        let credits = async {
+            let may_ask = KeyKind::of(key).is_some_and(KeyKind::is_workspace);
+            if may_ask { self.credits(key).await.map(Some) } else { Ok(None) }
+        };
+        let (info, credits) = tokio::join!(self.key_info(key), credits);
+        Ok(Standing { key: info?, credits: credits?, workspace: None, workspace_id: None })
     }
 
     /// Asks again and again until the person has paid or chosen a plan in the browser. Drop the
@@ -89,7 +109,7 @@ impl Account {
     ) -> Result<Standing, AccountError> {
         let end = Instant::now() + at_most;
         loop {
-            match self.standing(key).await {
+            match self.what_is_left(key).await {
                 Ok(now) if what.is_over(&now) => return Ok(now),
                 Err(error) if !error.is_passing() => return Err(error),
                 _ if Instant::now() + every > end => return Err(AccountError::StillWaiting),

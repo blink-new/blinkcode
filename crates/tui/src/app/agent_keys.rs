@@ -1,4 +1,4 @@
-//! The list of agents, and the way into one of them and back.
+//! The list of agents and commands, and the way into one of them and back.
 
 use super::*;
 use crate::{
@@ -6,21 +6,44 @@ use crate::{
     areas::Hit,
     look::{frame, side},
     style::GOOD,
+    work_list::{self, WorkList},
 };
 
 impl App {
+    /// The agents, then the steps of the work, then neither. What there is none of is passed over.
+    pub(super) fn next_list(&mut self) {
+        let was_open = self.agent_list.take().is_some();
+        // A question stands where they would.
+        let has_steps = self.questions.is_empty() && !self.transcript.steps().is_empty();
+        if was_open {
+            (self.came_to_steps, self.shows_steps) = (has_steps, self.shows_steps || has_steps);
+        } else if std::mem::take(&mut self.came_to_steps) && self.shows_steps {
+            self.shows_steps = false;
+        } else if has_steps && self.agents.is_empty() && self.background.is_empty() {
+            self.shows_steps = !self.shows_steps;
+        } else {
+            self.open_agents();
+        }
+    }
+
     pub(super) fn open_agents(&mut self) {
-        if self.agents.is_empty() {
-            return self.say("No other agents have worked here");
+        if self.agents.is_empty() && self.background.is_empty() {
+            return self.say(in_background::NOTHING_RUNS);
         }
         self.page = None;
-        let mut list = AgentList { marked: self.shown_agent.clone(), ..AgentList::default() };
-        self.agents.step(&mut list, &self.questions.agents(), 0, self.now);
+        self.background.open();
+        self.agent_list = Some(WorkList { marked: self.shown_agent.clone(), ..WorkList::default() });
+        self.step_list(0);
+        self.look_at_background();
+    }
+
+    pub(super) fn step_list(&mut self, by: isize) {
+        let Some(mut list) = self.agent_list.take() else { return };
+        list.step(&self.listed_work(&list), by);
         self.agent_list = Some(list);
     }
 
     pub(super) fn agents_key(&mut self, key: Key) {
-        let waiting = self.questions.agents();
         let Some(list) = &mut self.agent_list else { return };
         match key.code {
             Code::Escape => self.agent_list = None,
@@ -34,22 +57,23 @@ impl App {
             Code::Char(number @ '1'..='9') if self.places.has_columns && !(key.ctrl || key.alt) => {
                 let at = number as usize - '1' as usize;
                 if let Some(id) = self.agents.in_order().get(at).map(|agent| agent.id.clone()) {
-                    self.agent_list = None;
-                    self.show_agent(Some(id));
+                    self.open_listed(id);
                 }
             }
-            Code::Up => self.agents.step(list, &waiting, -1, self.now),
-            Code::Down => self.agents.step(list, &waiting, 1, self.now),
-            Code::PageUp => self.agents.step(list, &waiting, -10, self.now),
-            Code::PageDown => self.agents.step(list, &waiting, 10, self.now),
+            Code::Up => self.step_list(-1),
+            Code::Down => self.step_list(1),
+            Code::PageUp => self.step_list(-10),
+            Code::PageDown => self.step_list(10),
             Code::Enter => {
                 if let Some(id) = list.marked.clone() {
-                    self.agent_list = None;
-                    self.show_agent(Some(id));
+                    self.open_listed(id);
                 }
             }
             Code::Char('x') if key.ctrl => {
                 let Some(id) = list.marked.clone() else { return };
+                if self.background.find(&id).is_some() {
+                    return self.stop_in_background(&id);
+                }
                 let Some(agent) = self.agents.get(&id).filter(|agent| agent.ended.is_none()) else {
                     return self.say("It has already ended");
                 };
@@ -63,23 +87,32 @@ impl App {
             }
             _ => {
                 list.filter.key(key);
-                self.agents.step(list, &waiting, 0, self.now);
+                self.step_list(0);
             }
         }
     }
 
-    /// The marked one is at work.
-    pub(super) fn can_stop_marked(&self) -> bool {
-        let marked = self.agent_list.as_ref().and_then(|list| list.marked.as_deref());
-        marked.and_then(|id| self.agents.find(id)).is_some_and(|agent| agent.ended.is_none())
+    /// The agent or the command with this id, in the place of the list.
+    pub(super) fn open_listed(&mut self, id: String) {
+        self.agent_list = None;
+        if !self.open_command(&id) {
+            self.show_agent(Some(id));
+        }
     }
 
-    /// A paste looks for an agent as typing does. The prompt behind the list isn't there to be seen.
+    /// The name of the marked one, while it is at work.
+    pub(super) fn can_stop_marked(&self) -> Option<String> {
+        let id = self.agent_list.as_ref()?.marked.as_deref()?;
+        let command = self.background.find(id).filter(|command| command.can_stop());
+        let agent = || self.agents.find(id).filter(|agent| agent.ended.is_none());
+        command.map(|command| command.title.clone()).or_else(|| agent().map(|agent| agent.name.clone()))
+    }
+
+    /// A paste looks for one of them as typing does. The prompt behind the list isn't there to be seen.
     pub(super) fn look_for_agents(&mut self, text: &str) {
-        let waiting = self.questions.agents();
         if let Some(list) = &mut self.agent_list {
             list.filter.type_text(text.trim().lines().next().unwrap_or_default());
-            self.agents.step(list, &waiting, 0, self.now);
+            self.step_list(0);
         }
     }
 
@@ -139,7 +172,8 @@ impl App {
         let Some(list) = self.agent_list.as_ref().filter(|list| list.filter.is_empty()) else { return false };
         let height = bottom.saturating_sub(first);
         let count = self.agents.in_order().len();
-        if !side::fits(count, place, height) {
+        // Commands have rows, and there is no place for those beside the columns.
+        if !side::fits(count, place, height) || self.background.has_rows() {
             return false;
         }
         let waiting = self.questions.agents();
@@ -161,7 +195,7 @@ impl App {
         let (rows, _) = side::arrange(height);
         // A single one has two more, because its name isn't there again.
         let wanted = if rows > 0 { rows + 2 } else { 0 };
-        let can_stop = self.can_stop_marked();
+        let can_stop = self.can_stop_marked().is_some();
         let below = match self.agents.get(&id) {
             Some(agent) if shown.as_ref() != Some(&id) => agent.transcript.tail(place.width, wanted),
             _ => self.transcript.tail(place.width, wanted),
@@ -178,24 +212,25 @@ impl App {
     }
 
     pub(super) fn draw_agents(&mut self, screen: &mut Screen, place: &Place, first: usize, height: usize) {
-        let waiting = self.questions.agents();
         let Some(list) = &self.agent_list else { return };
-        let rows = {
-            let model = |id: &str| self.model_title(id);
-            self.agents.rows(list, &waiting, &model, (place.width, height.saturating_sub(1)), self.now)
-        };
-        for (at, line) in rows.rows.iter().enumerate() {
+        let (marked, size) = (list.marked.as_deref(), (place.width, height.saturating_sub(1)));
+        let drawn =
+            work_list::draw(self.totals_of_work(), &self.listed_work(list), "Nothing fits", marked, size);
+        self.background.seen();
+        for (at, line) in drawn.rows.iter().enumerate() {
             screen.put_line(place.left, first + at, place.right, line);
         }
-        for (at, (mark, style)) in rows.marks {
+        for (at, (mark, style)) in drawn.marks {
             frame::put_sign(screen, place, first + at, signs::badge(mark, style));
         }
-        for (at, id) in rows.agents {
+        for (at, id) in drawn.ids {
             screen.areas.push(Area::new(first + at, place.mark..place.right, Hit::Agent(id)));
         }
-        if let Some(at) = rows.marked {
+        if let Some(at) = drawn.marked {
             screen.highlight(place.mark, first + at, place.right, Paper::Chosen);
         }
+        let used = drawn.rows.len();
+        self.draw_last_lines(screen, place, first + used, size.1.saturating_sub(used));
     }
 }
 

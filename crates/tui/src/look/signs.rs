@@ -4,8 +4,7 @@ use crate::style::{ACCENT, BAD, GOOD, Ink, Paper, SOFT, Style, WARN};
 
 pub type Cell = (&'static str, Style);
 
-/// What stands at the left edge of a row: one sign in the middle of five cells, on their color. The face at
-/// the top of the window is as wide.
+/// What stands at the left edge of a row: one sign in the middle of five cells, on their color.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sign(pub [Cell; 5]);
 
@@ -18,9 +17,6 @@ pub const fn badge(sign: &'static str, style: Style) -> Sign {
 const fn tag(paper: Paper) -> Style {
     Style::ink(Ink::Tag).on(paper).bold()
 }
-
-/// Whose window this is: the icon of Blink in one row.
-pub const OURS: Sign = badge("B", tag(Paper::Icon));
 
 // At the left edge, beside the text that it is about: who speaks, or what happens there.
 

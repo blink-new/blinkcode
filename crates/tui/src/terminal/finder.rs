@@ -14,7 +14,7 @@ use blinkcode_protocol::ErrorKind;
 
 use super::inbox::{Inbox, Message};
 use crate::{
-    all_output::AllOutput,
+    all_output::{AllOutput, End},
     app::RESULTS,
     changes::{Others, Since},
     commands::{Choice, SessionReply, SessionWish},
@@ -27,7 +27,7 @@ use crate::{
     servers::{MoreServers, OtherServer, ServerOrder},
     settings::{Configured, Kept},
     trust::{HeldBack, Trusted},
-    usage::News,
+    usage::{Known, News},
 };
 
 /// What the screen asks the rest of the program for. Calls come from background threads.
@@ -94,6 +94,17 @@ pub trait Host: Send + Sync {
     /// soon as it is known. It may wait for the network.
     fn usage(&self, _days: bool, _tell: &(dyn Fn(News) + Sync)) {}
 
+    /// What was known the last time, for the first frame of that page. It is asked each time the page opens, and must
+    /// not wait for anything.
+    fn known_usage(&self) -> Option<Known> {
+        None
+    }
+
+    /// Mark a model as one to have at hand, or no longer. `model` is the value of its choice.
+    fn favorite(&self, _model: &str, _is_on: bool) -> Result<(), String> {
+        Err("There are no settings here".into())
+    }
+
     /// The settings of the page, as the files have them now.
     fn settings(&self) -> Kept {
         Kept::default()
@@ -130,6 +141,11 @@ pub trait Host: Send + Sync {
     /// All that a command printed, from its file and without keys. The error says what is wrong with the file, as in
     /// `is gone`.
     fn output(&self, _file: &str) -> Result<AllOutput, String> {
+        Err("can't be read here".into())
+    }
+
+    /// The last bytes of the file that a command still writes to, without keys. The error says the same as above.
+    fn end_of(&self, _file: &str, _most: u64) -> Result<End, String> {
         Err("can't be read here".into())
     }
 
@@ -199,6 +215,11 @@ pub trait Host: Send + Sync {
 
     /// Let the workspace pay that [`Host::sign_in`] named. Must not wait for the network.
     fn accept_payer(&self) {}
+
+    /// Write from now on what the program does into a file. Gives words for the person, with its name.
+    fn debug(&self) -> Result<String, String> {
+        Err("There is no log here".into())
+    }
 
     /// Forget the sign-in on this computer. No request goes out after it. Gives words for the
     /// person.

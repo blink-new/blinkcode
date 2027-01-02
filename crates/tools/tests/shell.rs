@@ -251,6 +251,22 @@ async fn a_long_command_goes_on_in_the_background() {
     assert!(note.ends_with("Its last lines:\ntwo"), "{note}");
 }
 
+/// The screen shows what was printed. How the model goes on with it is nothing for a person.
+#[tokio::test]
+async fn what_goes_on_has_no_words_for_the_model_on_the_screen() {
+    let bench = Bench::new();
+    for start in [
+        json!({"command": "echo one; sleep 5", "timeout": 1000}),
+        json!({"command": "echo one; sleep 5", "run_in_background": true}),
+    ] {
+        let output = bench.call("Bash", start).await.unwrap();
+        assert!(support::text(&output).contains("You are told when it ends"), "{}", support::text(&output));
+        let display = output.display.unwrap();
+        assert_eq!((&display["words"], &display["notes"]), (&json!("one\n"), &json!(0)), "{display}");
+        assert_eq!(display["summary"], "in the background");
+    }
+}
+
 /// CC-253, CC-279: woken at the end, at a line, and after a time.
 #[tokio::test]
 async fn the_model_is_woken_and_need_not_ask() {

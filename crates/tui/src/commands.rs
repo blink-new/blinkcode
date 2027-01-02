@@ -53,12 +53,8 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("rewind", &["checkpoint"], "", "Go back to an earlier prompt"),
     builtin("diff", &["changes"], "since", "Show what this session changed"),
     builtin("redo", &[], "", "Redo the last undo"),
-    builtin(
-        "agents",
-        &["tasks", "subagents", "list-agents", "bashes", "ps"],
-        "",
-        "List available agents    ctrl+t running agents",
-    ),
+    builtin("tasks", &["bashes", "ps", "list-agents"], "", "Show what runs, and stop it    ctrl+t"),
+    builtin("agents", &["subagents"], "", "List available agents"),
     builtin("steps", &["todos", "todo"], "", "Show or hide steps"),
     builtin("view", &["focus", "verbose"], "how much", "Choose how much detail to show"),
     builtin("status", &["pwd", "cwd"], "", "Show session settings and where they come from"),
@@ -91,11 +87,13 @@ pub const BUILTINS: &[Builtin] = &[
     builtin("statusline", &["status-line"], "part, or words", "Customize the status line under the prompt"),
     builtin("keys", &["keybindings", "shortcuts", "keymap"], "action", "Change a keyboard shortcut"),
     builtin("plan", &[], "what", "Plan first, or show the last plan"),
+    builtin("btw", &["side"], "question", "Ask something beside the work"),
     builtin("goal", &[], "for 2h max $3 what", "Work toward a goal and verify it with a command"),
     builtin("loop", &["proactive"], "5m what", "Repeat a prompt at an interval or stop a loop"),
     builtin("schedule", &[], "17:30 what", "Schedule a prompt once or daily, or list them"),
     builtin("compact", &[], "what to keep", "Summarize the conversation to free up context"),
-    builtin("copy", &[], "", "Copy the last answer"),
+    builtin("debug", &[], "", "Write what the program does from now on into a log file"),
+    builtin("copy", &[], "", "Copy the last answer    /copy 2 the one before"),
     builtin("search", &["find"], "words", "Search and copy from the conversation"),
     builtin("resume", &["sessions", "continue"], "words", "Resume a session"),
     builtin("fork", &["branch"], "", "Continue in a copy of this session"),
@@ -124,7 +122,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["feedback", "bug", "share"], "Run blinkcode report in your shell to preview one"),
     (&["update", "restart"], "Run blinkcode update in your shell, then blinkcode -c"),
     (&["import"], "Bring over what OpenCode and Codex are set up with"),
-    (&["btw", "side"], "enter add to the current task    tab queue a follow-up"),
     (&["background", "bg"], "ctrl+b run in background"),
     (&["stop", "clean"], "esc stop    alt+x twice stop all agents"),
     (&["ultraplan"], "shift+tab switch to Plan mode"),
@@ -133,6 +130,7 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["autocompact"], "Long conversations are summarized automatically"),
     (&["output-style"], "Set outputStyle in your settings"),
     (&["mention"], "Name a file or folder, as @ does"),
+    (&["app", "desktop"], "Blink Code has no desktop app"),
     (&["terminal-setup"], "shift+enter or ctrl+j begins a new line"),
     (&["tui", "raw", "scroll-speed"], "Start with blinkcode --inline to use scrollback"),
     (&["setup-bedrock", "setup-vertex"], "Run blinkcode login in your shell to use a key"),
@@ -149,7 +147,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "claude-approvals",
             "claude-in-chrome",
             "dataviz",
-            "debug",
             "deep-research",
             "design",
             "design-sync",
@@ -180,7 +177,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "access",
             "advisor",
             "android",
-            "app",
             "approve",
             "apps",
             "artifacts",
@@ -189,7 +185,6 @@ pub const ELSEWHERE: &[(&[&str], &str)] = &[
             "daemon",
             "daybreak",
             "design-login",
-            "desktop",
             "heapdump",
             "ide",
             "install-github-app",
@@ -273,6 +268,17 @@ pub struct Model {
     pub provider: String,
     /// They wrote it into the settings themselves, for a provider of their own.
     pub is_own: bool,
+    /// Who made it, as people call them: `Anthropic`. Empty when nobody says. The models of one maker come one after the
+    /// other, the newest first.
+    pub maker: String,
+    /// Its place among those used lately, or else among the recommended ones. The first has 0.
+    pub place: usize,
+    /// It stands folded at the end of its maker.
+    pub is_older: bool,
+    /// For a faster and dearer way to the same model: the id of that model. Empty for the model itself.
+    pub faster_than: String,
+    /// The person has marked it.
+    pub is_favorite: bool,
     /// Why it can't be used right now.
     pub unavailable: Option<String>,
 }
@@ -369,7 +375,7 @@ pub fn without_sandbox(mode: &str) -> Option<&'static str> {
     })
 }
 
-/// It only opens a page, so nobody looks for it among the earlier prompts.
+/// It only opens a page, or leaves, so nobody looks for it among the earlier prompts.
 pub fn only_shows(text: &str) -> bool {
     match read(text) {
         Asked::Help
@@ -387,8 +393,11 @@ pub fn only_shows(text: &str) -> bool {
         | Asked::Kinds
         | Asked::Goal
         | Asked::Planned { .. }
+        | Asked::Exit
         | Asked::Engine(Command::Context) => true,
-        Asked::Config(words) | Asked::Search(words) | Asked::Plan(words) => words.is_empty(),
+        Asked::Config(words) | Asked::Search(words) | Asked::Plan(words) | Asked::Beside(words) => {
+            words.is_empty()
+        }
         _ => false,
     }
 }
@@ -433,6 +442,8 @@ pub enum Asked {
     Rules,
     /// The page of settings, or change this one: `key=value`.
     Config(String),
+    /// A question beside the work, or nothing for the last one again.
+    Beside(String),
     Theme(String),
     Changes(Since),
     /// Look at this server.
@@ -447,7 +458,8 @@ pub enum Asked {
     New,
     /// Something about this session that is done outside of it.
     Session(SessionWish),
-    Copy,
+    /// The answer that is so many from the end, and the last one is 1.
+    Copy(usize),
     /// Look for these words in the conversation.
     Search(String),
     Exit,
@@ -460,6 +472,7 @@ pub enum Asked {
     Mention(String),
     /// Bring over what other programs are set up with.
     Import,
+    Debug,
     Agents,
     /// The kinds of agents that can be started.
     Kinds,
@@ -511,13 +524,18 @@ pub fn read(line: &str) -> Asked {
         "status" => Asked::Status,
         "doctor" => Asked::Doctor,
         "changelog" => Asked::Changelog,
-        "copy" => Asked::Copy,
+        "debug" => Asked::Debug,
+        "copy" if rest.is_empty() => Asked::Copy(1),
+        "copy" => match rest.parse() {
+            Ok(count @ 1..) => Asked::Copy(count),
+            _ => Asked::Wrong("Which answer? /copy 1 is the last one, /copy 2 the one before".into()),
+        },
         "search" => Asked::Search(rest.to_owned()),
         "exit" => Asked::Exit,
         "redo" => Asked::Redo,
         "rewind" => Asked::Rewind,
         "statusline" => Asked::Line(rest.to_owned()),
-        "agents" if !matches!(name, "agents" | "subagents") => Asked::Agents,
+        "tasks" => Asked::Agents,
         "agents" => Asked::Kinds,
         "steps" => Asked::Steps,
         // Its other names are the views themselves.
@@ -552,6 +570,7 @@ pub fn read(line: &str) -> Asked {
         "resume" if rest.is_empty() => Asked::Wrong("Which session? /resume and a space lists them".into()),
         "resume" => Asked::Session(SessionWish::Open(rest.to_owned())),
         "undo" => Asked::Engine(Command::PlanRewind { to_event: None }),
+        "btw" => Asked::Beside(rest.to_owned()),
         "goal" if rest.is_empty() => Asked::Goal,
         "goal" => Asked::Engine(Command::Goal { words: rest.to_owned() }),
         "loop" | "schedule" if rest.is_empty() => Asked::Planned { only_loops: builtin.name == "loop" },

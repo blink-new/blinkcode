@@ -79,7 +79,8 @@ fn more_than(lived_in: &str, empty: &str) -> Vec<String> {
         row.ends_with('s') && row.starts_with(|first: char| first.is_ascii_digit()) && !row.contains(' ')
     };
     let rows = lived_in.lines().map(str::trim);
-    let rows = rows.filter(|row| !known.contains(row) && !is_time(row) && !row.ends_with("% context"));
+    let rows =
+        rows.filter(|row| !known.contains(row) && !is_time(row) && !row.ends_with("% of context used"));
     rows.filter(|row| {
         !row.contains('$') && !row.contains('─') && !row.contains('/') || row.contains("/doctor")
     })

@@ -2,7 +2,6 @@
 
 use crate::{
     app::Prompt,
-    composer::Composer,
     format,
     look::signs::{self, Mark},
     meter::Meter,
@@ -10,6 +9,7 @@ use crate::{
     style::{SOFT, Style, TEXT, WARN},
     text::{self, Line},
     transcript::{Doing, Transcript},
+    work_list::{Row, WorkList},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,10 +42,6 @@ impl Group {
         }
     }
 }
-
-/// From this width on the list says who works, in so many cells at most.
-const WORKERS_FROM: usize = 90;
-const MOST_OF_WORKER: usize = 36;
 
 /// Which kind of agent does the work, and with which model.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -101,14 +97,6 @@ pub struct Agents {
     all: Vec<Agent>,
     /// What each has cost, for those who want to see it all the time.
     pub has_cost: bool,
-}
-
-/// The list while it is on screen.
-#[derive(Debug, Default)]
-pub struct AgentList {
-    pub filter: Composer,
-    /// The mark is on an agent, not on a row: agents that come and go don't move it.
-    pub marked: Option<String>,
 }
 
 impl Agents {
@@ -176,7 +164,7 @@ impl Agents {
     }
 
     /// The next one beside the marked one.
-    pub fn step_aside(&self, list: &mut AgentList, by: isize) {
+    pub fn step_aside(&self, list: &mut WorkList, by: isize) {
         let at = self.all.iter().position(|agent| Some(&agent.id) == list.marked.as_ref()).unwrap_or(0);
         let at = at.saturating_add_signed(by).min(self.all.len().saturating_sub(1));
         list.marked = self.all.get(at).map(|agent| agent.id.clone());
@@ -206,103 +194,38 @@ impl Agents {
         }
     }
 
-    /// The agents that fit the filter: who needs the person first, then by when they started.
-    fn listed(&self, list: &AgentList, waiting: &[String], now: u64) -> Vec<(Group, &Agent)> {
-        let wanted = search::query(&list.filter.full_text());
+    /// The agents that fit the words: who needs the person first, then by when they started. `model` gives the name that
+    /// people know a model by.
+    pub fn listed(
+        &self,
+        wanted: &str,
+        waiting: &[String],
+        model: &dyn Fn(&str) -> String,
+        now: u64,
+    ) -> Vec<Row> {
         let fits = |agent: &&Agent| {
             let silence = agent.silence(waiting, now).unwrap_or_default();
             let texts = [&agent.name, &agent.task, &agent.model, &silence];
-            wanted.is_empty() || texts.iter().any(|text| search::contains(text, &wanted))
+            wanted.is_empty() || texts.iter().any(|text| search::contains(text, wanted))
         };
-        let mut listed: Vec<_> =
-            self.all.iter().filter(fits).map(|agent| (Self::group(agent, waiting), agent)).collect();
-        listed.sort_by_key(|(group, _)| *group);
+        let row = |agent: &Agent| {
+            let group = Self::group(agent, waiting);
+            Row {
+                id: agent.id.clone(),
+                head: group.name(),
+                rank: group as u8,
+                mark: group.mark(),
+                name: text::exact(&agent.name).replace('\n', " "),
+                worker: agent.worker(model(&agent.model)).in_words(),
+                last: agent.did_last(waiting, now),
+                took: agent.time(waiting, now),
+                spent: self.has_cost.then(|| agent.meter.spent.text()),
+            }
+        };
+        let mut listed: Vec<Row> = self.all.iter().filter(fits).map(row).collect();
+        listed.sort_by_key(|row| row.rank);
         listed
     }
-
-    /// Move the mark by rows, or put it on the first agent when it has none.
-    pub fn step(&self, list: &mut AgentList, waiting: &[String], by: isize, now: u64) {
-        let listed = self.listed(list, waiting, now);
-        let at = list.marked.as_ref().and_then(|id| listed.iter().position(|(_, agent)| agent.id == *id));
-        let at = at.map_or(0, |at| at.saturating_add_signed(by).min(listed.len().saturating_sub(1)));
-        list.marked = listed.get(at).map(|(_, agent)| agent.id.clone());
-    }
-
-    /// `model` gives the name that people know a model by.
-    pub fn rows(
-        &self,
-        list: &AgentList,
-        waiting: &[String],
-        model: &dyn Fn(&str) -> String,
-        (width, height): (usize, usize),
-        now: u64,
-    ) -> Rows {
-        let listed = self.listed(list, waiting, now);
-        // Who works there has a column of its own where there is room for it.
-        let has_workers = width >= WORKERS_FROM;
-        let worker = |agent: &Agent| agent.worker(model(&agent.model)).in_words();
-        let named: Vec<String> =
-            listed.iter().filter(|_| has_workers).map(|(_, agent)| worker(agent)).collect();
-        let workers = named.iter().map(|worker| text::width(worker)).max().unwrap_or(0).min(MOST_OF_WORKER);
-        let longest = listed.iter().map(|(_, agent)| text::width(&agent.name)).max().unwrap_or(0);
-        let names = longest.clamp(10, (width / 3).saturating_sub(2).max(10));
-        let mut rows = vec![self.totals(waiting), Line::default()];
-        // A row, the agent on it, and its mark.
-        type Row<'a> = (Line, Option<&'a Agent>, Option<(&'static str, Style)>);
-        let mut body: Vec<Row<'_>> = Vec::new();
-        let mut last = None;
-        for (at, (group, agent)) in listed.iter().enumerate() {
-            if last != Some(*group) {
-                if last.is_some() {
-                    body.push((Line::default(), None, None));
-                }
-                body.push((Line::new(group.name(), SOFT), None, None));
-                last = Some(*group);
-            }
-            body.push((
-                agent.line(
-                    waiting,
-                    (names, workers, named.get(at).map_or("", String::as_str)),
-                    (width, self.has_cost),
-                    now,
-                ),
-                Some(agent),
-                Some(group.mark()),
-            ));
-        }
-        if listed.is_empty() {
-            body.push((Line::new("No agent fits", SOFT), None, None));
-        }
-        let marked = body
-            .iter()
-            .position(|(_, agent, _)| agent.is_some_and(|agent| Some(&agent.id) == list.marked.as_ref()));
-        let room = height.saturating_sub(rows.len()).max(1);
-        // The mark stays in the middle third, so that what comes next can be seen.
-        let last_start = body.len().saturating_sub(room);
-        let skipped = marked.map_or(0, |at| at.saturating_sub(room / 2)).min(last_start);
-        let above = rows.len();
-        let (mut marks, mut agents) = (Vec::new(), Vec::new());
-        for (at, (line, agent, mark)) in body.into_iter().enumerate().skip(skipped).take(room) {
-            if let Some(mark) = mark {
-                marks.push((above + at - skipped, mark));
-            }
-            if let Some(agent) = agent {
-                agents.push((above + at - skipped, agent.id.clone()));
-            }
-            rows.push(line);
-        }
-        Rows { rows, marks, agents, marked: marked.and_then(|at| Some(at.checked_sub(skipped)? + above)) }
-    }
-}
-
-#[derive(Debug, Default)]
-pub struct Rows {
-    pub rows: Vec<Line>,
-    /// The state of the agent on a row.
-    pub marks: Vec<(usize, (&'static str, Style))>,
-    pub marked: Option<usize>,
-    /// The agent on a row.
-    pub agents: Vec<(usize, String)>,
 }
 
 impl Agent {
@@ -356,33 +279,8 @@ impl Agent {
         }
     }
 
-    /// Name, what it does or did, and how long.
-    /// `names` and `workers` are as wide as the longest of the list, as far as there is room.
-    fn line(
-        &self,
-        waiting: &[String],
-        (names, workers, worker): (usize, usize, &str),
-        (width, has_cost): (usize, bool),
-        now: u64,
-    ) -> Line {
-        let took = self.time(waiting, now);
-        let right = if width < 40 || !has_cost {
-            format!("{:>7}", format::elapsed(took))
-        } else {
-            format!("{:>7}  {:>7}", format::elapsed(took), self.meter.spent.text())
-        };
-        let name = if width < 40 { width.saturating_sub(right.len()) } else { names };
-        let mut line = Line::new(&text::shorten(&text::exact(&self.name).replace('\n', " "), name), TEXT);
-        if width < 40 {
-            line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
-            line.push(&right, SOFT);
-            return line;
-        }
-        line.push(&" ".repeat((names + 2).saturating_sub(line.width()).max(1)), TEXT);
-        if workers > 0 {
-            line.push(&text::shorten(worker, workers), SOFT);
-            line.push(&" ".repeat((names + workers + 4).saturating_sub(line.width()).max(1)), TEXT);
-        }
+    /// What it does, or what it said at its end.
+    fn did_last(&self, waiting: &[String], now: u64) -> (String, Style) {
         let silence = self.silence(waiting, now);
         let style = if silence.is_some() { WARN } else { SOFT };
         let what = match (&self.ended, silence) {
@@ -394,11 +292,7 @@ impl Agent {
             }
             _ => self.task.clone(),
         };
-        let room = width.saturating_sub(line.width() + right.len() + 1);
-        line.push(&text::shorten(&text::prose(what.trim()).replace('\n', " "), room), style);
-        line.push(&" ".repeat(width.saturating_sub(line.width() + right.len())), TEXT);
-        line.push(&right, SOFT);
-        line
+        (text::prose(what.trim()).replace('\n', " "), style)
     }
 }
 
@@ -419,39 +313,13 @@ mod tests {
         agents
     }
 
-    /// TUI-321, TUI-322
     #[test]
-    fn the_mark_stays_on_its_agent() {
+    fn who_needs_the_person_comes_first() {
         let mut agents = agents(5);
-        let mut list = AgentList::default();
-        agents.step(&mut list, &[], 0, 0);
-        agents.step(&mut list, &[], 1, 0);
-        assert_eq!(list.marked.as_deref(), Some("a2"));
         agents.add(Agent::new("new".into(), "new".into(), "m".into(), "t".into(), 5));
-        let waiting = ["new".to_owned()];
-        assert_eq!(list.marked.as_deref(), Some("a2"));
-        let rows = agents.rows(&list, &waiting, &str::to_owned, (80, 20), 60_000);
-        assert!(rows.rows[3].text.starts_with("new"), "who needs the person comes first");
-        assert!(rows.rows[rows.marked.unwrap()].text.starts_with("agent 2"));
-        list.filter.type_text("zzz");
-        agents.step(&mut list, &waiting, 1, 0);
-        assert_eq!(list.marked, None);
-        assert_eq!(agents.rows(&list, &waiting, &str::to_owned, (80, 20), 0).rows.len(), 3);
-    }
-
-    #[test]
-    fn two_hundred_agents_fit_any_screen() {
-        let agents = agents(200);
-        for (width, height) in [(100, 40), (40, 10), (20, 5)] {
-            let mut list = AgentList::default();
-            agents.step(&mut list, &[], 0, 0);
-            for _ in 0..199 {
-                let rows = agents.rows(&list, &[], &str::to_owned, (width, height), 60_000);
-                assert!(rows.rows.len() <= height && rows.marked.is_some());
-                assert!(rows.rows.iter().skip(1).all(|row| row.width() <= width), "{width}x{height}");
-                agents.step(&mut list, &[], 1, 0);
-            }
-            assert_eq!(list.marked.as_deref(), Some("a198"));
-        }
+        let listed = |wanted: &str| agents.listed(wanted, &["new".to_owned()], &str::to_owned, 60_000);
+        let names: Vec<String> = listed("").into_iter().map(|row| row.name).collect();
+        assert_eq!(names, ["new", "agent 1", "agent 2", "agent 4", "agent 3", "agent 0"]);
+        assert_eq!(listed("zzz").len(), 0);
     }
 }

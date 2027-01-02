@@ -92,8 +92,6 @@ async fn a_plan_stays_to_be_read_whatever_was_said_to_it() {
     terminal.wait_for("2. Rename it everywhere.").unwrap();
     takes_a_yes(&terminal);
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("What should be different?").unwrap();
-    terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Stopped after").unwrap();
     turn_ends(&terminal);
     let screen = terminal.screen();
@@ -172,11 +170,9 @@ async fn a_long_plan_needs_to_be_read_and_esc_approves_nothing() {
     takes_a_yes(&terminal);
 
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("What should be different?").unwrap();
-    assert_eq!(stage.asked().len(), 1);
-    terminal.press(Key::Escape).unwrap();
     terminal.wait_for("Plan mode is still on").unwrap();
     turn_ends(&terminal);
+    assert_eq!(stage.asked().len(), 1);
     assert!(terminal.screen().contains("Plan mode"), "{}", terminal.screen());
     // A small window has no room to say that it works, and leaving waits for the end of that.
     terminal.resize(40, 100).unwrap();

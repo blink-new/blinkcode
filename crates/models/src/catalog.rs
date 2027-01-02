@@ -111,6 +111,8 @@ impl ModelInfo {
             "moderation",
             "moderations",
             "rerank",
+            "realtime",
+            "extraction",
         ];
         if id.is_empty() || kind.is_some_and(|kind| other.contains(&kind)) {
             return None;

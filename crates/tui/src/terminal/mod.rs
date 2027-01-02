@@ -15,6 +15,7 @@ mod saver;
 mod unix;
 #[cfg(windows)]
 mod windows;
+mod writes;
 
 use std::{
     collections::VecDeque,
@@ -45,6 +46,7 @@ pub(crate) use system::columns;
 use unix as system;
 #[cfg(windows)]
 use windows as system;
+use writes::WRITES;
 
 pub use system::window;
 
@@ -296,6 +298,8 @@ fn restore_after_a_panic() {
             if std::env::var("BLINKCODE_TEST_BREAKS").is_ok_and(|asked| asked.contains("giving-back")) {
                 panic!("broken on purpose");
             }
+            // Another thread can be drawing.
+            WRITES.end();
             system::restore();
             before(info);
             if was_active {
@@ -387,9 +391,8 @@ impl Asked {
     }
 }
 
-/// So long the terminal's own scrollback waits for an answer: from a terminal that answers, also over a slow
-/// line, and from one that may never do it.
-const PATIENCE_INLINE: (Duration, Duration) = (Duration::from_secs(1), Duration::from_millis(300));
+/// So long the terminal's own scrollback waits for an answer from a terminal that answers, also over a slow line.
+const PATIENCE_INLINE: Duration = Duration::from_secs(1);
 /// An answer that hasn't come by then is lost.
 const LOST: Duration = Duration::from_secs(5);
 
@@ -532,6 +535,13 @@ impl Window<'_> {
                             inbox.system(Message::Output { call, read });
                         });
                     }
+                    Effect::ReadEnds { files, most } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || {
+                            let read = files.into_iter().map(|(id, file)| (id, host.end_of(&file, most)));
+                            inbox.system(Message::Ends(read.collect()));
+                        });
+                    }
                     Effect::Changes(since) => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -640,8 +650,20 @@ impl Window<'_> {
                         });
                     }
                     Effect::Usage { days } => {
+                        // It is in memory, and stands in the first frame of the page.
+                        if let Some(known) = self.host.known_usage().filter(|_| days) {
+                            app.knew_usage(known);
+                        }
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
+                    Effect::Favorite { model, is_on } => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        self.saver.add(move || {
+                            if let Err(why) = host.favorite(&model, is_on) {
+                                inbox.say(why);
+                            }
+                        });
                     }
                     Effect::Changelog => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
@@ -711,6 +733,10 @@ impl Window<'_> {
                         thread::spawn(move || inbox.system(Message::LookedAgain(host.look_again())));
                     }
                     Effect::AcceptPayer => self.host.accept_payer(),
+                    Effect::Debug => {
+                        let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
+                        thread::spawn(move || inbox.say(host.debug().unwrap_or_else(|why| why)));
+                    }
                     Effect::SignOut => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
@@ -865,6 +891,7 @@ impl Window<'_> {
                 Message::Branch(branch) => {
                     self.is_dirty |= app.set_branch(branch);
                 }
+                Message::WorkMayBeNew => app.work_may_be_new(),
                 Message::Work(files, more) => {
                     self.is_dirty |= app.set_work(files, more);
                 }
@@ -940,6 +967,10 @@ impl Window<'_> {
                     app.output_is_read(&call, read);
                     self.is_dirty = true;
                 }
+                Message::Ends(ends) => {
+                    app.ends_are_read(ends);
+                    self.is_dirty = true;
+                }
                 Message::Usage(news) => {
                     app.learn_usage(news);
                     self.is_dirty = true;
@@ -1010,6 +1041,10 @@ impl Window<'_> {
                 }
                 Message::Said(text) => {
                     app.say(&text);
+                    self.is_dirty = true;
+                }
+                Message::SaidOnce(text) => {
+                    app.say_once(&text);
                     self.is_dirty = true;
                 }
                 Message::Dropped { whose, text, files } => {
@@ -1104,9 +1139,10 @@ impl Window<'_> {
             place
         };
         self.parser.expects_answers = true;
-        out.extend_from_slice(format!("\x1b[{};{}H", place.0 + 1, place.1 + 1).as_bytes());
+        // And back to where it was, which nobody may know.
+        out.extend_from_slice(format!("\x1b7\x1b[{};{}H", place.0 + 1, place.1 + 1).as_bytes());
         out.extend_from_slice(inline::QUESTION);
-        self.screen.return_cursor(self.inline.as_ref().map_or(0, Inline::first), out);
+        out.extend_from_slice(b"\x1b8");
     }
 
     /// The terminal has said where the cursor is.
@@ -1122,7 +1158,7 @@ impl Window<'_> {
             self.answers = true;
             // Answers come in the order of the questions. A smaller window can have moved the place of one.
             if let Some(Asked { what: What::Top, .. }) = self.asked.pop_front() {
-                inline.cursor(place.0, &self.screen);
+                inline.cursor(place.0, &mut self.screen);
             }
         } else {
             // Some answer the same whatever the place is.
@@ -1131,13 +1167,12 @@ impl Window<'_> {
         self.parser.expects_answers = !self.asked.is_empty();
     }
 
-    /// The terminal's own scrollback: the window has another size, and nobody has said yet where the text
-    /// has moved to. Whatever is drawn before that stands in the wrong place.
+    /// The terminal's own scrollback: nobody has said yet where the part that changes stands, and the answer may
+    /// come any moment. Without it a frame has to write all of that part.
     fn is_place_unknown(&mut self, size: (usize, usize)) -> bool {
         let Some(inline) = &mut self.inline else { return false };
-        let is_new = inline.has_new_size(size);
-        let patience = if self.answers { PATIENCE_INLINE.0 } else { PATIENCE_INLINE.1 };
-        let is_waiting = inline.is_waiting(patience);
+        let is_new = inline.has_new_size(size, &self.screen);
+        let is_waiting = inline.is_waiting(if self.answers { PATIENCE_INLINE } else { PATIENCE });
         if is_new || !is_waiting {
             let tops = self.asked.iter_mut().filter(|asked| matches!(asked.what, What::Top));
             tops.for_each(|asked| asked.what = What::Late);
@@ -1337,6 +1372,12 @@ impl Window<'_> {
                 app.draw(&mut self.screen);
                 self.screen.flush(&self.theme, self.abilities, &mut frame);
             }
+        }
+        // One question at a time. What was drawn since has made the answer to an older one worthless.
+        let is_open = self.asked.iter().any(|asked| !matches!(asked.what, What::Proof(..)));
+        if !is_open && self.inline.as_mut().is_some_and(Inline::asks_again) {
+            self.ask_where_it_stands();
+            frame.append(&mut self.codes);
         }
         self.is_dirty = false;
         self.drawn_at = Some(Instant::now());

@@ -22,7 +22,10 @@ use crate::{
     changes::Changed,
     diff::Diff,
     find, format,
-    look::rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, LIVE_PREVIEW, OWN_PREVIEW},
+    look::{
+        rows::{self, DIFF_PREVIEW, FOLDED_PREVIEW, LIVE_PREVIEW, OWN_PREVIEW},
+        start::Drawn,
+    },
     markdown::Document,
     own_folder::without_cd,
     printed::{Hidden, Printed},
@@ -113,6 +116,10 @@ pub struct Transcript {
     pub hides_mark: bool,
     /// The begin of a last line that may become one.
     held: String,
+    /// What stands before the first item, in the place of blank rows.
+    opening: Vec<Drawn>,
+    /// Stands for what the opening was made of.
+    opening_of: u64,
 }
 
 /// How an item was before a search opened it.
@@ -286,6 +293,8 @@ pub struct Tool {
     pub is_declined: bool,
     /// It shows something to the person and waits. This is what came of that until now.
     pub answer: Option<&'static str>,
+    /// Since when the person is asked something on its behalf, such as whether its server may be used.
+    rests: Option<u64>,
     /// The person's choice; without one, changes and failures are open.
     pub open: Option<bool>,
     /// What is left of a change when its turn is over.
@@ -297,6 +306,19 @@ pub struct Tool {
     pub is_long: bool,
     /// Of a call that started an agent: who works there.
     pub worker: Option<Worker>,
+    /// All of a command that has more than one line.
+    pub script: Option<String>,
+    /// Nobody could make a call of it, so it never ran.
+    pub no_call: Option<NoCall>,
+}
+
+/// What came of a call whose form was wrong. That is between the model and us as long as it goes well in the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoCall {
+    /// The model mostly sends it again at once.
+    TriesAgain,
+    /// It did, so the one before has nothing to say.
+    Settled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -343,6 +365,8 @@ pub struct Row<'a> {
     pub row: usize,
     /// Where `/undo` stands, while a click on it takes something back.
     pub undo: Option<std::ops::Range<usize>>,
+    /// Of the start, which has its own edge and is no part of an item.
+    pub opening: Option<&'a Drawn>,
     pub moment: Option<Moment>,
 }
 
@@ -369,6 +393,20 @@ pub const MOMENT_MS: u64 = 600;
 impl Transcript {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// What the conversation begins with. It scrolls away with it. `made_of` is another number when it would be other
+    /// rows, see [`Self::opens_with`].
+    pub fn set_opening(&mut self, made_of: u64, opening: Vec<Drawn>) {
+        (self.opening_of, self.opening) = (made_of, opening);
+    }
+
+    pub fn opens_with(&self, made_of: u64) -> bool {
+        self.opening_of == made_of
+    }
+
+    pub fn opening(&self) -> &[Drawn] {
+        &self.opening
     }
 
     /// Nothing was said yet. What the program has to say about the start doesn't count.
@@ -406,7 +444,7 @@ impl Transcript {
         self.view = view;
         for item in &mut self.items {
             (item.rows, item.is_hidden, item.calls) = (None, false, None);
-            item.hide_thought(view);
+            item.hide_aside(view);
         }
         if let Some(anchor) = &mut self.anchor {
             anchor.row = 0;
@@ -641,6 +679,18 @@ impl Transcript {
         Some(at)
     }
 
+    /// The person is asked something, or has answered. When the agent didn't ask by a call of its own, one of those that
+    /// run waits for it. Commands and agents go on by themselves.
+    pub fn asks_for_a_call(&mut self, is_open: bool, now: u64) {
+        for item in &mut self.items {
+            if let Body::Tool(tool) = &mut item.body
+                && tool.rest(is_open, now)
+            {
+                item.rows = None;
+            }
+        }
+    }
+
     /// The person said something to a plan, or nothing. The whole of it stays, above the call that showed it, also
     /// where only prompts and results are shown.
     pub fn plan_answered(&mut self, plan: &str, approved: bool) {
@@ -669,7 +719,7 @@ impl Transcript {
         }
         self.push(Body::Thinking { text: text.to_owned(), since: now, took: None, open: None });
         let view = self.view;
-        self.live().iter_mut().for_each(|item| item.hide_thought(view));
+        self.live().iter_mut().for_each(|item| item.hide_aside(view));
     }
 
     /// The last sentence of what the model thinks right now. The row that says what goes on has it, so it has none in
@@ -698,7 +748,7 @@ impl Transcript {
             if let Body::Thinking { since, took: took @ None, .. } = &mut item.body {
                 *took = Some(now.saturating_sub(*since));
                 item.rows = None;
-                item.hide_thought(view);
+                item.hide_aside(view);
             }
         }
     }
@@ -814,7 +864,7 @@ impl Transcript {
                     settled.push(item.unwrap_or_else(|| {
                         let (text, took) = (text.clone(), Some(0));
                         let mut item = Item::new(seq, Body::Thinking { text, since: now, took, open: None });
-                        item.hide_thought(self.view);
+                        item.hide_aside(self.view);
                         item.rest = rest(at);
                         item
                     }));
@@ -838,8 +888,10 @@ impl Transcript {
         let mut tool = self.new_tool(call, title);
         if let Access::Execute { command, .. } = access {
             tool.object = one_line(without_cd(command, &self.folder));
+            tool.script = script_of(without_cd(command, &self.folder));
         }
         tool.state = State::Running { since: now };
+        self.was_sent_again(&tool.verb, &call.id);
         let body = Body::Tool(Box::new(tool));
         match self.open_tool(&call.id) {
             Some(item) => (item.body, item.rows) = (body, None),
@@ -885,11 +937,14 @@ impl Transcript {
             refused: None,
             is_declined: false,
             answer: None,
+            rests: None,
             open: None,
             fold: Fold::Not,
             is_own: true,
             is_long: true,
             worker: None,
+            script: script_of(command),
+            no_call: None,
         })));
     }
 
@@ -963,10 +1018,77 @@ impl Transcript {
             let before = tool.detail.size();
             tool.finish(result, ms, display);
             let after = tool.detail.size();
+            let done = (tool.state == State::Done && matches!(tool.detail, Detail::Diff(_)))
+                .then(|| (tool.verb.clone(), tool.object.clone()));
+            let again = tool.no_call.map(|_| tool.verb.clone());
             item.rows = None;
             self.output.0 = (self.output.0 + after).saturating_sub(before);
+            if let Some((verb, file)) = done {
+                self.was_tried_again(&verb, &file);
+            }
+            if let Some(verb) = again {
+                self.was_sent_again(&verb, call_id);
+            }
         }
         self.forget_old_output();
+    }
+
+    /// A change that didn't fit and then did is no fault any more, so the first try isn't red and folds.
+    fn was_tried_again(&mut self, verb: &str, file: &str) {
+        let of_this_turn =
+            self.items.iter_mut().rev().take_while(|item| !matches!(item.body, Body::Prompt { .. }));
+        for item in of_this_turn {
+            if let Body::Tool(tool) = &mut item.body
+                && tool.state == State::Failed
+                && (&*tool.verb, &*tool.object) == (verb, file)
+                && tool.refused.is_none()
+            {
+                (tool.state, tool.result, item.rows) = (State::Done, Line::new("tried again", SOFT), None);
+            }
+        }
+    }
+
+    fn calls_without_a_form(&mut self) -> impl Iterator<Item = &mut Item> {
+        let of_this_turn =
+            self.items.iter_mut().rev().take_while(|item| !matches!(item.body, Body::Prompt { .. }));
+        of_this_turn
+            .filter(|item| matches!(&item.body, Body::Tool(tool) if tool.no_call == Some(NoCall::TriesAgain)))
+    }
+
+    /// A call whose form was wrong has one row at most, and none once the next one runs.
+    fn was_sent_again(&mut self, verb: &str, id: &str) {
+        let view = self.view;
+        for item in self.calls_without_a_form() {
+            // Under a name that there isn't, any other call is the next try.
+            if let Body::Tool(tool) = &mut item.body
+                && tool.call_id != id
+                && (tool.verb == verb || tool.verb == "Use")
+            {
+                (tool.no_call, item.rows) = (Some(NoCall::Settled), None);
+                item.hide_aside(view);
+            }
+        }
+    }
+
+    /// The turn is over, and what was never sent again did fail. Whoever stopped it knows why it isn't there.
+    pub fn settle_calls(&mut self, was_stopped: bool) {
+        let view = self.view;
+        for item in self.calls_without_a_form() {
+            let Body::Tool(tool) = &mut item.body else { continue };
+            tool.no_call = was_stopped.then_some(NoCall::Settled);
+            if !was_stopped {
+                let is_question = tool.verb == "Ask";
+                if is_question {
+                    tool.object = "The question".to_owned();
+                }
+                let what = if is_question { "couldn't be asked" } else { "couldn't be run" };
+                // What the model read about it is for who looks.
+                (tool.state, tool.open) = (State::Failed, Some(false));
+                tool.result = Line::new(what, BAD);
+            }
+            item.rows = None;
+            item.hide_aside(view);
+        }
     }
 
     /// The file of an output isn't there any more, so its row promises less.
@@ -1068,6 +1190,11 @@ impl Transcript {
         if from.item < self.printed { Anchor { item: self.printed, row: 0 } } else { from }
     }
 
+    /// Its beginning is in the scrollback.
+    pub fn is_partly_printed(&self) -> bool {
+        self.printed > 0
+    }
+
     /// The rows of what will not change any more and isn't in the scrollback yet. With `is_over`
     /// that is everything.
     pub fn take_settled(&mut self, width: usize, works: bool, is_over: bool) -> Vec<Row<'_>> {
@@ -1103,7 +1230,9 @@ impl Transcript {
             let skip = if index == first.item { first.row } else { 0 };
             let gap = self.gap_before(index);
             for row in skip..gap {
-                rows.push(Row { row, line: &BLANK, since: None, item: index, undo: None, moment: None });
+                let opening = self.opening.get(row).filter(|_| self.before(index).is_none());
+                let line = opening.map_or(&BLANK, |drawn| &drawn.line);
+                rows.push(Row { row, line, opening, since: None, item: index, undo: None, moment: None });
             }
             let item = &self.items[index];
             let since = item.running_since();
@@ -1119,6 +1248,7 @@ impl Transcript {
                     since: since.filter(|_| at == 0),
                     item: index,
                     undo: if offers_undo { undo(line) } else { None },
+                    opening: None,
                     moment: item.moment().filter(|_| at == 0),
                 });
             }
@@ -1317,34 +1447,6 @@ impl Transcript {
         let Body::Prompt { text, .. } = &self.items[from].body else { return None };
         let parts = self.items[from + 1..item].iter().filter(|item| !item.is_hidden).count();
         Some((text::prose(text.trim()).replace('\n', " "), parts))
-    }
-
-    /// What the turn that goes on has changed so far, or else the last one that changed something.
-    pub fn changed(&self, works: bool) -> Option<FileCount> {
-        let mut files = Vec::new();
-        let now = self.items.iter().rev().take_while(|item| works && !item.body.is_prompt());
-        for item in now {
-            if let Body::Tool(tool) = &item.body
-                && let Detail::Diff(diff) = &tool.detail
-                && tool.state == State::Done
-                && !files.contains(&&diff.path)
-            {
-                files.push(&diff.path);
-            }
-        }
-        if !files.is_empty() {
-            return Some(FileCount { changed: files.len() as u64, ..FileCount::default() });
-        }
-        self.items.iter().rev().find_map(|item| item.body.files())
-    }
-
-    /// The head of the window says what the last turn changed, or it can't.
-    pub fn set_head(&mut self, has_head: bool) {
-        // Only the last one is told, and the one before may have been.
-        let receipts = self.items.iter_mut().rev().filter(|item| item.body.files().is_some());
-        for (item, tells) in receipts.zip([has_head, false]) {
-            item.tell(if tells { Told::Above } else { Told::Here });
-        }
     }
 
     /// The last thing is the receipt of a turn that changed files.
@@ -1739,9 +1841,9 @@ impl Transcript {
         }
     }
 
-    /// The last answer with text, and whether it is complete.
-    pub fn last_answer(&self) -> Option<(String, bool)> {
-        self.items.iter().enumerate().rev().find_map(|(index, item)| match &item.body {
+    /// The answers with text from the last one back, and whether each is complete.
+    pub fn answers(&self) -> impl Iterator<Item = (String, bool)> {
+        self.items.iter().enumerate().rev().filter_map(|(index, item)| match &item.body {
             Body::Answer(document) if !document.source().trim().is_empty() => {
                 Some((item.words().into_owned(), index < self.live_from))
             }
@@ -1841,7 +1943,9 @@ impl Transcript {
         if self.items[index].is_hidden {
             return 0;
         }
-        let Some(before) = self.before(index).map(|index| &self.items[index]) else { return 0 };
+        let Some(before) = self.before(index).map(|index| &self.items[index]) else {
+            return self.opening.len();
+        };
         let height = before.rows.as_ref().map_or(0, |(_, rows)| rows.len());
         rows::gap(&before.body, height, &self.items[index].body)
     }
@@ -1912,9 +2016,15 @@ impl Item {
         self.rest.as_ref().map_or(Cow::Borrowed(words), |rest| Cow::Owned(rest.words(self.seq, words)))
     }
 
-    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it.
-    fn hide_thought(&mut self, view: View) {
-        self.is_hidden |= view == View::Normal && matches!(self.body, Body::Thinking { .. });
+    /// The usual view has no row for what was thought. While it is thought, the row that says what goes on has it. Nor
+    /// has it one for a call that the model has sent again.
+    fn hide_aside(&mut self, view: View) {
+        let is_aside = match &self.body {
+            Body::Thinking { .. } => true,
+            Body::Tool(tool) => tool.no_call == Some(NoCall::Settled),
+            _ => false,
+        };
+        self.is_hidden |= view == View::Normal && is_aside;
     }
 
     /// Lay out if needed, with `all` there is to see; returns the height.
@@ -2076,20 +2186,38 @@ impl Tool {
             refused: None,
             is_declined: false,
             answer: None,
+            rests: None,
             open: None,
             fold: Fold::Not,
             is_own: false,
             is_long: false,
             worker: None,
+            script: None,
+            no_call: None,
         }
     }
 
     /// Since when it has been working. While it waits for the person it isn't.
     pub fn clock(&self) -> Option<u64> {
         match self.state {
-            State::Running { since } if self.answer.is_none() => Some(since),
+            State::Running { since } if self.answer.is_none() && self.rests.is_none() => Some(since),
             _ => None,
         }
+    }
+
+    /// Its clock stands still until the answer, and goes on from there. Tells whether anything has changed.
+    fn rest(&mut self, is_open: bool, now: u64) -> bool {
+        let State::Running { since } = &mut self.state else { return false };
+        let may_ask = !self.is_own && !matches!(&*self.verb, "Run" | "Agent" | "Ask" | "Plan");
+        match self.rests {
+            None if is_open && may_ask => self.rests = Some(now),
+            Some(at) if !is_open => {
+                *since += now.saturating_sub(at);
+                self.rests = None;
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn is_running(&self) -> bool {
@@ -2168,7 +2296,12 @@ impl Tool {
                 };
         }
         let answer = self.answer.or((self.is_declined && result.is_error).then_some("declined"));
-        if let Some(answer) = answer {
+        if display.and_then(|display| display.get("never_ran")).is_some_and(|never| never == true) {
+            let what = if self.verb == "Ask" { "asking again" } else { "trying again" };
+            (self.state, self.result) = (State::Done, Line::new(what, SOFT));
+            (self.no_call, self.detail) =
+                (Some(NoCall::TriesAgain), Detail::Output(Printed::message(&output)));
+        } else if let Some(answer) = answer {
             (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.
             let words = output.split_once("They said: ").filter(|_| result.is_error).map(|(_, words)| words);
@@ -2225,6 +2358,15 @@ pub fn end_of(text: &str, most: usize) -> &str {
     &text[from.unwrap_or(0)..]
 }
 
+/// A command longer than this is in the session's file.
+const LONGEST_SCRIPT: usize = 64 * 1024;
+
+/// The command, when its first line isn't all of it.
+fn script_of(command: &str) -> Option<String> {
+    let command = command.trim();
+    (command.contains('\n') && command.len() <= LONGEST_SCRIPT).then(|| command.to_owned())
+}
+
 pub fn one_line(text: &str) -> String {
     let text = text::exact(text.trim());
     match text.split_once('\n') {
@@ -2255,11 +2397,14 @@ pub fn changes(files: Vec<Changed>) -> (String, Vec<Tool>) {
         refused: None,
         is_declined: false,
         answer: None,
+        rests: None,
         open: Some(is_open),
         fold: Fold::Not,
         is_own: false,
         is_long: false,
         worker: None,
+        script: None,
+        no_call: None,
     };
     (format!("{count}, +{added} −{removed}"), files.into_iter().map(row).collect())
 }

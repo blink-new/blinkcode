@@ -322,12 +322,12 @@ impl Hall {
         let (cols, rows) = self.system.size();
         let mut out = Vec::new();
         if self.kind == Kind::Inline {
-            out.extend(self.erased());
+            out.extend(self.back_to_top());
             let height = self.connect.height(cols, rows);
             self.screen = Screen::new(cols, height);
             self.connect.draw(&mut self.screen);
             out.extend_from_slice(b"\x1b[?25l");
-            self.screen.print(0, &self.theme, self.abilities, &mut out);
+            self.screen.print(0, true, &self.theme, self.abilities, &mut out);
             self.printed = height;
         } else {
             self.screen.resize(cols, rows);
@@ -340,10 +340,13 @@ impl Hall {
 
     /// Takes what stands in the scrollback away again.
     fn erased(&self) -> Vec<u8> {
+        if self.printed == 0 { Vec::new() } else { [&self.back_to_top(), &b"\x1b[0m\x1b[J"[..]].concat() }
+    }
+
+    fn back_to_top(&self) -> Vec<u8> {
         match self.printed {
-            0 => Vec::new(),
-            1 => b"\r\x1b[0m\x1b[J".to_vec(),
-            rows => format!("\x1b[{}A\r\x1b[0m\x1b[J", rows - 1).into_bytes(),
+            0 | 1 => b"\r".to_vec(),
+            rows => format!("\x1b[{}A\r", rows - 1).into_bytes(),
         }
     }
 }

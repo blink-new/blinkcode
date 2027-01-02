@@ -20,7 +20,7 @@ Measured on the release build, in CI, against a scripted model on the same machi
 | First page of 50,000 saved sessions | 20 ms (same) |
 | Search in them, by title and text | 100 ms (same) |
 | See what the open sessions do: the first look, and one after ten of them wrote | 250 ms, 50 ms (same) |
-| The list of 50,000 sessions inside the program | 300 ms ([load.rs](../crates/cli/tests/load.rs)) |
+| The list of 50,000 sessions inside the program, right after the start and with two processors | 300 ms ([load.rs](../crates/cli/tests/load.rs)) |
 | Open a session of 100,000 events and 1 GB of output in the program, until its last answer is on the screen | 1.5 s, one page 100 ms, 200 MB of memory (same) |
 | The same with 190 MB of long texts: what was pasted, answered and thought, and what other agents wrote | 1 s, 200 MB of memory (same) |
 | Find the sessions other agents have of a project, among 5,000 | 500 ms (same) |

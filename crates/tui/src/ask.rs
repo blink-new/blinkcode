@@ -230,7 +230,13 @@ impl Ask {
         parts.join(", ")
     }
 
-    pub fn rows(&mut self, width: usize, height: usize, armed: bool, keyboard: Keyboard) -> Panel {
+    pub fn rows(
+        &mut self,
+        width: usize,
+        height: usize,
+        (armed, esc): (bool, &str),
+        keyboard: Keyboard,
+    ) -> Panel {
         let mut areas = Vec::new();
         let mut head = Vec::new();
         if self.is_form() {
@@ -292,9 +298,9 @@ impl Ask {
         let waits = self.is_last_page() && self.mark() == self.questions.len() && !self.may_send;
         let enter =
             if self.is_last_page() && self.mark() == self.questions.len() { "send" } else { "choose" };
-        choices::end(
+        let keys_at = choices::end(
             &mut rows,
-            keyboard.keys((enter, "no answer"), choices::LATER, armed && !waits, width),
+            keyboard.keys((enter, esc), choices::LATER, armed && !waits, width),
             height,
         );
         let place = |row: usize| row.checked_sub(skipped).map(|row| row + above);
@@ -303,7 +309,7 @@ impl Ask {
             mark: (armed && !waits).then(|| place(marked)).flatten(),
             cursor: cursor.and_then(|(col, row)| Some((col, place(row)?))),
             areas,
-            keys_at: None,
+            keys_at,
         }
     }
 
@@ -488,7 +494,7 @@ mod tests {
     }
 
     fn shown(ask: &mut Ask, width: usize, height: usize) -> String {
-        ask.rows(width, height, true, Keyboard::Question)
+        ask.rows(width, height, (true, "stop"), Keyboard::Question)
             .rows
             .iter()
             .map(|row| format!("{}\n", row.text))
@@ -549,7 +555,7 @@ mod tests {
                 ask.may_send = true;
                 press(&mut ask, &[Code::Up; 4]);
                 for row in 0..=4 {
-                    let panel = ask.rows(width, height, true, Keyboard::Question);
+                    let panel = ask.rows(width, height, (true, "stop"), Keyboard::Question);
                     assert!(panel.rows.len() <= height, "{width}x{height}: {}", panel.rows.len());
                     assert!(panel.rows.iter().all(|line| line.width() <= width), "{width}x{height}");
                     let mark = panel.mark.unwrap();
@@ -590,7 +596,7 @@ mod tests {
         let labels: Vec<&str> = long.iter().map(String::as_str).collect();
         let mut ask = Ask::new("q".into(), None, vec![question(&labels, false)]);
         for number in 0..20 {
-            let panel = ask.rows(76, 20, true, Keyboard::Question);
+            let panel = ask.rows(76, 20, (true, "stop"), Keyboard::Question);
             let text: String = panel.rows.iter().map(|row| format!("{}\n", row.text)).collect();
             assert!(panel.rows.len() <= 20 && text.contains(&format!("choice {number} ")), "{text}");
             assert!(text.contains(&format!("end{number}.")), "{text}");

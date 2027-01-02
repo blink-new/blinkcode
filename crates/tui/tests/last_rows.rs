@@ -41,6 +41,39 @@ fn the_persons_own_lines_and_ours_never_share_a_row() {
     }
 }
 
+/// The first answer is there, and with it how full the conversation is: 5% of it.
+fn answered(person: &mut Person) {
+    let usage = json!({"input": 4_900, "cache_read": 0, "cache_write": 0, "output": 0, "reasoning": 0});
+    let model = "deepseek/deepseek-v4.1-flash";
+    let event = json!({"type": "usage_updated", "model": model, "context_window": 100_000, "usage": usage});
+    person.sees(None, event);
+}
+
+/// 4P14: where there is room nothing has to be guessed: `low` is how long it thinks, and a percentage is of the context.
+/// Before the first answer there is nothing to say about that.
+#[test]
+fn a_wide_window_says_what_its_numbers_mean() {
+    for (width, effort, context) in [
+        (120, "thinking low", "5% of context used"),
+        (100, "thinking low", "5% of context used"),
+        (80, "low", "5% context"),
+    ] {
+        let mut person = Person::with_agents(0);
+        person.size = (width, 30);
+        person.sees(None, json!({"type": "model_changed", "model": "deepseek/deepseek-v4.1-flash"}));
+        person.sees(None, json!({"type": "effort_changed", "effort": "low"}));
+        person.waits(20_000);
+        assert!(!person.screen().contains("context"), "{width}: {}", person.screen());
+        answered(&mut person);
+        let screen = person.screen();
+        let row = screen.lines().rfind(|row| !row.trim().is_empty()).unwrap_or_default();
+        assert!(
+            row.contains(&format!("flash  {effort}  ")) && row.trim_end().ends_with(context),
+            "{width}: {row}"
+        );
+    }
+}
+
 /// 2K15: at 80 columns there is room for what the model is, how long it thinks, what it may do and how full it is.
 #[test]
 fn at_80_columns_the_last_row_says_how_long_it_thinks() {
@@ -56,6 +89,7 @@ fn at_80_columns_the_last_row_says_how_long_it_thinks() {
             ] {
                 person.sees(None, event);
             }
+            answered(&mut person);
             // The words about a mode are gone by then.
             person.waits(20_000);
             let screen = person.screen();

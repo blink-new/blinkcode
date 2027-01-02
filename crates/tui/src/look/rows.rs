@@ -15,7 +15,7 @@ use crate::{
     format,
     printed::{Hidden, Printed},
     receipt,
-    style::{ACCENT, BAD, Paper, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, BAD, FAINT, Paper, SOFT, Style, TEXT, WARN},
     text::{self, Line, wrap},
     transcript::{Back, Body, Calls, Detail, Fold, State, Tool},
 };
@@ -30,6 +30,8 @@ pub const FAILURE_PREVIEW: usize = 6;
 pub const LIVE_PREVIEW: usize = 3;
 /// Of a command that the person ran.
 pub const OWN_PREVIEW: usize = 16;
+/// So many rows a long line of it takes at most.
+const OWN_LINE: usize = 4;
 /// So many of them are its first ones: `git log` has the newest at the top.
 const OWN_FIRST: usize = 5;
 /// Changed lines that stay of a large change when its turn is over.
@@ -184,7 +186,13 @@ impl Tool {
     /// missing.
     pub fn whole(&self, width: usize, rest: &Rest, out: &mut Vec<Line>) -> Option<usize> {
         let none = Line::default();
-        if text::width(&self.title()) + self.result.width() + 3 > width {
+        if let Some(script) = &self.script {
+            // All of what ran, as it was written. Its first line alone says nothing.
+            for line in script.trim_end().split('\n') {
+                wrap(&Line::new(&text::exact(line), TEXT), width, &none, &none, out);
+            }
+            out.extend([Line::default(), frame::line(width, FAINT), Line::default()]);
+        } else if text::width(&self.title()) + self.result.width() + 3 > width {
             // The title has no room for all of it.
             wrap(&Line::new(&text::exact(&self.object), SOFT), width, &none, &none, out);
             out.push(Line::default());
@@ -250,7 +258,7 @@ impl Tool {
                 return;
             }
             let limit = self.limit(LIVE_PREVIEW, all);
-            return output_rows(printed, (width, self.margin(width)), (0, limit), false, out);
+            return output_rows(printed, (width, self.margin(width)), (0, limit, 1), false, out);
         }
         if !self.is_open(all) {
             if let Detail::Diff(diff) = &self.detail
@@ -293,7 +301,9 @@ impl Tool {
                 let limit = self.limit(FAILURE_PREVIEW, all);
                 // Somebody who opened it wants its end, as before.
                 let first = if self.is_own && self.open.is_none() && !all { OWN_FIRST } else { 0 };
-                output_rows(printed, (width, self.margin(width)), (first, limit), true, out);
+                // What the person ran themselves they want to read, and not guess its end.
+                let each = if self.is_own { OWN_LINE } else { 1 };
+                output_rows(printed, (width, self.margin(width)), (first, limit, each), true, out);
             }
         }
     }
@@ -465,11 +475,11 @@ fn to_diff() -> Line {
 }
 
 /// The end of what a command printed, because that is where it says what went wrong, and before it the `first`
-/// lines. Both together are `limit` rows.
+/// lines. Both together are `limit` lines, and each one has `each` rows at most.
 fn output_rows(
     printed: &Printed,
     (width, indent): (usize, Line),
-    (first, limit): (usize, usize),
+    (first, limit, each): (usize, usize, usize),
     say_more: bool,
     out: &mut Vec<Line>,
 ) {
@@ -482,9 +492,9 @@ fn output_rows(
         let end = (0..=most.min(line.len())).rev().find(|at| line.is_char_boundary(*at)).unwrap_or(0);
         let line = text::output(&line[..end]);
         let line = if printed.is_message {
-            Line::with_code(&line, SOFT).shortened(room, SOFT)
+            Line::with_code(&line, SOFT).shortened(room * each, SOFT)
         } else {
-            Line::new(&text::shorten(&line, room), SOFT)
+            Line::new(&text::shorten(&line, room * each), SOFT)
         };
         wrap(&line, width, &indent, &indent, out);
     };

@@ -10,8 +10,9 @@ use support::*;
 
 const DEEP: &str = "/private/var/folders/td/609dj45d7gl546wl1mn7dsbh0000gn/T/.tmpJpEyUS";
 
-fn first_row(screen: &str) -> &str {
-    screen.lines().find(|row| !row.trim().is_empty()).unwrap().trim_end()
+/// The one below the large name, or beside the letter.
+fn row_of_the_folder(screen: &str) -> &str {
+    screen.lines().find(|row| row.contains('/')).unwrap().trim()
 }
 
 /// The name of the session was the first to go, and it is what somebody chose.
@@ -28,16 +29,13 @@ fn the_name_of_the_session_has_room_beside_a_long_path() {
             person.sees(None, message("user", "count them"));
             person.sees(None, message("assistant", "Seven."));
             let screen = person.screen();
-            let row = first_row(&screen);
-            assert!(row.contains("Blink Code   /pri") && row.contains("/.tmpJpEyUS"), "{size:?}: {screen}");
+            let row = row_of_the_folder(&screen);
+            assert!(row.starts_with("/pri") && row.contains("/.tmpJpEyUS"), "{size:?}: {screen}");
             person.app.set_name(name);
             let screen = person.screen();
-            let row = first_row(&screen);
-            assert!(
-                row.ends_with(&format!("   {name}")) && row.contains("/.tmpJpEyUS"),
-                "{size:?}: {screen}"
-            );
-            assert!(row.contains("Blink Code   /pri"), "{size:?}: {screen}");
+            let row = row_of_the_folder(&screen);
+            assert!(screen.contains(&format!("   {name}")), "{size:?}: {screen}");
+            assert!(row.starts_with("/pri") && row.contains("/.tmpJpEyUS"), "{size:?}: {screen}");
         }
     }
 }
@@ -51,7 +49,7 @@ fn a_long_name_cuts_no_short_path() {
     person.sees(None, message("user", "count them"));
     person.app.set_name(&"what we found out about the orders of last spring ".repeat(3));
     let screen = person.screen();
-    assert!(first_row(&screen).contains("Blink Code   ~/code/orders   what we found out about"), "{screen}");
+    assert!(row_of_the_folder(&screen).starts_with("~/code/orders   what we found out about"), "{screen}");
 }
 
 /// Two folders with the same beginning differ at their end, so the middle goes.

@@ -189,3 +189,91 @@ fn a_usual_window_is_for_the_conversation() {
         assert!(said + 2 >= rows - 6, "{said} of {rows}\n{screen}");
     }
 }
+
+/// 4P26: `/compact` between two prompts says what it does, for how long, and how to stop it.
+#[test]
+fn a_summary_between_two_prompts_is_seen_and_stopped() {
+    let begins = || {
+        let mut person = Person::with_agents(0);
+        person.size = (80, 24);
+        person.turn_ends();
+        person.types("/compact");
+        person.press(Code::Enter);
+        person.sent();
+        person.sees(None, json!({"type": "compaction_started"}));
+        person.waits(3_000);
+        person
+    };
+    let mut person = begins();
+    let screen = person.screen();
+    assert!(screen.contains("Summarising the conversation    3s") && screen.contains("esc stop"), "{screen}");
+    person.sees(
+        None,
+        json!({"type": "compacted", "before_tokens": 9_000, "after_tokens": 900, "summary": "x"}),
+    );
+    assert!(!person.screen().contains("Summarising"), "{}", person.screen());
+
+    let mut person = begins();
+    let screen = person.press(Code::Escape);
+    assert!(!screen.contains("Summarising") && screen.contains("The conversation is as it was"), "{screen}");
+    assert!(matches!(&person.sent()[..], [blinkcode_protocol::Command::Interrupt]));
+}
+
+/// What the model sends with a wrong form and sends again is between it and us: one quiet row while it tries, and none
+/// once the question is there. Only when it gives up something has failed.
+#[test]
+fn a_call_that_the_model_corrects_is_no_failure() {
+    let wrong = "AskUserQuestion was not run: `questions[0].options` is missing.";
+    let sends = |person: &mut Person, id: &str, name: &str| {
+        let call = json!({"type": "tool_call", "id": id, "name": name, "arguments": "{}"});
+        person
+            .sees(None, json!({"type": "message_added", "message": {"role": "assistant", "parts": [call]}}));
+        let content = json!([{"type": "text", "text": wrong}]);
+        let result = json!({"call_id": id, "content": content, "is_error": true});
+        let display = json!({"never_ran": true});
+        person.sees(None, json!({"type": "tool_finished", "call_id": id, "result": result, "duration_ms": 0, "display": display}));
+    };
+    let tries = || {
+        let mut person = Person::with_agents(0);
+        person.size = (100, 30);
+        (1..=7).for_each(|n| sends(&mut person, &format!("c{n}"), "AskUserQuestion"));
+        person
+    };
+    let mut person = tries();
+    let screen = person.screen();
+    assert_eq!(screen.matches("asking again").count(), 1, "{screen}");
+    assert!(!screen.contains("failed") && !screen.contains("options"), "{screen}");
+
+    // The next one is right.
+    let call = json!({"id": "c8", "name": "AskUserQuestion", "arguments": "{}"});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": {"kind": "none"}, "title": ""}));
+    assert!(!person.screen().contains("asking again"), "{}", person.screen());
+
+    // It gives up.
+    let mut person = tries();
+    person.turn_ends();
+    let screen = person.screen();
+    assert!(screen.contains("The question") && screen.contains("couldn't be asked"), "{screen}");
+    assert!(!screen.contains("options") && !screen.contains("asking again"), "{screen}");
+
+    // The person stops it, and knows that themselves.
+    let mut person = tries();
+    person.sees(
+        None,
+        json!({"type": "turn_finished", "turn": 1, "outcome": "interrupted", "duration_ms": 9_000}),
+    );
+    assert!(!person.screen().contains("couldn't be asked"), "{}", person.screen());
+
+    // Another tool, and one that there isn't.
+    let mut person = Person::with_agents(0);
+    person.size = (100, 30);
+    sends(&mut person, "e", "Edit");
+    sends(&mut person, "s", "str_replace_editor");
+    assert_eq!(person.screen().matches("trying again").count(), 2, "{}", person.screen());
+    let call = json!({"id": "r", "name": "Read", "arguments": "{\"file_path\": \"a.rs\"}"});
+    let access = json!({"kind": "read", "paths": ["a.rs"]});
+    person.sees(None, json!({"type": "tool_started", "call": call, "access": access, "title": "a.rs"}));
+    assert_eq!(person.screen().matches("trying again").count(), 1, "{}", person.screen());
+    person.turn_ends();
+    assert_eq!(person.screen().matches("couldn't be run").count(), 1, "{}", person.screen());
+}

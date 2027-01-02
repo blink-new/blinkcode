@@ -50,7 +50,7 @@ async fn usage_shows_what_is_left_in_credits() {
     say(&terminal, "/cost");
     let screen = terminal.wait_for("38% used").unwrap();
     for words in
-        ["Blink Max", "930 of 1,500 left, resets Jan 14, + 40 extra", "% full", "0.1 credits   1 prompt"]
+        ["Blink Max", "930 of 1,500 left, resets Jan 14, and 40 extra", "% full", "0.1 credits   1 prompt"]
     {
         assert!(screen.contains(words), "{words}: {screen}");
     }
@@ -74,6 +74,75 @@ async fn usage_shows_what_is_left_in_credits() {
     let close: String = screen.split_whitespace().collect();
     assert!(close.contains("AGENTS.md"), "{screen}");
     assert!(!screen.contains("Servers"), "there are none: {screen}");
+}
+
+/// The service takes some seconds for the name of the workspace, so nobody waits for it. What the account said last is
+/// there before it has answered again, also after a new start, and only for the workspace it is about.
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_has_numbers_before_the_account_answers() {
+    let stage = Stage::new([]).await;
+    has_plan(&stage, max());
+    let silent = || Reply::json(json!({})).hangs_after(0);
+    stage.model.route("/api/usage/summary", silent());
+    let sign_in = |workspace: &str| {
+        let folder = stage.home.path().join(".config/blink");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("[default]\napi_key = \"{KEY}\"\nworkspace_id = \"{workspace}\"\n");
+        std::fs::write(folder.join("config.toml"), text).unwrap();
+    };
+    sign_in("wsp_1");
+    let signed_in = [("BLINK_API_KEY", "")];
+    let mut in_the_shell = stage.command(&["usage"]);
+    in_the_shell.env_remove("BLINK_API_KEY");
+    let ended = stage.end(in_the_shell, None).await;
+    assert!(ended.code == Some(0) && ended.stdout.contains("970 plan credits"), "{}", ended.stderr);
+
+    let terminal = open(&stage, ASKS, &signed_in);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/usage");
+    terminal.wait_for("930 of 1,500 left").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    // The question for the plan fails, and that isn't the answer that there is none.
+    stage.model.route("/api/v1/plan", Reply::error(503, json!({})));
+    let more = json!({"data": {"remaining": 7.5, "plan_credits": 970}});
+    stage.model.route("/api/v1/ai/credits", Reply::json(more));
+    let asked = || stage.model.requests().iter().filter(|one| one.path == "/api/v1/plan").count();
+    let before = asked();
+    let terminal = open(&stage, ASKS, &signed_in);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/usage");
+    // Once at the start and once for the page, and each time once more.
+    let is_over = |screen: &str| screen.contains("$7.50") && asked() >= before + 4;
+    let screen = terminal.wait_until("the other answers", is_over).unwrap();
+    assert!(screen.contains("930 of 1,500 left"), "{screen}");
+    assert_eq!(leave(terminal), 0);
+
+    for path in ["/api/v1/ai/key", "/api/v1/ai/credits", "/api/v1/plan"] {
+        stage.model.route(path, silent());
+    }
+    let terminal = open(&stage, ASKS, &signed_in);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/usage");
+    terminal.wait_for("930 of 1,500 left").unwrap();
+    drop(terminal);
+
+    sign_in("wsp_2");
+    let terminal = open(&stage, ASKS, &signed_in);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    say(&terminal, "/usage");
+    terminal.wait_for("Asking your account").unwrap();
+    assert!(!terminal.screen().contains("1,500"), "{}", terminal.screen());
+    drop(terminal);
+
+    let kept = stage.home.path().join("blinkcode/data/cache/account-wsp_1.json");
+    let text = std::fs::read_to_string(&kept).unwrap();
+    assert!(text.contains("1500") && !text.contains("blnk_"), "{text}");
+    sign_in("wsp_1");
+    let mut logout = stage.command(&["logout"]);
+    logout.env_remove("BLINK_API_KEY");
+    assert_eq!(stage.end(logout, None).await.code, Some(0));
+    assert!(!kept.exists(), "nothing stays of somebody who signed out");
 }
 
 /// The balance pays before the credits, but these paid for the session: money was added since, or there was too
@@ -126,7 +195,7 @@ async fn what_the_account_does_not_say_is_left_out() {
     let terminal = open(&stage, ASKS, &[]);
     ask(&stage, &terminal);
     say(&terminal, "/usage");
-    let screen = terminal.wait_for("970 left").unwrap();
+    let screen = terminal.wait_for("970 left").unwrap().replace("of context used", "");
     assert!(!screen.contains("used") && !screen.contains("resets") && !screen.contains("1,000"), "{screen}");
 }
 
@@ -211,13 +280,13 @@ async fn what_an_old_version_did_not_write_down_is_not_made_up() {
 
     has_plan(&stage, max());
     let screen = shown(&[], "Last 7 days: ");
-    assert!(screen.contains("Last 7 days: payment not recorded, test/model 100%"), "{screen}");
+    assert!(screen.contains("Last 7 days: about 2 credits, test/model 100%"), "{screen}");
     let screen = shown(&["--continue"], "Last 7 days: ");
-    assert!(screen.contains("This session: payment not recorded") && !screen.contains('$'), "{screen}");
+    assert!(screen.contains("This session: about 2 credits") && !screen.contains('$'), "{screen}");
     stage.model.push(paid_in_credits("Hello."));
     stage.run(&["-p", "hi"]).await;
     let screen = shown(&[], "Last 7 days: ");
-    assert!(screen.contains("Last 7 days: 0.1 credits, some not recorded"), "{screen}");
+    assert!(screen.contains("Last 7 days: about 2.1 credits"), "{screen}");
 }
 
 /// 4P14: whoever is quicker than the session that goes on still gets its numbers, on the screen and in plain lines.
@@ -266,14 +335,15 @@ async fn every_provider_has_its_own_amount_whoever_came_first() {
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     turn(&terminal, "one", "From work.");
     say(&terminal, "/usage");
-    terminal.wait_for("This session    $0.025 at work   1 prompt").unwrap();
+    terminal.wait_for("$0.025 at work   1 prompt").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the page to go", is_idle).unwrap();
     stage.model.push(paid_in_credits("From Blink."));
     choose(&terminal, &format!("/model blink:{MODEL}"));
     turn(&terminal, "two", "From Blink.");
     say(&terminal, "/usage");
-    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
+    // One number for both, and who got what behind a key.
+    terminal.wait_for("$0.050 in all   2 prompts").unwrap();
     terminal.press(Key::Escape).unwrap();
     assert_eq!(leave(terminal), 0);
 
@@ -285,8 +355,13 @@ async fn every_provider_has_its_own_amount_whoever_came_first() {
     choose(&terminal, "/model work:quick");
     turn(&terminal, "four", "From work again.");
     say(&terminal, "/usage");
-    terminal.wait_for("This session    0.1 credits and $0.025 at work   2 prompts").unwrap();
-    terminal.wait_for("0.2 credits and $0.050 at work").unwrap();
+    terminal.wait_for("$0.050 in all   2 prompts").unwrap();
+    terminal.wait_for("$0.10 in all").unwrap();
+    terminal.type_text("d").unwrap();
+    let details = terminal.wait_for("What the last 7 days cost").unwrap();
+    let row = |name: &str| details.lines().find(|row| row.contains(name)).unwrap_or_default().trim_end();
+    assert!(row("From your plan").ends_with("0.2 credits"), "{details}");
+    assert!(row("At work").ends_with("$0.050"), "{details}");
 }
 
 /// The same for somebody who hears the screen.
@@ -328,6 +403,14 @@ async fn that_credits_pay_is_said_once_and_never_again() {
         terminal.wait_for("Hello.").unwrap();
         let screen = terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
         assert_eq!(screen.contains("Paid from your plan credits · /usage"), is_first, "{screen}");
+        terminal.type_text("x").unwrap();
+        terminal.wait_for_marked("x").unwrap();
+        assert!(
+            !terminal.screen().contains("Paid from"),
+            "no part of the conversation: {}",
+            terminal.screen()
+        );
+        terminal.press(Key::Ctrl('u')).unwrap();
         assert_eq!(leave(terminal), 0);
     }
 }

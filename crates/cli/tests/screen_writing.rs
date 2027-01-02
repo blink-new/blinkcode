@@ -302,7 +302,10 @@ async fn ctrl_p_moves_up_in_a_multiline_prompt() {
 /// being written is there again afterwards.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_changes_things_and_the_draft_waits() {
-    let (stage, terminal) = ready([Reply::text("Done.")]).await;
+    let (stage, terminal) = ready([Reply::text("One."), Reply::text("Done.")]).await;
+    say(&terminal, "first");
+    terminal.wait_for("% of context used").unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
     terminal.type_text("half a tho").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
     terminal.press(Key::Ctrl('p')).unwrap();
@@ -315,7 +318,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
         let line = screen.lines().rfind(|line| line.contains(words)).unwrap();
         line[..line.find(words).unwrap()].chars().count() + words.chars().count()
     };
-    assert_eq!(end(waits) + 2, end("% context"), "{screen}");
+    assert_eq!(end(waits) + 2, end("% of context used"), "{screen}");
     terminal.type_text("effort").unwrap();
     terminal.wait_for_marked("/effort").unwrap();
     terminal.press(Key::Enter).unwrap();
@@ -323,7 +326,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.type_text("high").unwrap();
     terminal.wait_for_marked("high").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model  high").unwrap();
+    terminal.wait_for("model  thinking high").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 
     alt(&terminal, 't');
@@ -333,7 +336,7 @@ async fn a_key_changes_things_and_the_draft_waits() {
     terminal.press(Key::Up).unwrap();
     terminal.wait_for_marked("low").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model  low").unwrap();
+    terminal.wait_for("model  thinking low").unwrap();
     terminal.wait_for_marked("half a tho").unwrap();
 
     // The models of the account, also in the first session, which has to fetch them.
@@ -518,7 +521,7 @@ async fn shortcuts_of_ones_own() {
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(kept.contains(r#""ctrl+b": "agents""#) && kept.contains(r#""f6": "/usage""#), "{kept}");
     terminal.press(Key::Ctrl('b')).unwrap();
-    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.wait_for("Nothing runs in the background").unwrap();
     terminal.press(Key::Escape).unwrap();
 
     // 2K12: the way back to how it was. Nothing that somebody wrote is lost.
@@ -529,7 +532,7 @@ async fn shortcuts_of_ones_own() {
     assert_eq!(std::fs::read_to_string(file.with_file_name("keys.old.json")).unwrap(), kept);
     assert!(!std::fs::read_to_string(&file).unwrap().contains("agents"));
     terminal.press(Key::Ctrl('t')).unwrap();
-    terminal.wait_for("No other agents have worked here").unwrap();
+    terminal.wait_for("Nothing runs in the background").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
     say(&terminal, "/keys reset");
@@ -971,13 +974,13 @@ async fn the_receipt_is_short_and_opens() {
     let terminal = open(&stage, &args, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "go");
-    terminal.wait_for("4 files changed").unwrap();
+    terminal.wait_for("3 changed, 1 deleted").unwrap();
     let row = |screen: &str, words: &str| {
         screen.lines().rev().find(|row| row.contains(words)).unwrap_or_default().to_owned()
     };
     turn_ends(&terminal);
     let screen = terminal.screen();
-    assert!(row(&screen, "4 files changed").contains("/undo"), "{screen}");
+    assert!(row(&screen, "3 changed, 1 deleted").contains("/undo"), "{screen}");
     let proved = row(&screen, "Passed");
     assert!(proved.contains("./pytest -q") && proved.contains("and 2 more"), "{screen}");
     assert_eq!(screen.matches("Passed").count(), 1, "{screen}");

@@ -218,7 +218,7 @@ fn a_long_file_on_the_page_of_changes_is_read_to_its_end() {
         format!("diff --git a/{name} b/{name}\n--- a/{name}\n+++ b/{name}\n@@ -0,0 +1,{lines} @@\n{added}")
     };
     let mut person = Person::with_agents(0);
-    person.size = (90, 30);
+    person.size = (90, 26);
     let files: String = (1..=40).map(|n| file(&format!("f{n}.txt"), 2)).collect();
     person.app.show_changes(&blinkcode_tui::Since::Commit, Ok(Some(file("long.txt", 80) + &files)));
     person.screen();
@@ -614,5 +614,20 @@ fn a_page_says_that_there_is_more_below() {
             }
             assert!(!before.contains("more ↓"), "{command} at {width}: it is the end\n{before}");
         }
+    }
+}
+
+/// 4P12: in a narrow window the keys say what Enter does and how one leaves, and something else goes.
+#[test]
+fn narrow_windows_keep_what_enter_does() {
+    let mut person = Person::new();
+    run(&mut person, "/mcp");
+    person.app.set_more_servers(more(&[other("web", "https://a.example/mcp", true, None)]));
+    for width in [100, 80, 60, 50, 44] {
+        person.size = (width, 20);
+        person.screen();
+        person.waits(1_000);
+        let screen = person.screen();
+        assert!(screen.contains("enter add") && screen.contains("esc back"), "{width}: {screen}");
     }
 }

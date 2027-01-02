@@ -267,7 +267,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/effort high").unwrap();
     terminal.wait_for_marked("/effort high").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("model  high").unwrap();
+    terminal.wait_for("model  thinking high").unwrap();
     say(&terminal, "second");
     terminal.wait_for("Two.").unwrap();
     wait_for_the_end(&terminal);
@@ -277,7 +277,7 @@ async fn model_and_effort_change_and_the_conversation_stays() {
     terminal.type_text("/model test/other").unwrap();
     terminal.wait_for_marked("test/other").unwrap();
     terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("other  high    ?  Ask first on").unwrap();
+    terminal.wait_for("other  thinking high    ?  Ask first on").unwrap();
     say(&terminal, "third");
     terminal.wait_for("Three.").unwrap();
     let request = stage.asked().last().unwrap().clone();
@@ -536,19 +536,18 @@ async fn the_changes_of_a_turn_a_commit_and_a_branch() {
     assert!(branch.contains("on-branch.txt") && branch.contains("+  ONE"), "{branch}");
 }
 
-/// 4P36: the head and `/diff` show one list: what the session changed and nobody has committed yet. What others changed
+/// 4P36: the start of the conversation and `/diff` show one list: what the session changed and nobody has committed yet. What others changed
 /// is named below it. A commit takes away what it holds, and what comes after it counts from there.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
-async fn the_head_and_the_page_of_changes_say_the_same() {
+async fn the_start_and_the_page_of_changes_say_the_same() {
     let stage = where_work_lies().await;
     edits(&stage);
-    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
-    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let terminal = open_high(&stage, &["--dangerously-skip-permissions"], &[]);
     say(&terminal, "change it");
     terminal.wait_for("It is changed.").unwrap();
     wait_for_the_end(&terminal);
-    wait_for_the_head(&terminal, "1 file changed  +1 −1   /diff  /undo");
+    wait_for_the_changes(&terminal, "1 file changed  +1 −1   /diff");
     say(&terminal, "/diff");
     terminal.wait_for("Changed in this session, not committed yet: 1 file, +1 −1").unwrap();
     let screen = terminal.wait_for("2 more files changed outside this session").unwrap();
@@ -560,18 +559,18 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     terminal.wait_for("not committed yet: 1 file, +1 −1").unwrap();
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("the prompt again", |screen| !screen.contains("esc back")).unwrap();
-    // A command of the person is no work of the session, and takes nothing from the head.
+    // A command of the person is no work of the session, and takes nothing from it.
     runs(&terminal, "echo more > more.txt; echo ran it");
     terminal.wait_until("its end", |screen| screen.lines().any(|row| row.trim() == "ran it")).unwrap();
     wait_for_the_end(&terminal);
-    wait_for_the_head(&terminal, "1 file changed  +1 −1   /diff");
+    wait_for_the_changes(&terminal, "1 file changed  +1 −1   /diff");
 
     let commit = json!({"command": "git -c user.name=t -c user.email=t@example.com commit -qm more a.txt"});
     stage.model.push(Reply::tool_calls(&[("c1", "Bash", commit)]));
     stage.model.push(Reply::text("It is committed."));
     say(&terminal, "commit it");
     terminal.wait_for("It is committed.").unwrap();
-    let is_quiet = |screen: &str| !screen.lines().take(3).any(|row| row.contains("changed"));
+    let is_quiet = |screen: &str| row_of_the_folder(screen).is_some_and(|row| !row.contains("changed"));
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
 
     let path = stage.project.path().join("a.txt");
@@ -581,15 +580,24 @@ async fn the_head_and_the_page_of_changes_say_the_same() {
     say(&terminal, "add a line");
     terminal.wait_for("There is more.").unwrap();
     wait_for_the_end(&terminal);
-    wait_for_the_head(&terminal, "1 file changed  +1   /diff  /undo");
+    wait_for_the_changes(&terminal, "1 file changed  +1   /diff");
     assert_eq!(leave(terminal), 0);
 }
 
-/// What stands at the right of the head.
+/// What the session has changed, at the right of the folder.
 #[cfg(unix)]
-fn wait_for_the_head(terminal: &Terminal, count: &str) {
-    let says = |screen: &str| screen.lines().take(3).any(|row| row.trim_end().ends_with(count));
-    terminal.wait_until(&format!("the head to say {count:?}"), says).unwrap();
+fn wait_for_the_changes(terminal: &Terminal, count: &str) {
+    let says = |screen: &str| row_of_the_folder(screen).is_some_and(|row| row.ends_with(count));
+    terminal.wait_until(&format!("the start to say {count:?}"), says).unwrap();
+}
+
+/// In a window so high that the start stays in sight.
+#[cfg(unix)]
+fn open_high(stage: &Stage, args: &[&str], more: &[(&str, &str)]) -> Terminal {
+    let terminal = open(stage, args, more);
+    terminal.resize(70, 100).unwrap();
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal
 }
 
 /// 4P36: without Git it is what the session changed, and no commit is spoken of.
@@ -599,30 +607,28 @@ async fn without_git_the_page_shows_the_session() {
     let stage = Stage::new([]).await;
     stage.write("a.txt", "one\n");
     edits(&stage);
-    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
-    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let terminal = open_high(&stage, &["--dangerously-skip-permissions"], &[]);
     say(&terminal, "change it");
     terminal.wait_for("It is changed.").unwrap();
     wait_for_the_end(&terminal);
-    wait_for_the_head(&terminal, "1 file changed  +1 −1   /diff  /undo");
+    wait_for_the_changes(&terminal, "1 file changed  +1 −1   /diff");
     say(&terminal, "/diff");
     let screen = terminal.wait_for("Changed in this session: 1 file, +1 −1").unwrap();
     assert!(!screen.contains("last commit") && screen.contains("t last turn"), "{screen}");
 }
 
-/// 4P7: the head names the branch that is there now, also when the agent or the person went to another one.
+/// 4P7: the start names the branch that is there now, also when the agent or the person went to another one.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
-async fn the_head_follows_to_another_branch() {
+async fn the_start_follows_to_another_branch() {
     let stage = where_work_lies().await;
     let switch = json!({"command": "git switch -qc look/one"});
     stage.model.push(Reply::tool_calls(&[("c1", "Bash", switch)]));
     stage.model.push(Reply::text("It is another one."));
-    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
-    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let terminal = open_high(&stage, &["--dangerously-skip-permissions"], &[]);
     let is_on = |branch: &str| {
         let words = format!("on {branch}");
-        move |screen: &str| screen.lines().take(3).any(|row| row.trim_end().ends_with(&words))
+        move |screen: &str| row_of_the_folder(screen).is_some_and(|row| row.ends_with(&words))
     };
     say(&terminal, "go to another branch");
     terminal.wait_for("It is another one.").unwrap();
@@ -727,18 +733,17 @@ async fn a_git_that_hangs_holds_up_no_number() {
     let stage = where_work_lies().await;
     edits(&stage);
     let git = SlowGit::new(&stage);
-    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[("PATH", &git.path())]);
-    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let terminal = open_high(&stage, &["--dangerously-skip-permissions"], &[("PATH", &git.path())]);
     say(&terminal, "change it");
     terminal.wait_for("It is changed.").unwrap();
     wait_for_the_end(&terminal);
     git.waits().await;
-    wait_for_the_head(&terminal, "1 file changed  +1 −1   /diff  /undo");
+    wait_for_the_changes(&terminal, "1 file changed  +1 −1   /diff");
     runs(&terminal, "git -c user.name=t -c user.email=t@example.com commit -qm more a.txt; echo ran it");
     terminal.wait_until("its end", |screen| screen.lines().any(|row| row.trim() == "ran it")).unwrap();
-    wait_for_the_head(&terminal, "1 file changed  +1 −1   /diff");
+    wait_for_the_changes(&terminal, "1 file changed  +1 −1   /diff");
     git.tells().await;
-    let is_quiet = |screen: &str| !screen.lines().take(3).any(|row| row.contains("changed"));
+    let is_quiet = |screen: &str| row_of_the_folder(screen).is_some_and(|row| !row.contains("changed"));
     terminal.wait_until("nothing to be left", is_quiet).unwrap();
     assert_eq!(leave(terminal), 0);
 }
@@ -746,17 +751,16 @@ async fn a_git_that_hangs_holds_up_no_number() {
 /// 2A10: what lay there when the session began isn't its work, also when somebody goes on with it later.
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(unix)]
-async fn the_head_leaves_out_what_lay_there_before() {
+async fn the_start_leaves_out_what_lay_there_before() {
     let stage = where_work_lies().await;
     edits(&stage);
-    let head = |screen: &str| screen.lines().take(3).collect::<String>();
-    let is_ours = |screen: &str| head(screen).contains("1 file changed  +1 −1");
-    let terminal = open(&stage, &["--dangerously-skip-permissions"], &[]);
-    terminal.wait_until("the session to begin", has_begun).unwrap();
+    let is_ours =
+        |screen: &str| row_of_the_folder(screen).is_some_and(|row| row.contains("1 file changed  +1 −1"));
+    let terminal = open_high(&stage, &["--dangerously-skip-permissions"], &[]);
     say(&terminal, "change it");
     terminal.wait_for("It is changed.").unwrap();
     wait_for_the_end(&terminal);
-    wait_for_the_head(&terminal, "1 file changed  +1 −1   /diff  /undo");
+    wait_for_the_changes(&terminal, "1 file changed  +1 −1   /diff");
     // It stays when the folder is looked at once more.
     runs(&terminal, "echo looked");
     let has_run = |screen: &str| screen.lines().any(|row| row.trim() == "looked");
@@ -765,9 +769,9 @@ async fn the_head_leaves_out_what_lay_there_before() {
     assert!(is_ours(&terminal.screen()), "{}", terminal.screen());
     assert_eq!(leave(terminal), 0);
 
-    let terminal = open(&stage, &["--dangerously-skip-permissions", "--continue"], &[]);
+    let terminal = open_high(&stage, &["--dangerously-skip-permissions", "--continue"], &[]);
     terminal.wait_for("It is changed.").unwrap();
-    terminal.wait_until("the head to know the work of before", is_ours).unwrap();
+    terminal.wait_until("the start to know the work of before", is_ours).unwrap();
     assert_eq!(leave(terminal), 0);
 }
 
@@ -927,7 +931,7 @@ async fn every_screen_opens_and_closes_with_the_keyboard() {
         (b"?", "run a command"),
         (b"\x10", "/help"),
         (b"\x12", "hello"),
-        (b"\x14", "agents"),
+        (b"\x14", "Nothing runs in the background"),
         (b"\x0f", "{ } prompts"),
         (b"\x1b[112;3u", "context"),
         (b"\x1b[116;3u", "For hard problems"),
@@ -999,7 +1003,9 @@ async fn an_inline_session_stays_in_the_scrollback() {
     let all = terminal.scrollback();
     let mut from = 0;
     let lines = |name: &str| (1..=30).map(|line| format!("{name} line {line}\n")).collect::<Vec<_>>();
-    let mut wanted = vec!["before\n".to_owned(), "›   the first prompt".to_owned()];
+    // The start is the first thing of the conversation here as well.
+    let start = format!("v{}\n", env!("CARGO_PKG_VERSION"));
+    let mut wanted = vec!["before\n".to_owned(), start, "›   the first prompt".to_owned()];
     wanted.extend(lines("first"));
     wanted.extend(["›   the second prompt".to_owned(), "Read        a.txt".to_owned()]);
     wanted.extend(lines("second"));
