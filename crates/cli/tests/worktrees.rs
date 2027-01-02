@@ -794,6 +794,36 @@ async fn the_screen_goes_on_in_the_right_worktree() {
     assert_eq!(terminal.wait_for_exit().unwrap(), 0);
 }
 
+/// `--worktree --continue` goes on with the last session of all worktrees. An old one that is damaged for good in another
+/// worktree is in nobody's way. When the last one of all is damaged, nobody goes on with an earlier one instead.
+#[tokio::test]
+async fn a_damaged_session_of_another_worktree_is_in_nobodys_way() {
+    let shop = Shop::new().await;
+    let mut files = Vec::new();
+    for name in ["one", "two"] {
+        let more = [EDITS, &["--output-format", "json"]].concat();
+        let ended = shop.work(name, &more, &[write(Path::new("idea.txt"), name)]).await;
+        files.push(file_of(&shop.stage, ended.result()["session_id"].as_str().unwrap()));
+    }
+    let damage = |file: &Path| {
+        let time = fs::metadata(file).unwrap().modified().unwrap();
+        fs::write(file, "x\ny\n").unwrap();
+        fs::File::options().append(true).open(file).unwrap().set_modified(time).unwrap();
+    };
+    damage(&files[0]);
+    plan(&shop.stage, &[read("idea.txt")]);
+    let ended = shop.run(&["-p", "go", "--continue", "--worktree"]).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("Back in the worktree two"), "{}", ended.stderr);
+
+    damage(&files[1]);
+    let asked = shop.stage.asked().len();
+    let ended = shop.run(&["-p", "go", "--continue", "--worktree"]).await;
+    assert_ne!(ended.code, Some(0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("The last session can't be read right now"), "{}", ended.stderr);
+    assert_eq!(shop.stage.asked().len(), asked, "nothing went to the model");
+}
+
 /// When something of ours breaks, the line that says how to go on leads back into the worktree.
 #[tokio::test]
 async fn after_a_mistake_of_ours_the_way_back_is_named() {

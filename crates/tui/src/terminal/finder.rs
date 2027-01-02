@@ -12,7 +12,10 @@ use std::{
 
 use blinkcode_protocol::ErrorKind;
 
-use super::inbox::{Inbox, Message};
+use super::{
+    Sessions,
+    inbox::{Inbox, Message},
+};
 use crate::{
     all_output::{AllOutput, End},
     app::RESULTS,
@@ -54,8 +57,8 @@ pub trait Host: Send + Sync {
 
     /// Earlier sessions with these words in them, the last used first: those of this folder, or all. Its value
     /// names a session.
-    fn sessions(&self, _query: &str, _everywhere: bool) -> Vec<Choice> {
-        Vec::new()
+    fn sessions(&self, _query: &str, _everywhere: bool) -> Sessions {
+        Sessions { found: Vec::new(), is_whole: true }
     }
 
     /// What can be reviewed, each with how much it is. Its value is what stands behind `/review` for it, and

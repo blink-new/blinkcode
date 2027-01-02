@@ -227,8 +227,11 @@ async fn a_key_lists_the_sessions_of_all_folders() {
     let terminal = open(&stage, &[], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     terminal.type_text("/resume ").unwrap();
-    let screen = terminal.wait_for("No earlier sessions in this folder").unwrap();
+    let screen = terminal.wait_for("No earlier sessions in this folder. 1 in another folder").unwrap();
     assert!(screen.contains("ctrl+a all folders"), "{screen}");
+    // So it is when words are looked for that only stand in a session of another folder.
+    terminal.type_text("Seven").unwrap();
+    terminal.wait_for("No session in this folder matches. 1 in another folder").unwrap();
     terminal.press(Key::Ctrl('a')).unwrap();
     let screen = terminal.wait_for("ctrl+a this folder").unwrap();
     assert!(!screen.contains("No earlier sessions in this folder"), "{screen}");
@@ -239,4 +242,102 @@ async fn a_key_lists_the_sessions_of_all_folders() {
     let is_there = |screen: &str| screen.contains("Seven.") && screen.contains(&there);
     terminal.wait_until("the other session in its folder", is_there).unwrap();
     assert_eq!(leave(terminal), 0);
+}
+
+/// Nobody can look for a while, as when another program has the files for itself. Then nobody hears that there are no
+/// sessions, and `--continue` begins no new one and goes on with no earlier one. The list asks again by itself.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_look_that_fails_says_so_and_goes_on_with_nothing() {
+    use std::{os::unix::fs::PermissionsExt as _, path::Path};
+    let stage = Stage::new([Reply::text("Seven."), Reply::text("Eight."), Reply::text("Nine.")]).await;
+    run(&stage, &[]).await;
+    let sessions = stage.home.path().join("blinkcode/data/sessions");
+    let mut folders = fs::read_dir(&sessions).unwrap().map(|entry| entry.unwrap().path());
+    let folder = folders.find(|path| path.join("project.json").exists()).unwrap();
+    let may = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let asked = stage.asked().len();
+
+    may(&folder, 0o000);
+    assert!(fs::read_dir(&folder).is_err(), "whoever runs this may read everything");
+    let ended = stage.run(&["-p", "--continue", "go on"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    assert!(ended.stderr.contains("can't be read right now"), "{}", ended.stderr);
+    let mut terminal = open(&stage, &["--continue"], &[]);
+    terminal.wait_for("can't be read right now").unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 1);
+
+    may(&folder, 0o700);
+    let terminal = open(&stage, &[], &[]);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    may(&folder, 0o000);
+    terminal.type_text("/resume ").unwrap();
+    let screen = terminal.wait_for("Your sessions can't be read right now. Try again in a moment").unwrap();
+    assert!(!screen.contains("No earlier sessions"), "{screen}");
+    may(&folder, 0o700);
+    terminal.press(Key::Backspace).unwrap();
+    terminal.type_text(" ").unwrap();
+    terminal.wait_for("1 prompt").unwrap();
+    assert_eq!(leave(terminal), 0);
+
+    // Only the last one is closed, and the one before it is no answer.
+    run(&stage, &[]).await;
+    let files = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path());
+    let files = files.filter(|path| path.extension().is_some_and(|end| end == "jsonl"));
+    let last = files.max_by_key(|path| fs::metadata(path).unwrap().modified().unwrap()).unwrap();
+    may(&last, 0o000);
+    let ended = stage.run(&["-p", "--continue", "go on"]).await;
+    may(&last, 0o600);
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    // The list may know it already, and then the file itself says why.
+    let says = ["The last session can't be read right now", "Permission denied"];
+    assert!(says.iter().any(|words| ended.stderr.contains(words)), "{}", ended.stderr);
+    assert_eq!(stage.asked().len(), asked + 1, "nothing went to the model");
+}
+
+/// The last session is damaged for good. `--continue` says so and names the way to the others, and that way is open: the
+/// list names the damaged one, and an earlier one goes on.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_last_session_locks_nobody_out() {
+    let stage = Stage::new([Reply::text("Seven."), Reply::text("Eight.")]).await;
+    run(&stage, &[]).await;
+    let (_, last, _) = run(&stage, &[]).await;
+    fs::write(file_of(&stage, &last), "x\ny\n").unwrap();
+    let ended = stage.run(&["-p", "--continue", "go on"]).await;
+    assert_eq!(ended.code, Some(1), "{}", ended.stderr);
+    assert!(ended.stderr.contains("choose another one with --resume"), "{}", ended.stderr);
+    let listed = stage.run(&["sessions", "list"]).await;
+    assert_eq!(listed.stdout.lines().count(), 2, "{}", listed.stdout);
+
+    let terminal = open(&stage, &["--resume"], &[]);
+    let both = |screen: &str| screen.contains("(can't be read)") && screen.contains("1 prompt");
+    terminal.wait_until("both sessions", both).unwrap();
+    terminal.press(Key::Down).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Seven.").unwrap();
+    assert_eq!(leave(terminal), 0);
+}
+
+/// A script hears that a list isn't whole, and only then.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_script_hears_that_sessions_are_missing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let stage = Stage::new([Reply::text("Seven.")]).await;
+    let (_, id, _) = run(&stage, &[]).await;
+    let list = async || {
+        let ended = stage.run(&["sessions", "list", "--json"]).await;
+        serde_json::from_str::<Value>(&ended.stdout).unwrap()
+    };
+    assert!(list().await.get("missing").is_none());
+    // One that nobody has read yet.
+    let file = file_of(&stage, &id);
+    let last = if id.ends_with('x') { 'y' } else { 'x' };
+    let other = file.with_file_name(format!("{}{last}.jsonl", &id[..id.len() - 1]));
+    fs::copy(&file, &other).unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o000)).unwrap();
+    let all = list().await;
+    assert!(all["missing"].as_str().is_some_and(|why| why.contains("can't be read right now")), "{all}");
+    assert_eq!(all["sessions"].as_array().unwrap().len(), 2, "{all}");
 }

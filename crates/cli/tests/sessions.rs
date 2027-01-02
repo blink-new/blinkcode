@@ -38,12 +38,6 @@ fn all_of(request: &Value) -> String {
     request["messages"].as_array().unwrap().iter().map(text_of).collect::<Vec<_>>().join("\n")
 }
 
-fn file_of(stage: &Stage, id: &str) -> PathBuf {
-    let sessions = stage.home.path().join("blinkcode/data/sessions");
-    let folders = fs::read_dir(sessions).unwrap().flatten().map(|entry| entry.path());
-    folders.map(|folder| folder.join(format!("{id}.jsonl"))).find(|path| path.exists()).unwrap()
-}
-
 /// F-0494: by its id, the start of its id, its name and its file, also from another folder. A name
 /// that two have lists both.
 #[tokio::test(flavor = "multi_thread")]
@@ -201,6 +195,56 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
         .unwrap();
     assert_eq!(leave(terminal), 0);
     assert_eq!(list(&stage, &[]).await.len(), 3);
+}
+
+/// Words are looked for only where the other choices lead, and a list that ends early says so.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_shows_what_was_asked_for_and_says_when_there_is_more() {
+    let stage = Stage::new([]).await;
+    for name in ["live", "archived", "deleted", "other"] {
+        say_once(&stage, &format!("walnut {name}"), "Seen.", &["--name", name]).await;
+    }
+    assert_eq!(stage.run(&["sessions", "archive", "archived"]).await.code, Some(0));
+    assert_eq!(stage.run(&["sessions", "delete", "deleted", "--yes"]).await.code, Some(0));
+    for (more, want) in [
+        (&["walnut"][..], &["other", "live"][..]),
+        (&["walnut", "--archived"], &["archived"]),
+        (&["walnut", "--deleted"], &["deleted"]),
+        (&["walnut", "live", "--deleted"], &[]),
+        (&["--deleted"], &["deleted"]),
+    ] {
+        assert_eq!(titles(&list(&stage, more).await), want, "{more:?}");
+    }
+
+    for (more, says) in
+        [(&["walnut"][..], true), (&["live"], false), (&["walnut", "--archived"], false), (&[], false)]
+    {
+        let args = [&["sessions", "list"], more].concat();
+        let ended = stage.run(&args).await;
+        let words = "1 archived session fits too. --archived shows it.";
+        assert_eq!(ended.stderr.contains(words), says, "{args:?}: {}", ended.stderr);
+        let as_json = stage.run(&[&args[..], &["--json"]].concat()).await;
+        assert!(!as_json.stderr.contains("archived") && !as_json.stdout.contains("fits too"), "{args:?}");
+    }
+
+    for what in [&["sessions", "list"][..], &["sessions", "list", "walnut"], &["agents", "--all"]] {
+        for (limit, is_cut) in [("1", true), ("2", false)] {
+            let args = [what, &["--limit", limit]].concat();
+            let ended = stage.run(&args).await;
+            assert_eq!(ended.stderr.contains("There are more"), is_cut, "{args:?}: {}", ended.stderr);
+            let as_json = stage.run(&[&args[..], &["--json"]].concat()).await;
+            let all: Value = serde_json::from_str(&as_json.stdout).unwrap();
+            let shown = all["sessions"].as_array().or(all["agents"].as_array()).unwrap();
+            assert_eq!((shown.len().to_string().as_str(), &all["more"]), (limit, &json!(is_cut)), "{args:?}");
+        }
+        let none = stage.run(&[what, &["--limit", "0"]].concat()).await;
+        assert_eq!(none.code, Some(2), "{what:?}: {}", none.stderr);
+    }
+
+    let shown = stage.run(&["agents", "show", "live", "--json"]).await.stdout;
+    let exported = stage.run(&["sessions", "export", "live", "--format", "json"]).await.stdout;
+    assert!(serde_json::from_str::<Value>(&shown).is_ok_and(|one| one.is_object()), "{shown}");
+    assert_eq!(shown, exported);
 }
 
 async fn agents(stage: &Stage) -> Vec<Value> {

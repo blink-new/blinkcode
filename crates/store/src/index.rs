@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     fs,
-    io::{Read as _, Seek, SeekFrom},
+    io::{self, Read as _, Seek, SeekFrom},
     ops::Range,
     path::{Path, PathBuf},
     sync::{
@@ -78,6 +78,9 @@ pub struct ListQuery {
 pub struct Page {
     pub sessions: Vec<SessionSummary>,
     pub next: Option<String>,
+    /// Everything that belongs to it could be read. Else some are only named, or as they were before, and a moment later
+    /// there may be more.
+    pub is_whole: bool,
 }
 
 /// The words of `text` in any order; the last may be unfinished. No character is special.
@@ -85,6 +88,10 @@ pub struct Page {
 pub struct SearchQuery {
     pub text: String,
     pub project: Option<ProjectId>,
+    /// Only the archived ones, or only the others. `None` searches both.
+    pub archived: Option<bool>,
+    /// Search what can still be brought back instead. That isn't in the index, so its files are read.
+    pub deleted: bool,
     /// 0 means 50.
     pub limit: usize,
 }
@@ -121,6 +128,8 @@ const NAME: &str = "index-v3";
 const EARLIER: [&str; 2] = ["index-v1", "index-v2"];
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PAGE: usize = 50;
+/// What a list shows: somebody said something in it, or gave it a name.
+const HAS_WORDS: &str = "(first_prompt != '' OR prompts > 0 OR named = 1)";
 /// A list waits for so many sessions to be read. With more the newest files are read instead.
 const MOST_TO_CATCH_UP: usize = 100;
 /// A line without an end may be half of one. A longer one is looked at in any case.
@@ -402,29 +411,46 @@ impl Index {
     /// Read what the files of one project have more of than the index. A program tells it a moment after it writes, and
     /// one that was killed never did. It fails when that is too much to wait for. For all projects, and for any
     /// number, there is [`refresh`](Self::refresh).
-    fn catch_up(&self, project: &ProjectId) -> Result<()> {
-        // Without all of them in it, lists are made from the files anyway.
+    ///
+    /// Gives whether everything could be read.
+    fn catch_up(&self, project: &ProjectId) -> Result<bool> {
+        // Without all of them in it, lists are made from the files anyway. Should it be complete a moment later, nobody
+        // has compared it with them.
         if !self.complete()? {
-            return Ok(());
+            return Ok(false);
         }
-        let covered: HashMap<String, u64> = self.ask(|db| {
-            let mut rows = db.prepare_cached("SELECT id, covered FROM sessions WHERE project = ?1")?;
-            let rows =
-                rows.query_map([project.as_str()], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))?;
+        let covered: HashMap<String, (u64, bool)> = self.ask(|db| {
+            let mut rows = db.prepare_cached(&format!(
+                "SELECT id, covered, {HAS_WORDS} AND covered > 0 FROM sessions WHERE project = ?1"
+            ))?;
+            let rows = rows.query_map([project.as_str()], |row| {
+                Ok((row.get(0)?, (row.get::<_, i64>(1)? as u64, row.get(2)?)))
+            })?;
             rows.collect()
         })?;
         let is_behind = |(paths, len, _): &(Paths, u64, SystemTime)| match covered.get(paths.id().as_str()) {
-            Some(covered) if covered == len => false,
-            // Whoever writes to it now tells the index itself, and a list is asked for with every key.
-            Some(covered) if covered < len => !Lock::is_held(&paths.lock()) && has_a_line(paths, *covered),
+            Some((covered, _)) if covered == len => false,
+            // Whoever writes to it now tells the index itself, and a list is asked for with every key. But one that the
+            // list would leave out is read: its program may be gone, and Windows still holds its lock.
+            Some((covered, is_listed)) if covered < len => {
+                !(*is_listed && Lock::is_held(&paths.lock())) && has_a_line(paths, *covered)
+            }
             _ => true,
         };
-        let mut behind = session_files(&self.dir, Some(project));
+        let (mut behind, _) = session_files(&self.dir, Some(project))?;
         behind.retain(is_behind);
         if behind.len() > MOST_TO_CATCH_UP {
             return Err(StoreError::Index(format!("it lacks {} sessions", behind.len())));
         }
-        behind.iter().try_for_each(|(paths, ..)| self.update(paths))
+        behind.iter().try_for_each(|(paths, ..)| self.update(paths))?;
+        // What was read now is no longer behind.
+        Ok(behind.iter().all(|(paths, ..)| self.covers(paths)))
+    }
+
+    /// Whether all there is in the file is known, as far as its lines are whole.
+    fn covers(&self, paths: &Paths) -> bool {
+        let covered = self.known(paths.id()).ok().flatten().map_or(0, |known| known.covered);
+        matches!(paths.log().try_exists(), Ok(false)) || !has_a_line(paths, covered)
     }
 
     /// One session, from here or else from its file.
@@ -445,7 +471,8 @@ impl Index {
             for read in reads {
                 let project = self.dir.join(read.summary.project.as_str());
                 let paths = Paths::new(project, read.summary.id.clone());
-                if paths.log().exists() && names_of(&paths) == read.meta {
+                let is_gone = matches!(paths.log().try_exists(), Ok(false));
+                if !is_gone && names_of(&paths) == read.meta {
                     put(&transaction, read)?;
                 }
             }
@@ -506,9 +533,12 @@ impl Index {
             let rows = query.query_map([], known_of)?;
             rows.map(|row| row.map(|known| (known.summary.id.to_string(), known))).collect()
         })?;
-        let mut all = session_files(&self.dir, None);
+        let (mut all, unread) = session_files(&self.dir, None)?;
         let present: HashSet<&str> = all.iter().map(|(paths, ..)| paths.id().as_str()).collect();
-        let gone: Vec<String> = known.keys().filter(|id| !present.contains(id.as_str())).cloned().collect();
+        let is_gone = |(id, known): &(&String, &Known)| {
+            !present.contains(id.as_str()) && !unread.contains(&known.summary.project)
+        };
+        let gone: Vec<String> = known.iter().filter(is_gone).map(|(id, _)| id.clone()).collect();
         let stale = |(paths, len, _): &(Paths, u64, SystemTime)| {
             known.get(paths.id().as_str()).is_none_or(|k| (k.covered, k.meta) != (*len, names_of(paths)))
         };
@@ -575,13 +605,16 @@ impl Index {
         // A list that began with the files goes on with them, or it would skip some.
         let began_with_files = query.after.as_deref().is_some_and(|after| after.starts_with("files."));
         // To go on with an older session without a word is worse than to read a few files.
-        let is_behind = query.after.is_none()
-            && query.project.as_ref().is_some_and(|project| self.catch_up(project).is_err());
-        if began_with_files || is_behind || !self.complete().unwrap_or(false) {
-            return Ok(self.list_files(query, limit));
-        }
+        let caught_up = match &query.project {
+            Some(project) if query.after.is_none() => self.catch_up(project),
+            _ => Ok(true),
+        };
+        let is_whole = match caught_up {
+            Ok(is_whole) if !began_with_files && self.complete().unwrap_or(false) => is_whole,
+            _ => return self.list_files(query, limit),
+        };
         let listed = self.with(|db| {
-            let mut wanted = vec!["(first_prompt != '' OR prompts > 0 OR named = 1)".to_owned()];
+            let mut wanted = vec![HAS_WORDS.to_owned()];
             let mut with: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
             let mut add = |condition: &str, value: Box<dyn rusqlite::ToSql>| {
                 with.push(value);
@@ -618,24 +651,25 @@ impl Index {
                 .query_map(with.as_slice(), |row| Ok((known_of(row)?.summary, row.get::<_, i64>("key")?)))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         });
-        let Ok(mut rows) = listed else { return Ok(self.list_files(query, limit)) };
+        let Ok(mut rows) = listed else { return self.list_files(query, limit) };
         let more = rows.len() > limit;
         rows.truncate(limit);
         let next = rows.last().filter(|_| more).map(|(last, key)| format!("{}.{key}", last.used_at));
-        Ok(Page { sessions: rows.into_iter().map(|(summary, _)| summary.shown()).collect(), next })
+        let sessions = rows.into_iter().map(|(summary, _)| summary.shown()).collect();
+        Ok(Page { sessions, next, is_whole })
     }
 
     /// Without an index: the newest files by their time, read one by one until the page is
     /// full.
-    pub fn list_files(&self, query: &ListQuery, limit: usize) -> Page {
-        let mut files = session_files(&self.dir, query.project.as_ref());
+    pub fn list_files(&self, query: &ListQuery, limit: usize) -> Result<Page> {
+        let (mut files, unread) = session_files(&self.dir, query.project.as_ref())?;
         files.sort_by(|(a, _, x), (b, _, y)| y.cmp(x).then_with(|| b.id().cmp(a.id())));
         // A page that began with the index goes on by time.
         let after = query.after.as_deref().and_then(|after| after.split_once('.'));
         let number = |text: &str| text.parse::<u64>().unwrap_or(0);
         let skip = after.filter(|(from, _)| *from == "files").map_or(0, |(_, i)| number(i) as usize);
         let before = after.filter(|(from, _)| *from != "files").map_or(u64::MAX, |(used, _)| number(used));
-        let mut page = Page::default();
+        let mut page = Page { is_whole: unread.is_empty(), ..Page::default() };
         for (i, (paths, ..)) in files.iter().enumerate().skip(skip) {
             if page.sessions.len() == limit {
                 page.next = Some(format!("files.{i}"));
@@ -645,6 +679,7 @@ impl Index {
                 continue;
             };
             let summary = read.summary;
+            page.is_whole &= read.covered > 0 || !has_a_line(paths, 0);
             let title = summary.title.to_lowercase();
             let wanted = (!read.first_prompt.is_empty() || summary.prompts > 0 || summary.named)
                 && summary.deleted_at.is_some() == query.deleted
@@ -656,7 +691,7 @@ impl Index {
                 page.sessions.push(summary.shown());
             }
         }
-        page
+        Ok(page)
     }
 
     pub fn search(&self, query: &SearchQuery) -> Result<Vec<SearchHit>> {
@@ -667,27 +702,11 @@ impl Index {
             let _ = self.catch_up(project);
             wanted = format!("scope : \"{}\" AND {wanted}", scope(project.as_str()));
         }
-        let found = self.with(|db| {
-            let mut rows = db.prepare_cached(
-                "SELECT p.session, p.seq FROM texts t JOIN places p ON p.key = t.rowid
-                 WHERE texts MATCH ?1 ORDER BY t.rowid DESC LIMIT ?2",
-            )?;
-            let mut one = db.prepare_cached(&format!("SELECT {COLUMNS} FROM sessions WHERE key = ?1"))?;
-            let mut seen = HashSet::new();
-            let mut hits = Vec::new();
-            let mut rows = rows.query(params![wanted, MOST_ROWS as i64])?;
-            while let Some(row) = rows.next()? {
-                let session: i64 = row.get(0)?;
-                if seen.insert(session) {
-                    let summary = one.query_row([session], known_of)?.summary.shown();
-                    hits.push((summary, row.get::<_, Option<i64>>(1)?.map(|seq| seq as u64)));
-                    if hits.len() == limit {
-                        break;
-                    }
-                }
-            }
-            Ok(hits)
-        })?;
+        let found = if query.deleted {
+            self.matching_deleted(&wanted, query.project.as_ref(), limit)?
+        } else {
+            self.with(|db| matching(db, &wanted, query.archived, limit))?
+        };
         let words: Vec<String> = query.text.split_whitespace().map(str::to_lowercase).collect();
         let hit = |(session, seq): (SessionSummary, Option<u64>)| {
             let text =
@@ -696,6 +715,34 @@ impl Index {
             SearchHit { session, seq, snippet, matches }
         };
         Ok(found.into_iter().map(hit).collect())
+    }
+
+    /// One after the other, the last used first, in a list that is only in memory.
+    fn matching_deleted(
+        &self,
+        wanted: &str,
+        project: Option<&ProjectId>,
+        limit: usize,
+    ) -> Result<Vec<(SessionSummary, Option<u64>)>> {
+        let query =
+            ListQuery { project: project.cloned(), deleted: true, limit: MOST_ROWS, ..ListQuery::default() };
+        let db = Connection::open_in_memory().map_err(failed)?;
+        db.execute_batch(SCHEMA).map_err(failed)?;
+        let mut all = Vec::new();
+        for session in self.list(&query)?.sessions {
+            let paths = Paths::new(self.dir.join(session.project.as_str()), session.id.clone());
+            let Some(mut read) = read_session(&paths, None) else { continue };
+            // Else its words would be left out here, too.
+            read.summary.deleted_at = None;
+            put(&db, &read).map_err(failed)?;
+            let found = matching(&db, wanted, None, 1).map_err(failed)?;
+            all.extend(found.into_iter().map(|(_, seq)| (session.clone(), seq)));
+            drop_session(&db, session.id.as_str()).map_err(failed)?;
+            if all.len() == limit {
+                break;
+            }
+        }
+        Ok(all)
     }
 
     fn text_of(&self, session: &SessionSummary, seq: u64) -> Option<String> {
@@ -727,9 +774,13 @@ impl Index {
     /// Whether another session was forked from this one.
     pub fn has_forks(&self, id: &SessionId) -> bool {
         self.has_known_forks(id).unwrap_or_else(|| {
-            session_files(&self.dir, None).into_iter().any(|(paths, ..)| {
+            let is_fork = |paths: Paths| {
                 let header = SessionReader::open(paths).ok().and_then(|r| r.header().forked_from.clone());
                 header.is_some_and(|origin| origin.id == *id)
+            };
+            // Who can't look keeps what a fork would need.
+            session_files(&self.dir, None).map_or(true, |(all, unread)| {
+                !unread.is_empty() || all.into_iter().any(|(paths, ..)| is_fork(paths))
             })
         })
     }
@@ -754,23 +805,41 @@ impl Index {
     }
 }
 
-/// Every session file, with its length and when it last changed.
-fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Vec<(Paths, u64, SystemTime)> {
-    let mut all = Vec::new();
-    for project in project.map_or_else(|| project::folders(sessions), |project| vec![project.clone()]) {
-        let dir = sessions.join(project.as_str());
-        for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
+/// Each with its length and when it last changed.
+type Files = Vec<(Paths, u64, SystemTime)>;
+
+/// Every session file, and the projects whose folder can't be read now. Of a single project that is an error.
+fn session_files(sessions: &Path, project: Option<&ProjectId>) -> Result<(Files, Vec<ProjectId>)> {
+    let (mut all, mut unread) = (Vec::new(), Vec::new());
+    let projects = match project {
+        Some(project) => vec![project.clone()],
+        None => project::try_folders(sessions).map_err(StoreError::io(sessions))?,
+    };
+    for one in projects {
+        let dir = sessions.join(one.as_str());
+        let entries = match fsio::entries(&dir) {
+            Ok(entries) => entries,
+            Err(error) if project.is_some() => return Err(StoreError::io(&dir)(error)),
+            Err(_) => {
+                unread.push(one);
+                continue;
+            }
+        };
+        for entry in entries {
             let name = entry.file_name();
             // Copies of a sync service and other strangers have names we never give.
             let id =
                 name.to_str().and_then(|name| name.strip_suffix(".jsonl")).and_then(|id| id.parse().ok());
             let Some(id) = id else { continue };
-            let Some(meta) = fsio::metadata_now(&entry).ok().filter(fs::Metadata::is_file) else { continue };
-            let time = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            all.push((Paths::new(dir.clone(), id), meta.len(), time));
+            let (len, time) = match fsio::patiently(|| fsio::metadata_now(&entry)) {
+                Ok(meta) if meta.is_file() => (meta.len(), meta.modified().unwrap_or(SystemTime::UNIX_EPOCH)),
+                Err(error) if error.kind() != io::ErrorKind::NotFound => (0, SystemTime::UNIX_EPOCH),
+                _ => continue,
+            };
+            all.push((Paths::new(dir.clone(), id), len, time));
         }
     }
-    all
+    Ok((all, unread))
 }
 
 /// Whether a whole line, or a very long one, stands behind this place. Half a line is what a program that was killed
@@ -789,7 +858,7 @@ fn has_a_line(paths: &Paths, from: u64) -> bool {
 
 /// Tells one version of the names file from another. Its time is too coarse for that.
 fn names_of(paths: &Paths) -> i64 {
-    match fs::read(paths.meta()) {
+    match fsio::patiently(|| fs::read(paths.meta())) {
         Ok(text) => i64::from_le_bytes(*blake3::hash(&text).as_bytes().first_chunk().unwrap_or(&[1; 8])),
         Err(_) => 0,
     }
@@ -816,35 +885,56 @@ fn leave_out_what_was_taken_back(
     }
 }
 
-/// Read a session, or only what was added to it. `None` when nothing is new or it is gone.
+/// Read a session, or only what was added to it. `None` when nothing is new or it is gone. One that is there and can't
+/// be read keeps the row it has, or gets one that says so, and every list tries it again.
 fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
-    let len = fs::metadata(paths.log()).ok()?.len();
+    match try_to_read(paths, known) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(_) if known.is_some() => None,
+        // Nothing of it is covered, so it is behind until it was read.
+        Err(_) => Some(unreadable(paths, 0)?),
+    }
+}
+
+fn unreadable(paths: &Paths, covered: u64) -> Option<Read> {
+    let project = ProjectId(paths.dir().file_name()?.to_string_lossy().into_owned());
+    let changed = meta::read(paths);
+    let mut summary = SessionSummary::empty(paths.id().clone(), project);
+    summary.title = changed.title.unwrap_or_else(|| "(can't be read)".into());
+    (summary.named, summary.damaged) = (true, true);
+    // When nobody can tell, it may be the last one of all.
+    summary.used_at = match modified(&paths.log()) {
+        0 => fsio::now_ms(),
+        time => time as u64 / 1_000_000,
+    };
+    summary.deleted_at = changed.deleted_at;
+    let meta = names_of(paths);
+    Some(Read { summary, first_prompt: String::new(), covered, meta, texts: Vec::new(), more: false })
+}
+
+/// An error means that the system doesn't let us read it now. What is in it is another matter.
+fn try_to_read(paths: &Paths, known: Option<&Known>) -> io::Result<Option<Read>> {
+    let len = fsio::patiently(|| fs::metadata(paths.log()))?.len();
     let names = names_of(paths);
     if known.is_some_and(|k| (k.covered, k.meta) == (len, names)) {
-        return None;
+        return Ok(None);
     }
-    let project = ProjectId(paths.dir().file_name()?.to_string_lossy().into_owned());
-    let reader = SessionReader::open(paths.clone());
-    let changed = meta::read(paths);
-    let Ok(reader) = reader else {
-        // It can't be read, and still must not disappear without a word.
-        let mut summary = SessionSummary::empty(paths.id().clone(), project);
-        summary.title = changed.title.clone().unwrap_or_else(|| "(can't be read)".into());
-        (summary.named, summary.damaged) = (true, true);
-        summary.used_at = modified(&paths.log()) as u64 / 1_000_000;
-        summary.deleted_at = changed.deleted_at;
-        return Some(Read {
-            summary,
-            first_prompt: String::new(),
-            covered: len,
-            meta: names,
-            texts: Vec::new(),
-            more: false,
-        });
+    let Some(project) = paths.dir().file_name().map(|name| ProjectId(name.to_string_lossy().into_owned()))
+    else {
+        return Ok(None);
     };
+    fsio::patiently(|| fsio::open_ours(&paths.log(), fsio::private_file().read(true)))?;
+    let reader = match SessionReader::open(paths.clone()) {
+        Ok(reader) => reader,
+        Err(StoreError::Io { source, .. }) if is_for_now(&source) => return Err(source),
+        // What is in it makes no sense, and still it must not disappear without a word.
+        Err(_) => return Ok(unreadable(paths, len)),
+    };
+    let changed = meta::read(paths);
     // A file only ever grows. One that is shorter is another one. And one that was deleted
     // has nothing in the search any more.
-    let known = known.filter(|k| k.covered <= len && k.summary.deleted_at.is_none());
+    let known = known.filter(|k| k.covered > 0 && k.covered <= len && k.summary.deleted_at.is_none());
     let header = reader.header();
     let mut summary = known.map_or_else(
         || SessionSummary {
@@ -860,7 +950,7 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
     let mut texts = Vec::new();
     let from = known.map_or(0, |k| reader.first_after(k.covered));
     for at in from..reader.len() {
-        let kind = reader.kind(at)?;
+        let Some(kind) = reader.kind(at) else { continue };
         if !matches!(
             kind,
             EventKind::Prompt | EventKind::Message | EventKind::Usage | EventKind::State | EventKind::Goal
@@ -871,7 +961,11 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         if reader.of_agent(at) && kind != EventKind::Usage {
             continue;
         }
-        let Some(record) = reader.records(at..at + 1).ok()?.pop() else { continue };
+        let record = match reader.records(at..at + 1) {
+            Err(StoreError::Io { source, .. }) => return Err(source),
+            records => records.unwrap_or_default().pop(),
+        };
+        let Some(record) = record else { continue };
         summary.used_at = summary.used_at.max(record.at);
         match record.known() {
             Some(EventBody::MessageAdded { message })
@@ -942,7 +1036,15 @@ fn read_session(paths: &Paths, known: Option<&Known>) -> Option<Read> {
         (changed.tags, changed.archived, changed.deleted_at);
     // Half a line at the end is read next time, when it is whole.
     let covered = reader.end().0;
-    Some(Read { summary, first_prompt, covered, meta: names, texts, more: known.is_some() })
+    Ok(Some(Read { summary, first_prompt, covered, meta: names, texts, more: known.is_some() }))
+}
+
+/// Whether the system refuses, and not the content.
+fn is_for_now(error: &io::Error) -> bool {
+    !matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput | io::ErrorKind::UnexpectedEof
+    )
 }
 
 /// `codex 1798639500000 <id>`: what the index keeps about an import. The first word is shown.
@@ -951,6 +1053,11 @@ fn origin_text(from: &Imported) -> String {
 }
 
 impl SessionSummary {
+    /// Nothing in its file could be read, so all but its name and its time is unknown.
+    pub fn is_unread(&self) -> bool {
+        self.damaged && self.events == 0
+    }
+
     /// For showing, only the name of the other agent.
     fn shown(mut self) -> Self {
         self.imported_from = self.imported_from.and_then(|from| Some(from.split(' ').next()?.to_owned()));
@@ -1096,6 +1203,40 @@ fn put(db: &Connection, read: &Read) -> rusqlite::Result<()> {
         add(Some(*seq), &separate(beginning(text, MOST_TEXT)))?;
     }
     Ok(())
+}
+
+/// Each session with its newest match.
+fn matching(
+    db: &Connection,
+    wanted: &str,
+    archived: Option<bool>,
+    limit: usize,
+) -> rusqlite::Result<Vec<(SessionSummary, Option<u64>)>> {
+    let only = match archived {
+        Some(archived) => {
+            format!("JOIN sessions s ON s.key = p.session AND s.archived = {}", i64::from(archived))
+        }
+        None => String::new(),
+    };
+    let mut rows = db.prepare_cached(&format!(
+        "SELECT p.session, p.seq FROM texts t JOIN places p ON p.key = t.rowid {only}
+         WHERE texts MATCH ?1 ORDER BY t.rowid DESC LIMIT ?2"
+    ))?;
+    let mut one = db.prepare_cached(&format!("SELECT {COLUMNS} FROM sessions WHERE key = ?1"))?;
+    let mut seen = HashSet::new();
+    let mut hits = Vec::new();
+    let mut rows = rows.query(params![wanted, MOST_ROWS as i64])?;
+    while let Some(row) = rows.next()? {
+        let session: i64 = row.get(0)?;
+        if seen.insert(session) {
+            let summary = one.query_row([session], known_of)?.summary.shown();
+            hits.push((summary, row.get::<_, Option<i64>>(1)?.map(|seq| seq as u64)));
+            if hits.len() == limit {
+                break;
+            }
+        }
+    }
+    Ok(hits)
 }
 
 fn drop_texts(db: &Connection, id: &str) -> rusqlite::Result<()> {

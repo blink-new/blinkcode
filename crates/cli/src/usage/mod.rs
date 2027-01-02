@@ -21,7 +21,7 @@ pub struct Arguments {
     /// What was spent on this computer in so many days, today included. Needs no network
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=3650))]
     days: Option<u32>,
-    /// The same, grouped. Without --days it is about the last 7
+    /// The same, grouped. Without --days it is about the last 7. --json always has all four groups
     #[arg(long, value_enum, value_name = "GROUP")]
     by: Option<spent::By>,
 }

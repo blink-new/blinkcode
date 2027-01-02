@@ -19,8 +19,8 @@ use std::{
 use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
     App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
-    Price, Screen, ServerOrder, SessionReply, SessionWish, Setup, Since, Theme, Trusted, end_by, picture,
-    run, run_plain,
+    Price, Screen, ServerOrder, SessionReply, SessionWish, Sessions, Setup, Since, Theme, Trusted, end_by,
+    picture, run, run_plain,
 };
 
 struct Arguments {
@@ -284,7 +284,7 @@ impl Host for ThisFolder {
         Ok(())
     }
 
-    fn sessions(&self, query: &str, _everywhere: bool) -> Vec<Choice> {
+    fn sessions(&self, query: &str, _everywhere: bool) -> Sessions {
         let session = |value: &str, title: &str, detail: &str| Choice {
             value: value.into(),
             label: Some(title.into()),
@@ -296,7 +296,7 @@ impl Host for ThisFolder {
             session("0198e7b1", "Why is the order list slow?", "yesterday   $0.12"),
         ];
         let fits = |choice: &Choice| choice.label.iter().any(|title| title.to_lowercase().contains(query));
-        all.into_iter().filter(fits).collect()
+        Sessions { found: all.into_iter().filter(fits).collect(), is_whole: true }
     }
 
     fn trust(&self, which: &[usize]) -> Result<Trusted, String> {

@@ -120,10 +120,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     // with the session.
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     // A screen without a session is of no use to anybody.
+    let none = || (Exit::Usage, "No session to resume in this folder".to_owned());
     let missing = match &args.resume {
         _ if chooses => {
             args.resume = None;
-            (!folder::has_sessions(&here)).then(|| "No session to resume in this folder".to_owned())
+            sessions::has_none(&here).then(none)
         }
         Some(text) => match sessions::look_for(text, &here) {
             Ok(()) => None,
@@ -132,14 +133,16 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 return Exit::Usage;
             }
         },
-        None if args.continue_last && !folder::has_sessions(&here) => {
-            Some("No session to resume in this folder".to_owned())
-        }
+        None if args.continue_last => match sessions::has_last(&here) {
+            Ok(true) => None,
+            Ok(false) => Some(none()),
+            Err(why) => Some((Exit::Failed, why)),
+        },
         None => None,
     };
-    if let Some(why) = missing {
+    if let Some((exit, why)) = missing {
         out::error(&format!("{why}. Run `blinkcode` to start a new session."));
-        return Exit::Usage;
+        return exit;
     }
     let config = look::load(&here).ok();
     let mut setup = Setup::from_environment();

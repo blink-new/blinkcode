@@ -8,6 +8,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::PathBuf,
+    time::Duration,
 };
 
 use blinkcode_protocol::{Access, EventBody, Part, Question, Role, ToolCall, TurnOutcome};
@@ -23,6 +24,8 @@ const REGISTER: &str = ".open";
 /// So many events are looked at from the end. The state is nearly always in the last few.
 const LOOK_BACK: usize = 4_000;
 const PIECE: usize = 64;
+/// A program has written its entry long before this, also on a computer that stood still.
+const TO_BEGIN: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -141,12 +144,37 @@ impl Store {
         self.sessions().join(REGISTER)
     }
 
-    fn project_in_register(&self, id: &SessionId) -> Option<String> {
-        let project = fs::read_to_string(self.register().join(id.as_str()).join("project")).ok()?;
-        // It becomes a part of a path.
-        let is_name = !project.starts_with('.') && !project.contains(['/', '\\', ':', '\0']);
-        (is_name && !project.is_empty()).then_some(project)
+    /// Never that of a program which begins right now: an entry that is gone isn't made again, and its session would be
+    /// missing in the live list for as long as it is open.
+    fn drop_entry_of_a_killed_program(&self, id: &SessionId) {
+        let entry = self.register().join(id.as_str());
+        let remove = || {
+            let _ = fs::remove_dir_all(&entry);
+        };
+        // Read once: it is made in two steps, and the second can come at any time.
+        let file = entry.join("project");
+        let text = fs::read_to_string(&file);
+        if let Some(project) = text.as_ref().ok().and_then(|text| name_of_project(text)) {
+            let paths = Paths::new(self.sessions().join(project), id.clone());
+            return Lock::while_free(&paths.lock(), remove);
+        }
+        let changed = fs::metadata(&file).or_else(|_| fs::metadata(&entry)).and_then(|meta| meta.modified());
+        let is_old = changed.is_ok_and(|at| at.elapsed().is_ok_and(|since| since > TO_BEGIN));
+        if is_old || text.is_ok_and(|text| !text.is_empty()) {
+            remove();
+        }
     }
+
+    fn project_in_register(&self, id: &SessionId) -> Option<String> {
+        let text = fs::read_to_string(self.register().join(id.as_str()).join("project")).ok()?;
+        name_of_project(&text).map(str::to_owned)
+    }
+}
+
+/// It becomes a part of a path.
+fn name_of_project(text: &str) -> Option<&str> {
+    let is_name = !text.is_empty() && !text.starts_with('.') && !text.contains(['/', '\\', ':', '\0']);
+    is_name.then_some(text)
 }
 
 impl LiveList {
@@ -208,8 +236,7 @@ impl LiveList {
         let mut open = HashSet::new();
         for id in ids {
             if !self.store.is_open(&id) {
-                // Its program was killed.
-                let _ = fs::remove_dir_all(self.store.register().join(id.as_str()));
+                self.store.drop_entry_of_a_killed_program(&id);
                 continue;
             }
             let followed = match self.open.remove(&id) {

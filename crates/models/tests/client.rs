@@ -424,6 +424,51 @@ async fn an_error_has_the_wait_and_never_the_key() {
     assert!(text.starts_with("Slow down") && text.contains("req-1") && !text.contains("TESTTEST"), "{text}");
 }
 
+/// A level that was named and can't be sent is never left out without a word. What counts is what was known when the
+/// request went out, also when the list of models comes while the model answers.
+#[tokio::test]
+async fn a_level_that_is_not_sent_is_told() {
+    let listed = |levels: &[&str]| {
+        json!({"data": [{"id": "maker/other", "type": "language", "context_window": 200_000,
+            "supported_parameters": ["tools"], "reasoning_options": [{"type": "effort", "values": levels}]}]})
+    };
+    let asks = || ModelRequest { effort: Some(Effort::High), ..hello("maker/other") };
+    for (list, words) in [
+        (None, Some("because the list of its levels isn't here yet")),
+        (Some(listed(&[])), Some("has no effort levels, so high has no effect")),
+        (Some(listed(&["low", "high"])), None),
+    ] {
+        let gate = Arc::new(Barrier::new(2));
+        let server = FakeModel::start([Reply::text("Yes.").waits_at(&gate)]).await.unwrap();
+        let client = client(preset("blink", server.url()));
+        let is_late = list.is_none();
+        server.route("/v1/models", Reply::json(list.unwrap_or_else(|| listed(&["low", "high"]))));
+        if !is_late {
+            client.refresh_models().await.unwrap();
+        }
+        let meanwhile = async {
+            while !server.requests().iter().any(|request| request.path.ends_with("/chat/completions")) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            if is_late {
+                client.refresh_models().await.unwrap();
+            }
+            gate.wait().await;
+        };
+        let ((events, error), ()) = tokio::join!(collect(&client, asks()), meanwhile);
+        assert_eq!(error, None);
+        let told: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                ModelEvent::Notice { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(told.len(), usize::from(words.is_some()), "{told:?}");
+        assert!(words.is_none_or(|words| told[0].contains(words)), "{told:?}");
+    }
+}
+
 /// MODEL-141, MODEL-176
 #[tokio::test]
 async fn a_field_the_server_refuses_is_left_out_from_then_on() {

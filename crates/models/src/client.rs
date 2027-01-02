@@ -34,7 +34,7 @@ use crate::{
     json::Read,
     names::Names,
     printed::{PRINTED_LASTS, PrintedKey, Renews},
-    profile::other_effort,
+    profile::{NoLevel, other_effort},
     reading::{Reading, was_cut},
     wire::{Call, Emitter, rough_size},
 };
@@ -321,6 +321,8 @@ struct Prepared {
     origin: Origin,
     profile: Profile,
     model: Arc<ModelInfo>,
+    /// The provider had said by then which models it has.
+    knew_the_list: bool,
 }
 
 impl Client {
@@ -518,15 +520,24 @@ impl Client {
 
     /// The effort a model really works at when this one is chosen, or none.
     pub fn effort(&self, model: &str, chosen: Option<Effort>) -> ChosenEffort {
+        self.effort_of(model, &self.profile(model), &self.model(model), chosen)
+    }
+
+    fn effort_of(
+        &self,
+        model: &str,
+        profile: &Profile,
+        known: &ModelInfo,
+        chosen: Option<Effort>,
+    ) -> ChosenEffort {
         let endpoint = &self.0.endpoint;
-        let profile = self.profile(model);
         // A server we know nothing about isn't told, because it may refuse the word.
         let is_told = endpoint.format_for(&profile.formats) == Format::Messages
             || endpoint.dialect.reasoning != ReasoningStyle::None;
         if !is_told {
             return ChosenEffort::Unset;
         }
-        profile.choose_effort(self.wanted_effort(model, chosen), self.model(model).efforts.as_deref())
+        profile.choose_effort(self.wanted_effort(model, chosen), known.efforts.as_deref())
     }
 
     pub fn profile(&self, model: &str) -> Profile {
@@ -877,6 +888,7 @@ impl Client {
             let from = from.filter(|from| *from <= request.messages.len()).unwrap_or(0);
             (learned.refused.get(&request.model).cloned().unwrap_or_default(), from)
         };
+        let knew_the_list = self.0.catalog.age().is_some();
         let call = Call {
             request,
             endpoint,
@@ -897,7 +909,17 @@ impl Client {
         }
         let url = self.resolve(&endpoint.url(format), name)?;
         let size = usize::try_from(rough_size(request)).unwrap_or(0);
-        Ok(Prepared { format, url, body, size: size + size / 8 + 4_096, names, origin, profile, model })
+        Ok(Prepared {
+            format,
+            url,
+            body,
+            size: size + size / 8 + 4_096,
+            names,
+            origin,
+            profile,
+            model,
+            knew_the_list,
+        })
     }
 
     /// A packed request failed. Says whether the same one has to go out at once as it is: when somebody says
@@ -1148,14 +1170,23 @@ impl Client {
         mut notices: Vec<String>,
         seat: Option<OwnedSemaphorePermit>,
     ) -> ModelStream {
-        let Prepared { format, names, origin, profile, model, .. } = prepared;
+        let Prepared { format, names, origin, profile, model, knew_the_list, .. } = prepared;
         if request.temperature.is_some() && profile.temperature == Temperature::Fixed {
             notices
                 .push(format!("The maker of {} fixed its temperature, so yours is not used.", request.model));
         }
         if let Some(asked) = request.effort {
-            let chosen = self.effort(&request.model, Some(asked));
-            notices.extend(other_effort(&request.model, asked, &chosen));
+            // By what was known when it was sent. The list can have come since.
+            let chosen = self.effort_of(&request.model, &profile, &model, Some(asked));
+            let why = if self.0.endpoint.id != "blink" {
+                NoLevel::NoWord
+            } else if knew_the_list {
+                // The gateway's list names the levels of every model that has some.
+                NoLevel::HasNone
+            } else {
+                NoLevel::NotKnownYet
+            };
+            notices.extend(other_effort(&request.model, asked, &chosen, why));
         }
         let own = self.own(&request.model);
         notices.extend(own.and_then(|own| own.complaint(&request.model)));

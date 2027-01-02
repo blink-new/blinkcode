@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use blinkcode_testkit::{Reply, look::has_begun};
+use blinkcode_testkit::Reply;
 use serde_json::json;
 use support::*;
 
@@ -680,7 +680,7 @@ async fn the_list_of_50_000_sessions_opens_at_once() {
     }
     // Two processors, as many computers in a cloud have. With more of them nobody sees what else runs at the start.
     let terminal = person::open_shell(&stage, r#"exec taskset -c 0,1 "$BLINKCODE""#, &[]);
-    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.wait_until("the session to begin", blinkcode_testkit::look::has_begun).unwrap();
     let start = Instant::now();
     terminal.type_text("/resume ").unwrap();
     terminal.wait_for("saved task 499").unwrap();

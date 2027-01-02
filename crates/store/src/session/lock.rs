@@ -71,6 +71,17 @@ impl Lock {
             .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
     }
 
+    /// Does this only when no program has it, and none can take it meanwhile. Others that look are not disturbed. When
+    /// nobody can tell, as with too many open files, it isn't done.
+    pub fn while_free(path: &Path, run: impl FnOnce()) {
+        match fsio::open_ours(path, fsio::private_file().read(true)) {
+            Ok(file) if file.try_lock_shared().is_ok() => run(),
+            // Nobody has ever taken it.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => run(),
+            _ => {}
+        }
+    }
+
     /// Wait for a lock that is only ever held for a moment.
     pub fn wait(path: &Path) -> Result<Self> {
         let file = fsio::open_ours(path, fsio::private_file().read(true).write(true).create(true))
