@@ -13,6 +13,7 @@
 //! a permission, and then the mode. Some things no permission lifts: deleting a disk, a home
 //! folder or a project, writing where programs are started from, and leaving the sandbox.
 
+mod behind;
 mod code;
 mod deeds;
 mod engine;
@@ -21,6 +22,7 @@ mod folders;
 mod glob;
 mod ignored;
 mod judge;
+mod led;
 mod made;
 mod paths;
 mod policy;
@@ -35,11 +37,12 @@ mod windows;
 pub use deeds::{Deed, Does, Facts, Name, Script, Touched};
 pub use engine::{Action, Call, Evaluation, Hold, Offer, PermissionEngine, RefusedFiles, Sandbox, Shell};
 pub use facts::{CommandFacts, Place, Word};
+pub use led::{Led, Named, Turned, known_in_worktree};
 pub use made::Made;
 pub use paths::{Outside, Places, common_at_home};
 pub use policy::{PolicyCheck, PolicyExample, PolicyFailure, PolicyFile, PolicyFileError};
 pub use rules::{NotTaken, Rule, RuleProblem, RuleSet};
-pub use syntax::{Joint, RedirectKind, Unreadable};
+pub use syntax::{Dialect, Joint, RedirectKind, Unreadable};
 
 use std::path::Path;
 
@@ -51,6 +54,17 @@ impl ShellParser {
     /// The commands in the order they stand, those in substitutions, loops and functions
     /// included. An error says what can't be read; nothing is known about such a line.
     pub fn parse(&self, line: &str, cwd: &Path, places: &Places) -> Result<Vec<CommandFacts>, Unreadable> {
-        facts::facts(syntax::parse(line)?, facts::Cwds::one(cwd.to_path_buf()), places, false)
+        self.parse_as(Dialect::Bash, line, cwd, places)
+    }
+
+    /// The same for a line that another shell reads.
+    pub fn parse_as(
+        &self,
+        dialect: Dialect,
+        line: &str,
+        cwd: &Path,
+        places: &Places,
+    ) -> Result<Vec<CommandFacts>, Unreadable> {
+        facts::facts(syntax::parse(line, dialect)?, facts::Cwds::one(cwd.to_path_buf()), places, false)
     }
 }

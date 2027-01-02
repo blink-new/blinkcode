@@ -2,16 +2,20 @@
 
 use std::{
     cell::OnceCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::OsStr,
     fs, io,
     path::{Component, Path, PathBuf},
+    sync::LazyLock,
 };
 
 use blinkcode_config::{Config, Level, Origin, is_pattern, with_tilde};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::glob::{Pattern, Token};
+use crate::{
+    Led,
+    glob::{Pattern, Token},
+};
 
 /// The folders a decision depends on.
 #[derive(Debug, Clone, Default)]
@@ -56,6 +60,19 @@ pub struct Places {
     changeable: Vec<PathBuf>,
     /// Folders that don't count, because a command may have made the link that leads to them.
     left_out: Vec<PathBuf>,
+    /// Those that led somewhere else when they were first used.
+    turned: HashSet<PathBuf>,
+    /// Where WSL has the disks of Windows, when this is WSL.
+    pub(crate) disks: Option<PathBuf>,
+}
+
+/// Whether this is the Linux inside of Windows.
+fn is_wsl() -> bool {
+    static IS_WSL: LazyLock<bool> = LazyLock::new(|| {
+        let version = std::fs::read_to_string("/proc/version").unwrap_or_default().to_lowercase();
+        cfg!(target_os = "linux") && ["microsoft", "wsl"].iter().any(|name| version.contains(name))
+    });
+    *IS_WSL
 }
 
 /// What the settings close around the session (`permissions.blockReadsOutsideWorkingDirectories`, `permissions.blockWritesOutsideWorkingDirectories`).
@@ -92,20 +109,33 @@ impl Places {
         self.session.push(project.clone());
         self.roots.push(project);
         self.home = home.map(|home| self.lead(home));
+        self.disks = is_wsl().then(|| "/mnt".into());
         self
     }
 
+    /// As in WSL, with the disks of Windows in this folder.
+    #[must_use]
+    pub fn with_disks_of_windows(self, folder: impl Into<PathBuf>) -> Self {
+        Self { disks: Some(folder.into()), ..self }
+    }
+
     /// The project, the folders the person added to it, and our own.
-    pub fn from_config(config: &Config) -> Self {
-        Self::default().of_config(config)
+    pub fn from_config(config: &Config, named: &Led) -> Self {
+        let (led, turned) = (named.open.clone(), named.closed.keys().cloned().collect());
+        Self { led, turned, ..Self::default() }.of_config(config)
     }
 
     /// The same for settings that changed while a session runs. What was there before leads where it
     /// led then. A new folder counts unless a command may have made it lead elsewhere.
-    pub fn from_config_after(config: &Config, earlier: &Self) -> Self {
+    pub fn from_config_after(config: &Config, named: &Led, earlier: &Self) -> Self {
         let mut changeable = [&*earlier.roots, &*earlier.temp].concat();
         changeable.extend(writable(config).map(|folder| earlier.led(&folder)));
-        Self { led: earlier.led.clone(), changeable, ..Self::default() }.of_config(config)
+        let (mut led, mut turned) = (earlier.led.clone(), earlier.turned.clone());
+        turned.extend(named.closed.keys().filter(|folder| !led.contains_key(*folder)).cloned());
+        for (folder, leads_to) in &named.open {
+            led.entry(folder.clone()).or_insert_with(|| leads_to.clone());
+        }
+        Self { led, turned, changeable, ..Self::default() }.of_config(config)
     }
 
     fn of_config(self, config: &Config) -> Self {
@@ -116,7 +146,7 @@ impl Places {
         };
         for text in &config.settings().sandbox.writable {
             let folder = paths.resolve(&project.root, text);
-            let real = places.lead(folder.clone());
+            let Some(real) = places.lead_safely(folder.clone()) else { continue };
             if !by_project(&["sandbox", "writable"], text) {
                 places.session.extend([straight(&folder), real]);
             }
@@ -161,6 +191,9 @@ impl Places {
 
     /// For a folder that opens something.
     fn lead_safely(&mut self, folder: PathBuf) -> Option<PathBuf> {
+        if self.turned.contains(&folder) {
+            return None;
+        }
         if self.led.contains_key(&folder) || self.changeable.is_empty() {
             return Some(self.lead(folder));
         }
@@ -868,7 +901,7 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 }
 
 /// Where a path leads, unless it goes through a link in a place where something can change it.
-fn firm(path: &Path, is_changeable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+pub(crate) fn firm(path: &Path, is_changeable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     let parts = |path: &Path| -> Vec<PathBuf> {
         path.components().rev().map(|part| PathBuf::from(part.as_os_str())).collect()
     };
@@ -1094,6 +1127,7 @@ pub(crate) fn is_secret(path: &Path) -> bool {
     let in_folder = |folder: &str| names.iter().rev().nth(1).is_some_and(|name| name == folder);
     let example = [".example", ".sample", ".template", ".dist", ".defaults", ".schema"];
     (last == ".env" || last.starts_with(".env.")) && !example.iter().any(|end| last.ends_with(end))
+        || last.strip_suffix(".env").is_some_and(names_an_environment)
         || matches!(
             last,
             ".netrc"
@@ -1124,6 +1158,17 @@ pub(crate) fn is_secret(path: &Path) -> bool {
         || last == "environ" && names.first().is_some_and(|name| name == "proc")
 }
 
+/// What stands before `.env` in `config/prod.env`. `example.env` has no keys, and `process.env` is how code calls the
+/// variables it was started with.
+fn names_an_environment(name: &str) -> bool {
+    let word = name.trim_end_matches('\\').rsplit(['.', '-', '_']).next().unwrap_or_default();
+    ![
+        "", "example", "sample", "template", "dist", "defaults", "schema", "process", "meta", "deno", "bun",
+        "os",
+    ]
+    .contains(&word)
+}
+
 /// Files that say where Git finds its settings: with one of them any folder becomes its own.
 pub(crate) fn moves_git(path: &Path) -> bool {
     let names = careless_names(path);
@@ -1141,8 +1186,9 @@ pub(crate) fn secret_in(folder: &Path) -> Option<PathBuf> {
 
 /// Whether a pattern for names can stand for a file with keys.
 pub(crate) fn may_name_a_secret(pattern: &Pattern) -> bool {
-    const SOME: [&str; 14] = [
+    const SOME: [&str; 15] = [
         ".env",
+        "prod.env",
         ".env.local",
         ".env.production",
         "id_rsa",
@@ -1457,13 +1503,31 @@ mod tests {
         for path in [
             ".env",
             ".env.production",
+            "config/prod.env",
+            "production.env",
+            "Staging.ENV",
+            "my-app.local.env",
             "certs/server.pem",
             "/home/me/.ssh/id_ed25519",
             "/home/me/.aws/credentials",
         ] {
             assert!(is_secret(Path::new(path)), "{path}");
         }
-        for path in [".env.example", "src/env.rs", "key.rs", "/home/me/.ssh/id_ed25519.pub", ".envrc.md"] {
+        for path in [
+            ".env.example",
+            "example.env",
+            "config/prod.example.env",
+            "my_sample.env",
+            "process.env",
+            "import.meta.env",
+            // On Windows this is the file `.env` in a folder.
+            if cfg!(windows) { "env" } else { r"process\.env" },
+            "src/env.rs",
+            "prod.env.md",
+            "key.rs",
+            "/home/me/.ssh/id_ed25519.pub",
+            ".envrc.md",
+        ] {
             assert!(!is_secret(Path::new(path)), "{path}");
         }
     }

@@ -18,13 +18,15 @@ use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{
     Made, Places, RuleSet, ShellParser,
+    behind::Language,
     deeds::{self, Deed, Facts, host},
     facts::{CommandFacts, Word},
     folders::{Folders, Mark, Most, Wanted, fewer},
     glob::{Pattern, ReadyPattern},
     ignored,
     judge::{
-        Effect, FileUse, GOES_ONLINE, Judged, Via, Where, judge, runs_anything, shown_word, starts_anything,
+        Effect, FileUse, GOES_ONLINE, Judged, Via, Where, behind_line, judge, runs_anything, shown_word,
+        starts_anything,
     },
     made::clock,
     paths::{self, Device, Guard, Names, Spot, in_small_letters},
@@ -33,7 +35,7 @@ use crate::{
         names_of_agent, new_rule,
     },
     sums,
-    syntax::Unreadable,
+    syntax::{Dialect, Read, Unreadable},
     table::table,
     windows,
 };
@@ -112,11 +114,39 @@ pub struct Offer {
 /// Which language commands are written in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Shell {
-    /// Bash, Zsh or `sh`.
+    /// Bash or Zsh. On Windows it is the Bash of Git.
     #[default]
     Posix,
+    /// Where there is neither: dash, BusyBox, or whatever else `sh` is.
+    Sh,
     PowerShell,
     Cmd,
+}
+
+impl Shell {
+    fn language(self) -> Option<Language> {
+        match self {
+            Self::Posix | Self::Sh => None,
+            Self::PowerShell => Some(Language::PowerShell),
+            Self::Cmd => Some(Language::Cmd),
+        }
+    }
+
+    /// The one that runs the commands of a model here.
+    fn of_this_computer() -> Self {
+        #[cfg(unix)]
+        return Self::of(&blinkcode_config::shell().0);
+        #[cfg(not(unix))]
+        Self::Posix
+    }
+
+    #[cfg(unix)]
+    fn of(program: &Path) -> Self {
+        match Dialect::of(file_name(&program.to_string_lossy())) {
+            Dialect::Bash => Self::Posix,
+            Dialect::Sh => Self::Sh,
+        }
+    }
 }
 
 /// What the sandbox of this computer can hold, and what the person wants of it.
@@ -390,7 +420,7 @@ impl PermissionEngine {
         if !line.contains("tmp") && !self.places.temps().iter().any(names_one) {
             return;
         }
-        let Ok(facts) = ShellParser.parse(line, &paths::real(cwd), &self.places) else { return };
+        let Ok(facts) = self.facts(line, cwd) else { return };
         let judged = judge(&facts, &self.places);
         let of_each = judged.iter().filter(|part| part.effect != Effect::Harmless);
         let named =
@@ -420,7 +450,7 @@ impl PermissionEngine {
 
     /// Where a command may make something: the places that it names, and the folders that it runs in.
     pub fn may_make(&self, line: &str, cwd: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
-        let Ok(facts) = ShellParser.parse(line, &paths::real(cwd), &self.places) else {
+        let Ok(facts) = self.facts(line, cwd) else {
             return (Vec::new(), vec![paths::real(cwd)]);
         };
         let judged = judge(&facts, &self.places);
@@ -443,7 +473,7 @@ impl PermissionEngine {
         let sandbox = Sandbox::from_config(config, can_confine);
         // A refusal that can't be read may be one that relies on it, so nothing switches it off then.
         let works = sandbox.works || can_confine && engine.careful;
-        engine.with_sandbox(Sandbox { works, ..sandbox })
+        engine.with_sandbox(Sandbox { works, ..sandbox }).with_shell(Shell::of_this_computer())
     }
 
     #[must_use]
@@ -497,7 +527,7 @@ impl PermissionEngine {
     /// The files with code that a command runs, with a sum of what is in each, and those that they
     /// start in turn as far as that can be followed. `Err`: nobody can tell which ones it runs.
     pub fn scripts(&self, line: &str, cwd: &Path) -> Result<Vec<ScriptSum>, String> {
-        sums::of(line, cwd, &self.places)
+        sums::of(line, self.dialect(), cwd, &self.places)
     }
 
     /// Whether a line only reads, as far as the table of commands knows, and it knows every word of it. What
@@ -572,18 +602,34 @@ impl PermissionEngine {
         fact.words[1..].iter().chain(fact.assignments.iter().map(|(_, value)| value)).any(leads_away)
     }
 
+    fn dialect(&self) -> Dialect {
+        if self.shell == Shell::Sh { Dialect::Sh } else { Dialect::Bash }
+    }
+
+    fn facts(&self, line: &str, cwd: &Path) -> Result<Vec<CommandFacts>, Unreadable> {
+        ShellParser.parse_as(self.dialect(), line, &paths::real(cwd), &self.places)
+    }
+
     fn judged(&self, line: &str, cwd: &Path) -> Result<Vec<Judged>, Unreadable> {
         match self.shell {
-            Shell::Posix => ShellParser.parse(line, &paths::real(cwd), &self.places).map(|facts| {
+            Shell::Posix | Shell::Sh => self.facts(line, cwd).map(|facts| {
                 let mut judged = judge(&facts, &self.places);
                 if self.excludes(&facts, &judged) {
                     judged.iter_mut().for_each(|part| part.is_excluded = true);
                 }
                 judged
             }),
-            Shell::PowerShell => windows::powershell(line, cwd, &self.places),
-            Shell::Cmd => windows::cmd(line, cwd, &self.places),
+            Shell::PowerShell => self.with_behind(line, cwd, windows::powershell(line, cwd, &self.places)?),
+            Shell::Cmd => self.with_behind(line, cwd, windows::cmd(line, cwd, &self.places)?),
         }
+    }
+
+    /// The judges of those two give a program another name, so the one in the line is beside it for the rules.
+    fn with_behind(&self, line: &str, cwd: &Path, mut judged: Vec<Judged>) -> Read<Vec<Judged>> {
+        if let (Some(first), Some(language)) = (judged.first_mut(), self.shell.language()) {
+            first.behind = behind_line(line, language, cwd, &self.places).1;
+        }
+        Ok(judged)
     }
 
     /// Whether somebody may write this rule into their settings now.
@@ -1795,6 +1841,10 @@ impl<'e> View<'e> {
         let rule = self.rules(Behavior::Deny).find(|ready| {
             matches!(ready.rule.covers, Covers::File { changes: false, .. }) && ready.path.is_some()
         })?;
+        // In the sandbox a refused file can't be opened where it lies.
+        if part.shows_only_disk && self.engine.sandbox.works && !self.goes_out {
+            return None;
+        }
         let unclear = |what: &str| {
             let why = format!("{what}, and your rule `{}` refuses files that it may show", rule.rule.text);
             Some(Finding::by(Answer::Ask, why, &rule.rule).at_least(AnsweredBy::Hook))
@@ -1812,11 +1862,9 @@ impl<'e> View<'e> {
             let found = self.engine.refused_in_index(top);
             if let Some(file) = found.as_ref().and_then(|found| found.files.iter().find(is_shown)) {
                 let rule = self.engine.refusal(&Spot::new(file), false).unwrap_or(&rule.rule);
-                let why = format!(
-                    "it can show {} out of the repository, which your rule `{}` refuses",
-                    file.display(),
-                    rule.text
-                );
+                let from = if part.shows_only_disk { "" } else { " out of the repository" };
+                let why =
+                    format!("it can show {}{from}, which your rule `{}` refuses", file.display(), rule.text);
                 return Some(Finding::by(Answer::Ask, why, rule).at_least(AnsweredBy::Hook));
             }
             if found.is_none_or(|found| found.are_more) {
@@ -2127,7 +2175,7 @@ impl<'e> View<'e> {
     fn moves_git(self, part: &Judged) -> bool {
         part.files
             .iter()
-            .filter(|file| file.writes)
+            .filter(|file| file.writes && !file.in_code)
             .any(|file| self.any_spot(file, |spot| spot.both().any(paths::moves_git).then_some(())).is_some())
     }
 
@@ -2166,7 +2214,7 @@ impl<'e> View<'e> {
         let places = &self.engine.places;
         let makes_files = makes_files(part);
         let mut closed = Vec::new();
-        for file in part.files.iter().filter(|file| file.writes) {
+        for file in part.files.iter().filter(|file| file.writes && !file.in_code) {
             let Where::At(spots) = &file.place else { continue };
             let is_file = makes_files || matches!(file.via, Via::Redirect | Via::Option);
             for spot in spots {
@@ -2230,13 +2278,21 @@ impl<'e> View<'e> {
             self.rules(behavior).map(|ready| &ready.rule).find(|rule| match &rule.covers {
                 Covers::Command(command) => {
                     let counts = self.mode != PermissionMode::Bypass || rule.origin.level == Level::Company;
-                    (wanted == Applies::Yes || counts) && self.applies(command, all, index, chains) >= wanted
+                    let applies = || {
+                        let behind = self.chained(command, &part.behind).into_iter().max();
+                        self.applies(command, all, index, chains).max(behind.unwrap_or(Applies::No))
+                    };
+                    (wanted == Applies::Yes || counts) && applies() >= wanted
                 }
                 _ => false,
             })
         };
         if let Some(rule) = applying(Behavior::Deny, Applies::Yes) {
             return refused(rule);
+        }
+        let all_here = || std::iter::once(part).chain(&part.behind);
+        if let Some(finding) = all_here().find_map(|part| self.refused_host(part)) {
+            return finding;
         }
         let over_a_disk = part.refused.as_ref().map(|why| match mode {
             PermissionMode::Bypass => {
@@ -2343,6 +2399,29 @@ impl<'e> View<'e> {
             destructive: finding.level != Answer::Fine && (finding.destructive || destructive),
             ..finding
         }
+    }
+
+    /// A rule that refuses pages of a host is for commands that name it as well. In Claude Code such a rule closes that
+    /// host for the sandbox: <https://code.claude.com/docs/en/permissions#allow-or-deny-every-fetch>.
+    fn refused_host(self, part: &Judged) -> Option<Finding> {
+        let refused_site = |ready: &'e Ready| match &ready.rule.covers {
+            Covers::Site { tool, host } if tool == "WebFetch" => Some((&ready.rule, host)),
+            _ => None,
+        };
+        let sites: Vec<_> = self.rules(Behavior::Deny).filter_map(refused_site).collect();
+        if sites.is_empty() {
+            return None;
+        }
+        let hosts = deeds::connects_to(part, &self.engine.places);
+        sites.into_iter().find_map(|(rule, wanted)| {
+            let why = if wanted.is_all() && part.network && self.engine.sandbox.works {
+                format!("{} rule `{}` closes the network for commands", whose(rule), rule.text)
+            } else {
+                let host = hosts.iter().find(|host| wanted.fits(host, true))?;
+                format!("{} rule `{}` refuses {host}, for commands too", whose(rule), rule.text)
+            };
+            Some(Finding { why, ..refused(rule) })
+        })
     }
 
     /// Whether a refusal or a question is for this part of a line, and what stands before it.
@@ -2676,10 +2755,32 @@ impl<'e> View<'e> {
         if let Some(ready) = self.rules(Behavior::Deny).find(same) {
             return evaluation(refused(&ready.rule), None, None);
         }
+        let language = self.engine.shell.language();
+        let mut is_asked = false;
+        if let (Some(language), Access::Execute { cwd, .. }) = (language, call.access) {
+            let (files, commands) = behind_line(line, language, cwd, &self.engine.places);
+            let by_rule = |behavior: Behavior| {
+                let fits = |rule: &CommandRule| self.chained(rule, &commands).contains(&Applies::Yes);
+                let is_it = |rule: &&Rule| matches!(&rule.covers, Covers::Command(rule) if fits(rule));
+                self.rules(behavior).map(|ready| &ready.rule).find(is_it)
+            };
+            let refusal = |file: &FileUse| self.closed_by_company(file, false).or_else(|| self.never(file));
+            let refusal = by_rule(Behavior::Deny)
+                .map(refused)
+                .or_else(|| commands.iter().find_map(|part| self.refused_host(part)))
+                .or_else(|| files.iter().find_map(refusal));
+            if let Some(finding) = refusal {
+                return evaluation(finding, None, None);
+            }
+            is_asked = by_rule(Behavior::Ask).is_some();
+        }
         let watched = |ready: &Ready| matches!(ready.rule.covers, Covers::Command(_) | Covers::File { .. });
         let strict = self.rules(Behavior::Deny).chain(self.rules(Behavior::Ask)).any(watched);
         let sandbox = &self.engine.sandbox;
         let leaves = leaves.is_some() && sandbox.works;
+        // Nobody can say what it reads, and nothing holds it.
+        let is_open = leaves || !sandbox.works;
+        let refuses_files = || self.rules(Behavior::Deny).any(|ready| ready.path.is_some());
         let hold = Some(Self { leaves, ..self }.hold(call.mode, &[]));
         let finding = if leaves && !sandbox.may_leave {
             Finding::new(Answer::Deny, self.stays())
@@ -2693,9 +2794,11 @@ impl<'e> View<'e> {
             // Only full access wants to know that, and looking costs time.
             let stays = self.mode == PermissionMode::Bypass
                 && (self.engine.company_is_careful
+                    || is_asked
                     || self.looks_serious(line, call)
-                    // Nobody can say what it reads, and nothing holds it.
-                    || self.engine.places.blocks_reading() && (leaves || !sandbox.works));
+                    // Claude Code asks about what it can't check in PowerShell in every mode:
+                    // <https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves>.
+                    || is_open && (self.engine.places.blocks_reading() || language.is_some() && refuses_files()));
             finding.that_stays(stays)
         };
         let facts = self.facts(call, &finding, None);
@@ -3022,5 +3125,35 @@ fn is_private(host: &str) -> bool {
                     .any(|end| host.ends_with(end))
                 || host.rsplit('.').next().is_some_and(|last| last.starts_with(|c: char| c.is_ascii_digit()))
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_read_as_the_shell_that_gets_it_reads_it() {
+        for (program, shell) in [
+            ("/bin/bash", Shell::Posix),
+            ("/run/current-system/sw/bin/bash", Shell::Posix),
+            ("/usr/bin/zsh", Shell::Posix),
+            ("/bin/sh", Shell::Sh),
+        ] {
+            assert_eq!(Shell::of(Path::new(program)), shell, "{program}");
+        }
+        let folder = tempfile::tempdir().expect("a folder for a test");
+        let at = |name: &str| folder.path().join(name);
+        let paths = blinkcode_config::Paths {
+            config: at("config"),
+            data: at("data"),
+            home: Some(folder.path().into()),
+            company: Vec::new(),
+            managed: Vec::new(),
+        };
+        let config =
+            Config::load(blinkcode_config::Options::new(paths, at("work"))).expect("no settings at all");
+        let engine = PermissionEngine::from_config(&config, Places::new("/work", None), false);
+        assert_eq!(engine.shell, Shell::of(&blinkcode_config::shell().0), "nobody has to think of it");
     }
 }

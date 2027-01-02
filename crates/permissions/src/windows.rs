@@ -8,7 +8,7 @@ use crate::{
     facts::{CommandFacts, Cwds, Place, Word},
     judge::{Judged, judge},
     paths,
-    syntax::{Read, Unreadable},
+    syntax::{Dialect, Read, Unreadable},
 };
 
 /// Each command by all of its names, and the POSIX command that does the same.
@@ -114,6 +114,7 @@ fn same_as(
         stage: 0,
         input: None,
         functions: Arc::default(),
+        dialect: Dialect::Bash,
     }];
     judge(&facts, places)
 }

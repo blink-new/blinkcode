@@ -346,6 +346,10 @@ impl HostPattern {
     pub(crate) fn has_wildcard(&self) -> bool {
         Pattern::read(&self.0).has_wildcard()
     }
+
+    pub(crate) fn is_all(&self) -> bool {
+        self.0 == "*"
+    }
 }
 
 #[cfg(test)]

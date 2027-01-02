@@ -93,7 +93,7 @@ fn substitutions_are_commands() {
 #[test]
 fn patterns_are_filled_in_before_they_are_judged() {
     let world = World::new();
-    std::fs::write(world.root.join("key.env"), "x").unwrap();
+    std::fs::write(world.root.join("key.txt"), "x").unwrap();
     let engine = |rules: RuleSet| world.engine(rules, false);
     let one = RuleSet::new().with(Behavior::Allow, "Bash(evil README.md)");
     assert_eq!(
@@ -101,10 +101,10 @@ fn patterns_are_filled_in_before_they_are_judged() {
         Ask,
         "a yes for one file isn't one for all"
     );
-    let refused = || RuleSet::new().with(Behavior::Deny, "Read(key.env)");
-    assert_eq!(world.run(&engine(refused()), Default, "cat *.env").action, Deny);
+    let refused = || RuleSet::new().with(Behavior::Deny, "Read(key.txt)");
+    assert_eq!(world.run(&engine(refused()), Default, "cat *.txt").action, Deny);
     assert_eq!(
-        world.run(&engine(refused()), Default, "cat \"*.env\"").action,
+        world.run(&engine(refused()), Default, "cat \"*.txt\"").action,
         Allow,
         "in quotes it is a name"
     );

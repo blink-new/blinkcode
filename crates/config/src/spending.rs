@@ -19,7 +19,7 @@ use jiff::{ToSpan, ZonedDateTime, civil::Date};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Config,
+    Budget, Config,
     files::{self, Unread},
 };
 
@@ -73,6 +73,14 @@ impl Period {
         }
     }
 
+    /// Its limit among all the others.
+    fn of(self) -> fn(&Budget) -> Option<f64> {
+        match self {
+            Self::Day => |budget| budget.day_usd,
+            Self::Month => |budget| budget.month_usd,
+        }
+    }
+
     /// The setting a person can change.
     fn key(self) -> &'static str {
         match self {
@@ -98,28 +106,27 @@ impl Config {
             .into_iter()
             .filter_map(|(period, usd)| {
                 let usd = usd?;
-                let company = self.companys_limit(period).filter(|(limit, _)| *limit <= usd);
+                let company =
+                    self.companys_limit(period.key(), period.of()).filter(|(limit, _)| *limit <= usd);
                 Some(SpendingLimit { period, usd, by_company: company.map(|(_, source)| source) })
             })
             .collect()
     }
 
-    /// The company limits what is spent, for a day or a month. Then only it says what a model
+    /// The company limits what is spent, in a session, a day or a month. Then only it says what a model
     /// costs: with a price of one's own a limit could be made to last forever.
     pub fn has_companys_limit(&self) -> bool {
-        [Period::Day, Period::Month].into_iter().any(|period| self.companys_limit(period).is_some())
+        let of_periods = [Period::Day, Period::Month].map(|period| (period.key(), period.of()));
+        let of_session: fn(&Budget) -> Option<f64> = |budget| budget.session_usd;
+        let all = of_periods.into_iter().chain([("budget.sessionUsd", of_session)]);
+        all.into_iter().any(|(key, of)| self.companys_limit(key, of).is_some())
     }
 
-    fn companys_limit(&self, period: Period) -> Option<(f64, String)> {
-        let by_policy = self.policy().sources().iter().filter_map(|source| {
-            let spending = &source.policy.spending;
-            let limit = match period {
-                Period::Day => spending.day_usd,
-                Period::Month => spending.month_usd,
-            };
-            Some((limit?, source.name.clone()))
-        });
-        let theirs = self.explain(period.key()).into_iter();
+    fn companys_limit(&self, key: &str, of: fn(&Budget) -> Option<f64>) -> Option<(f64, String)> {
+        let by_policy = self.policy().sources().iter();
+        let by_policy =
+            by_policy.filter_map(|source| Some((of(&source.policy.spending)?, source.name.clone())));
+        let theirs = self.explain(key).into_iter();
         let theirs = theirs.filter(|found| found.origin.level == crate::Level::Company);
         let by_settings =
             theirs.filter_map(|found| Some((found.value.as_f64()?, found.origin.file.display().to_string())));
