@@ -10,8 +10,8 @@ use std::sync::{
 use blinkcode_api::{ModelError, Tool, ToolOutput};
 use blinkcode_engine::{Limits, MayUse, ModelInfo, Servers, ToolSource};
 use blinkcode_protocol::{
-    Command, Cost, ErrorKind, EventBody, FinishReason, Message, ModelEvent, Part, Role, Schedule, ToolSpec,
-    TurnOutcome, Usage, When,
+    Command, Cost, Effort, ErrorKind, Event, EventBody, FinishReason, Message, ModelEvent, Part,
+    PermissionMode, Role, Schedule, TurnOutcome, Usage, When,
 };
 use support::*;
 
@@ -458,6 +458,41 @@ async fn a_new_model_counts_from_the_next_call() {
     assert_eq!((requests[0].model.as_str(), requests[1].model.as_str()), ("main", "second"));
 }
 
+/// MODEL-223: no call comes any more that could take it over. So it counts when the turn ends, in whatever way, and
+/// not only with the next prompt.
+#[tokio::test]
+async fn a_model_chosen_during_the_last_answer_counts_when_the_turn_ends() {
+    for is_interrupted in [false, true] {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let stage = Stage::new([say("almost").ends_after(&gate), say("done")]);
+        let session = stage.start();
+        session.send(prompt_of("go")).await;
+        wait_for(&session, "the answer", |body| matches!(body, EventBody::TextDelta { .. })).await;
+        session.send(Command::SetModel { model: "second".into() }).await;
+        session.send(Command::SetEffort { effort: Effort::High }).await;
+        // Said at once, and after the two before it were read.
+        session.send(Command::SetPermissionMode { mode: PermissionMode::AcceptEdits }).await;
+        wait_for(&session, "the mode", |body| matches!(body, EventBody::PermissionModeChanged { .. })).await;
+        if is_interrupted {
+            session.send(Command::Interrupt).await;
+        } else {
+            gate.notify_one();
+        }
+        let changes = |events: &[Event]| {
+            let model =
+                |body: &EventBody| matches!(body, EventBody::ModelChanged { model } if model == "second");
+            let effort = |body: &EventBody| matches!(body, EventBody::EffortChanged { effort: Effort::High });
+            (count(events, model), count(events, effort))
+        };
+        let events = until_turn_ends(&session).await;
+        assert_eq!(changes(&events), (1, 1), "interrupted: {is_interrupted}");
+        session.send(prompt_of("and now")).await;
+        assert_eq!(changes(&until_turn_ends(&session).await), (0, 0), "it is said once");
+        let models: Vec<_> = stage.requests().iter().map(|request| request.model.clone()).collect();
+        assert_eq!(models, ["main", "second"]);
+    }
+}
+
 /// MODEL-325
 #[tokio::test]
 async fn nothing_is_paid_for_while_the_session_can_not_be_saved() {
@@ -718,7 +753,7 @@ impl ToolSource for JustNow {
         None
     }
 
-    fn find(&self, _: &str) -> Vec<ToolSpec> {
+    fn find(&self, _: &str) -> Vec<Arc<dyn Tool>> {
         Vec::new()
     }
 }

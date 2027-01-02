@@ -100,6 +100,10 @@ mod tests {
         for word in ["202", "Date", "git status", "Linux", "macOS"] {
             assert!(!prompt.contains(word), "{word} belongs in the opening");
         }
+        assert!(
+            prompt.contains("- Commit, amend, rebase,")
+                && prompt.contains("- Changes and commits you didn't make belong to the person.")
+        );
     }
 
     /// CC-051, CC-052

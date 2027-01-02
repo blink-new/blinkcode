@@ -16,16 +16,19 @@
     },
     "tools": [
       {
-        "name": "mcp__linear__list_issues",
-        "description": "Lists the issues of a team"
+        "name": "list_issues",
+        "description": "Lists the issues of a team",
+        "in_rules": "mcp__linear__list_issues"
       },
       {
-        "name": "mcp__linear__create_issue",
-        "description": "Creates an issue"
+        "name": "create_issue",
+        "description": "Creates an issue",
+        "in_rules": "mcp__linear__create_issue"
       },
       {
-        "name": "mcp__linear__add_comment",
-        "description": "Adds a comment to an issue"
+        "name": "add_comment",
+        "description": "Adds a comment to an issue",
+        "in_rules": "mcp__linear__add_comment"
       }
     ]
   },

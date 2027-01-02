@@ -247,7 +247,7 @@ async fn a_session_begins_with_the_first_command() {
 /// neither without asking.
 #[tokio::test(flavor = "multi_thread")]
 async fn undo_leaves_alone_what_the_person_ran_beside_the_agent() {
-    let wait = "until [ -e go ]; do sleep 0.02; done; echo two > agent.txt";
+    let wait = "touch begun; until [ -e go ]; do sleep 0.02; done; echo two > agent.txt";
     let stage =
         Stage::new([Reply::tool_calls(&[("b", "Bash", json!({"command": wait}))]), Reply::text("Done.")])
             .await;
@@ -255,7 +255,9 @@ async fn undo_leaves_alone_what_the_person_ran_beside_the_agent() {
     let terminal = open(&stage, &["--permission-mode", "bypass"], &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     say(&terminal, "work");
-    terminal.wait_for("Run         until").unwrap();
+    // The screen names a command before it starts, and what was written until then is not beside it.
+    let begun = stage.project.path().join("begun");
+    terminal.wait_until("the command of the agent to run", |_| begun.exists()).unwrap();
     // The hint of an own command has no place while a turn runs.
     terminal.type_text("!echo more >> notes.txt; touch go").unwrap();
     terminal.wait_for("touch go").unwrap();

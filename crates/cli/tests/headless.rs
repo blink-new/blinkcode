@@ -659,15 +659,18 @@ async fn commits_are_written_in_the_way_of_the_project() {
     stage.run(&["-p", "hi"]).await;
     let sent = last_text(&stage.asked()[0]);
     assert!(sent.contains("- fix(shop): round prices up\n") && !sent.contains("A long story"), "{sent}");
-    let line = "End commit messages and pull requests with this line: Made with Blink Code";
+    let line = "End the commit messages and pull requests that you write yourself with this line: Made with Blink Code";
     assert!(sent.contains(line), "{sent}");
     let run = async |attribution: Value| {
         stage.run(&["-p", "hi", "--settings", &json!({"attribution": attribution}).to_string()]).await;
         last_text(stage.asked().last().unwrap())
     };
     let sent = run(json!({"commit": "Helped-by: a machine", "pullRequest": ""})).await;
-    assert!(sent.contains("End commit messages with this line: Helped-by: a machine"), "{sent}");
-    assert!(!sent.contains("Made with") && !sent.contains("End pull requests"), "{sent}");
+    assert!(
+        sent.contains("End the commit messages that you write yourself with this line: Helped-by: a machine"),
+        "{sent}"
+    );
+    assert!(!sent.contains("Made with") && !sent.contains("End the pull requests"), "{sent}");
     let sent = run(json!({"commit": "", "pullRequest": ""})).await;
     assert!(sent.contains("round prices up") && !sent.contains("with this line"), "{sent}");
 }

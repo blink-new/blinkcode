@@ -1,6 +1,7 @@
 //! Commands: running them, keeping them going in the background, and telling the model.
 
 mod clean;
+mod held;
 mod kept_empty;
 mod output;
 mod running;
@@ -334,7 +335,7 @@ impl Bash {
         let on =
             wake.on.as_ref().map(|on| format!(", and on a line that matches `{on}`")).unwrap_or_default();
         if let Some(code) = running.to_background(Arc::clone(&context.session), wake, true) {
-            return Ok(finished(running, code, "", &context.confinement));
+            return Ok(finished(running, code, "", context));
         }
         running.take_fresh();
         let (said, gap) = running.text();
@@ -364,7 +365,7 @@ impl Bash {
             // The command is over. What it left is there from its start, such as a server.
             goes_on = Some(GoesOn { id: running.id.clone(), began_there: true });
         }
-        ToolOutput { goes_on, ..finished(running, code, &notes, &context.confinement) }
+        ToolOutput { goes_on, ..finished(running, code, &notes, context) }
     }
 
     fn goes_on(
@@ -462,24 +463,19 @@ async fn interrupted(running: &Running) -> ToolError {
     ToolError::Stopped(Box::new(ToolOutput { display: Some(display), ..ToolOutput::text(text) }))
 }
 
-fn finished(running: &Running, code: i32, notes: &str, confinement: &Confinement) -> ToolOutput {
+fn finished(running: &Running, code: i32, notes: &str, context: &ToolContext) -> ToolOutput {
     let (said, gap) = running.text();
+    let (cwd, confinement) = (&context.cwd, &context.confinement);
+    let held = held::because_of_the_sandbox(&said, code, running.tried_to_reach_out(), cwd, confinement);
     if code == 0 {
+        let notes = format!("{notes}{}", held.unwrap_or_default());
         let said = if said.is_empty() && notes.is_empty() { "(no output)" } else { &said };
-        return output(said, notes, gap, Some(code), running);
+        return output(said, &notes, gap, Some(code), running);
     }
     let mut notes = format!("{notes}[exit code {code}{}]", meaning(code));
-    if matches!(confinement, Confinement::Sandbox { .. }) && looks_confined(&said) {
-        let hosts = wanted::hosts(&said);
-        let wanted = if hosts.is_empty() {
-            String::new()
-        } else {
-            format!(" It wanted to reach {}; name that in the reason.", hosts.join(", "))
-        };
-        notes.push_str(&format!(
-            "\n[This may be the sandbox: it allows writing only in the project and no network.{wanted} If \
-             the command needs more, run it again with unconfined_reason.]",
-        ));
+    if let Some(why) = held {
+        notes.push('\n');
+        notes.push_str(&why);
     }
     let is_no = code == 1 && says_no_with_one(&running.command);
     ToolOutput { is_error: !is_no, ..output(&said, &notes, gap, Some(code), running) }
@@ -542,26 +538,6 @@ fn meaning(code: i32) -> &'static str {
         143 => ": ended from outside",
         _ => "",
     }
-}
-
-fn looks_confined(said: &str) -> bool {
-    const SIGNS: &[&str] = &[
-        "Operation not permitted",
-        "Read-only file system",
-        "Permission denied",
-        "Could not resolve host",
-        "Temporary failure in name resolution",
-        "Network is unreachable",
-        "getaddrinfo",
-        "ENOTFOUND",
-        "EAI_AGAIN",
-        "no such host",
-        "Name or service not known",
-        "nodename nor servname",
-        "EROFS",
-        "EPERM",
-    ];
-    SIGNS.iter().any(|sign| said.contains(sign))
 }
 
 /// `grep` and its like answer "no" with exit code 1. That is no failure.
@@ -641,14 +617,13 @@ impl BashOutput {
         Self {
             spec: spec(
                 "BashOutput",
-                "New output of a background command, to look in between or type into a tty command. You are \
-                 told when it ends.",
+                "New output of a background command. `input` types into a tty one.",
                 json!({
                     "shell_id": {"type": "string"},
                     "filter": {"type": "string", "description": "Only lines that match this regex"},
                     "input": {"type": "string", "description": "Type this first; end a line with \\n"},
                     "timeout": {"type": "number", "minimum": 0,
-                        "description": "Milliseconds to wait for its end or a line that passes `filter`"},
+                        "description": "Milliseconds to wait for more"},
                 }),
                 &["shell_id"],
             ),
@@ -811,7 +786,7 @@ impl KillShell {
         Self {
             spec: spec(
                 "KillShell",
-                "Stop a background command and everything it started.",
+                "Stop a background command.",
                 json!({"shell_id": {"type": "string"}}),
                 &["shell_id"],
             ),

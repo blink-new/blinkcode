@@ -59,6 +59,9 @@ use crate::{
     words::Words,
 };
 
+/// So many events are more than any turn has waiting.
+const LONG_LIST: usize = 4_096;
+
 /// The shortest time between two frames. While text streams in, a word waits half of it on
 /// average, and every frame costs work.
 const FRAME: Duration = Duration::from_millis(14);
@@ -184,6 +187,11 @@ pub fn end_by(signal: i32) -> ! {
     system::end_by(signal)
 }
 
+/// End with this number, whatever other threads are doing. What was printed without the end of its line may be lost.
+pub fn end_now(code: i32) -> ! {
+    system::end_now(code)
+}
+
 /// Runs the screen until the person leaves. The terminal is as it was when this returns, and
 /// also after a panic or a signal.
 pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Command)) -> io::Result<Ended> {
@@ -291,7 +299,7 @@ fn restore_after_a_panic() {
             system::restore();
             before(info);
             if was_active {
-                std::process::exit(101);
+                end_now(101);
             }
         }));
     });
@@ -511,7 +519,9 @@ impl Window<'_> {
                                 Ok(Some(others)) => others,
                                 Err(why) => why,
                             };
-                            let said = format!("{said}. This one stays at {}", effort_name(stays));
+                            let here =
+                                stays.map(|level| format!(". This one stays at {}", effort_name(level)));
+                            let said = format!("{said}{}", here.unwrap_or_default());
                             inbox.system(Message::Saved { said, wish });
                         });
                     }
@@ -1015,6 +1025,10 @@ impl Window<'_> {
         let begun = Instant::now();
         while let Some(event) = events.pop_front() {
             app.event(event);
+            // A long session comes as one list. What is done with makes room for what was made of it.
+            if events.capacity() > LONG_LIST && events.len() < events.capacity() / 2 {
+                events.shrink_to_fit();
+            }
             if begun.elapsed() > SLICE {
                 self.inbox.give_back(events);
                 self.has_backlog = true;

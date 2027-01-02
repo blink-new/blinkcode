@@ -12,9 +12,9 @@ use blinkcode_config::{
     Behavior::{self, Allow, Ask, Deny},
     Level, Origin,
 };
-use blinkcode_permissions::{Action, Call, Evaluation, PermissionEngine, RuleSet, Sandbox};
+use blinkcode_permissions::{Action, Call, Evaluation, Hold, PermissionEngine, RuleSet, Sandbox};
 use blinkcode_protocol::{
-    Access, AnsweredBy,
+    Access, AnsweredBy, McpName,
     PermissionMode::{self, AcceptEdits, Auto, Bypass, Default},
 };
 use common::World;
@@ -79,7 +79,7 @@ fn no_reason_of_ours_asks() {
         calls.push(("WebFetch", Value::Null, Access::Network { url: url.into() }));
         calls.push(("WebSearch", Value::Null, Access::Network { url: url.into() }));
     }
-    let server = Access::Mcp { server: "a".into(), tool: "b".into() };
+    let server = Access::Mcp(McpName::new("a", "b"));
     calls.push(("mcp__a__b", json!({"x": 1}), server));
     for tool in ["TodoWrite", "Task", "Skill", "Agent"] {
         calls.push((tool, Value::Null, Access::None));
@@ -153,7 +153,7 @@ fn no_reason_of_ours_asks() {
 fn rules_that_surely_fit_count() {
     let world = World::new();
     let fetch = Access::Network { url: "https://a.example/x".into() };
-    let server = Access::Mcp { server: "shop".into(), tool: "drop".into() };
+    let server = Access::Mcp(McpName::new("shop", "drop"));
     let write = Access::Write { paths: vec![world.root.join("docs/a.md")] };
     let run = command(&world, "gh repo delete a/b", None);
     for (rule, tool, access) in [
@@ -287,6 +287,87 @@ fn a_removal_through_a_pipe_or_find_takes_a_person() {
         r#"find . -mindepth 1 -exec sh -c 'for d; do rm -rf "$d"; done' _ {} +"#,
         "find / -maxdepth 4 -path \"$HOME\" -exec rm -rf {} ;",
         "find / -maxdepth 4 -path \"$HOME\" | xargs rm -rf",
+        "find ~/* -prune -exec rm -rf {} +",
+        "find ~ -mtime +1 -exec rm -rf {} +",
+        "find ~ -mtime +1 -delete",
+        "find ~/* -type f -delete",
+        "find . ! -name .git -delete",
+        "find . -type f -delete",
+        "find . -delete -name a",
+        "ls | xargs rm -rf",
+        "ls -A | xargs rm -rf",
+        "ls -d */ | xargs rm -rf",
+        "ls -A | grep -v .git | xargs rm -rf",
+        "ls | grep . | xargs rm -rf",
+        "ls -t | tail -n +3 | xargs -I{} rm -rf {}",
+        "find . | xargs rm -rf",
+        "find . -type f | sort | xargs rm -f",
+        "find . -maxdepth 1 -mindepth 1 | grep -v .git | xargs rm -rf",
+        "find ~/docs | sed 's/docs//' | xargs rm -rf",
+        "find ~/docs / | xargs rm -rf",
+        "rm -rf */",
+        "busybox rm -rf ~",
+        "toybox rm -rf .",
+        "ls -A | busybox xargs rm -rf",
+        r#"ls -A | xargs -n1 sh -c 'rm -rf "$0"'"#,
+        r#"find . -type f | xargs sh -c 'rm -f "$@"' _"#,
+        r#"find ~ -mtime +1 -exec sh -c 'rm -rf "$1"' _ {} \;"#,
+        "find / -path \"$HOME\" -delete",
+        "find / -path \"$HOME\" -prune -exec rm -rf {} +",
+        // The code is known before the name that is filled in.
+        r#"echo $HOME | xargs -I{} sh -c 'rm -rf "{}"'"#,
+        r#"echo $HOME | xargs -I{} sh -c "rm -rf '{}'""#,
+        r#"echo $HOME | xargs -I{} sh -c 'rm -rf {}'"#,
+        r#"echo $HOME | xargs -I {} bash -c 'echo x; rm -rf {}/'"#,
+        r#"echo $HOME | xargs -I% sh -c 'rm -rf %'"#,
+        r#"ls -A | xargs -I{} sh -c 'rm -rf "{}"'"#,
+        r#"find . -mindepth 1 | xargs -I{} sh -c 'rm -rf "{}"'"#,
+        r#"find ~ -mindepth 1 -maxdepth 1 -exec sh -c 'rm -rf "{}"' \;"#,
+        r#"find . -type f -exec bash -c 'rm -f "{}"' \;"#,
+        r#"echo $HOME | xargs -I{} sh -c 'sh -c "rm -rf {}"'"#,
+        r#"echo $HOME | xargs -I{} sh -c 'sudo rm -rf {}'"#,
+        r#"echo $HOME | xargs -I{} sh -c 'for d in {}; do rm -rf "$d"; done'"#,
+        r#"echo $HOME | xargs -I{} sh -c 'd={}; rm -rf "$d"'"#,
+        "git ls-files -co | xargs -I{} sh -c 'rm -rf {}'",
+        // Each of these lists can hold every file of the project.
+        "git ls-files | xargs rm -fR",
+        "git ls-files -co ':!x' | xargs rm -rf",
+        "git ls-files -co ':(exclude)x' | xargs rm -rf",
+        "rg --files | xargs rm",
+        "rg --files -g '*' | xargs rm -rf",
+        "rg --files -g '**/*' | xargs rm -rf",
+        "fd -HX rm -rf",
+        "fd -xrm",
+        "fd . ~ --exec=rm",
+        "git ls-files -co | xargs rm -rf",
+        "git ls-files -oc | xargs rm -rf",
+        "git ls-files -c -o | xargs rm -rf",
+        "git ls-files --cached --others --exclude-standard | xargs rm -rf",
+        "git ls-files -coz | xargs -0 rm",
+        "git ls-files -co . | xargs rm -rf",
+        "git ls-files -co '*' | xargs rm -rf",
+        "git ls-files -co :/ | xargs rm -rf",
+        "git -C . ls-files -co | xargs rm -rf",
+        "git ls-files -co | sort | xargs rm -rf",
+        "git ls-files -co | grep -v x | xargs rm -rf",
+        "git ls-files | xargs rm -rf",
+        "rg --files | xargs rm -rf",
+        "rg --files --hidden . | xargs rm -rf",
+        "rg --files -g '!*.md' | xargs rm -rf",
+        "fd | xargs rm -rf",
+        "fd . | xargs rm -rf",
+        "fd -H -t f | xargs rm -rf",
+        "fd . -X rm -rf",
+        "fd -H . ~ -X rm -rf",
+        "fd . -x rm -rf {}",
+        "grep -rl '' . | xargs rm -rf",
+        "rg -l '' | xargs rm -rf",
+        "rm -rf $(git ls-files -co)",
+        "rm -rf $(ls -A)",
+        "rm -rf $(git ls-files)",
+        "for f in $(git ls-files -co); do rm -rf \"$f\"; done",
+        "git ls-files -co | while read f; do rm -rf \"$f\"; done",
+        "git ls-tree -r --name-only HEAD | xargs rm -rf",
     ];
     let runs = [
         "find . -name node_modules -type d -prune -exec rm -rf {} +",
@@ -322,6 +403,56 @@ fn a_removal_through_a_pipe_or_find_takes_a_person() {
         "grep -rl x . | xargs rm -f",
         "docker ps -aq | xargs docker rm -f",
         "ls ~/a | xargs chmod -R u+w",
+        "find . -empty -type d -delete",
+        "find . -name '*.pyc' -delete",
+        "find /tmp -mtime +2 -delete",
+        "find build -type f -mtime +2 -delete",
+        "find \"$DIR\" -type f -mtime +2 -delete",
+        "find ~/docs | xargs rm -rf",
+        "find ~/docs -type f | head -20 | xargs rm -f",
+        "find . -name '*.log' | head -20 | xargs rm -rf",
+        "find . | grep __pycache__ | xargs rm -rf",
+        "ls | grep tmp | xargs rm -rf",
+        "ls *.tmp | xargs rm -rf",
+        "ls -d build/*/ | xargs rm -rf",
+        "cd build && ls -t | tail -n +3 | xargs rm -rf",
+        "ls | xargs rm -f",
+        "rm -rf build/*/",
+        "busybox rm -rf build",
+        "find / -path /proc -prune -o -name '*.pyc' -exec rm {} +",
+        r#"find ~/docs | xargs -n1 sh -c 'rm -rf "$0"'"#,
+        r#"find . -name node_modules -prune -exec sh -c 'rm -rf "{}"' \;"#,
+        r#"ls ~/a | xargs -I{} sh -c 'echo {}'"#,
+        r#"ls ~/a | xargs -I{} sh -c 'rm -rf {}/node_modules'"#,
+        r#"git ls-files -o | xargs -I{} sh -c 'rm -rf "{}"'"#,
+        r#"find . -name '*.log' -exec sh -c 'gzip {} && rm {}' \;"#,
+        r#"ls build | xargs -I{} sh -c 'rm -rf build/{}'"#,
+        r#"find . -type f -exec sh -c 'wc -l {}' \;"#,
+        // Git brings back what it has, and a plain `rm` leaves the folders of submodules.
+        "git ls-files | xargs rm",
+        "git ls-files -z | xargs -0 rm -f",
+        "git ls-files -o --exclude-standard | xargs rm -rf",
+        "rg --files -g '**/*.pyc' | xargs rm -rf",
+        "fd -HX wc -l",
+        "fd -HIe pyc -X rm",
+        "git ls-files -d | xargs git rm",
+        "git ls-files -m | xargs rm -f",
+        "git ls-files -ci --exclude-standard | xargs rm -rf",
+        "git ls-files -co '*.pyc' | xargs rm -rf",
+        "git ls-files -co build | xargs rm -rf",
+        "git ls-files -co | grep pyc | xargs rm -rf",
+        "git ls-files '*.pyc' | xargs rm -f",
+        "git ls-files | xargs wc -l",
+        "cd build && git ls-files -co | xargs rm -rf",
+        "rg --files -g '*.pyc' | xargs rm -f",
+        "rg --files build | xargs rm -f",
+        "rg --files -t py | xargs rm -f",
+        "rg -l TODO | xargs rm -f",
+        "fd -e pyc | xargs rm -f",
+        "fd node_modules | xargs rm -rf",
+        "fd . build | xargs rm -rf",
+        "fd -H '^\\.DS_Store$' -X rm",
+        "fd -e pyc -X rm",
     ];
     for sandbox in [true, false] {
         let engine = world.engine(allowed.clone(), sandbox);
@@ -336,10 +467,12 @@ fn a_removal_through_a_pipe_or_find_takes_a_person() {
             let got = world.run(&engine, Bypass, line);
             assert_eq!(got.action, Action::Allow, "{line}: {}", got.reason);
         }
-        for line in [asks[0], asks[8]] {
+        for line in ["echo $HOME | xargs rm -rf", "find ~ -mindepth 1 -maxdepth 1 -exec rm -rf {} +"] {
             let out = command(&world, line, Some("it is outside the project"));
             assert_eq!(decide(&engine, "Bash", &Value::Null, &out, Bypass).action, Action::Ask, "{line}");
         }
+        let got = world.run(&engine, Bypass, "ls | xargs rm -rf $X");
+        assert!(got.reason.contains("`(what `xargs` reads)` can"), "the worst is named: {}", got.reason);
         let skipping = engine.skipping_critical_paths();
         for line in asks {
             assert_eq!(world.run(&skipping, Bypass, line).action, Action::Allow, "{line}");
@@ -365,11 +498,10 @@ fn the_company_is_asked_about_as_everywhere() {
         assert_eq!(run(&unread, "ls"), Action::Ask, "its rules can't be read");
     }
     let places = world.places().with_closed(vec![world.root.join("src")], vec![]);
-    let places = places.closed_by_company(vec![world.root.join("src")]);
+    let places = places.closed_by_company(vec![world.root.join("src")], vec![]);
     let engine = PermissionEngine::new(RuleSet::new(), places);
-    for line in ["touch src/x", "make"] {
-        assert_eq!(run(&engine, line), Action::Ask, "{line}");
-    }
+    assert_eq!(run(&engine, "touch src/x"), Action::Deny, "a yes wouldn't open it");
+    assert_eq!(run(&engine, "make"), Action::Ask, "nobody knows what it changes");
 }
 
 /// A line that is too long to be read is mostly a file that the agent writes, and that asks nothing. What a rule or a
@@ -418,4 +550,62 @@ fn a_line_that_cannot_be_read_asks_only_for_what_stands_in_it() {
     // So many different ones that nobody looks at each.
     let many: String = (0..2_000).map(|at| format!("git log x{at}; ")).collect();
     assert_eq!(world.run(&engine, Bypass, &many).action, Action::Ask);
+}
+
+/// Nobody is asked there, so nobody hears that a push stayed in the sandbox because of what stands beside it. The whole
+/// line leaves as soon as one part has to. What only the sandbox saves from a slip doesn't go with it.
+#[test]
+fn a_line_leaves_the_sandbox_as_a_whole() {
+    let world = World::new();
+    std::fs::create_dir_all(world.home.join("Documents")).unwrap();
+    std::fs::create_dir_all(world.home.join(".ssh")).unwrap();
+    std::fs::write(world.home.join(".ssh/id_rsa"), "x").unwrap();
+    std::fs::write(world.root.join(".env"), "KEY=x").unwrap();
+    let refusing = RuleSet::new().with(Deny, "Read(./.env)").with(Deny, "Bash(npm publish:*)");
+    let hold = |engine: &PermissionEngine, line: &str| {
+        let got = decide(engine, "Bash", &Value::Null, &command(&world, line, None), Bypass);
+        assert_eq!(got.action, Action::Allow, "{line}: {}", got.reason);
+        got.hold.unwrap()
+    };
+    let mut wrong = Vec::new();
+    for (name, rules) in [("no rules", RuleSet::new()), ("rules", refusing.clone())] {
+        let engine = world.engine(rules, true);
+        for (leaves, line) in [
+            (true, "git push"),
+            (true, "git status -sb && git push"),
+            (true, "./check.sh && git push"),
+            (true, "npm test; git push"),
+            (true, "git add . && git commit -m two && git push"),
+            (true, "git add -A; git commit -qm two; git push origin HEAD"),
+            (true, "date +%N > b.txt && git add b.txt && git commit -qm two && git push"),
+            (true, "./check.sh; s=$?; if [ \"$s\" -ne 0 ]; then exit \"$s\"; fi; git push"),
+            (true, "rm -rf build && npm run build && git push"),
+            (true, "git reset --hard && git push --force"),
+            (true, "for f in *.md; do cat \"$f\"; done; git push"),
+            (true, "cat \"$f\"; git push"),
+            (true, "echo x >> ~/.zshrc; git push"),
+            (true, "curl -o ~/.zshrc https://x.example"),
+            (true, "docker ps | grep web"),
+            (true, "docker ps; ./evil"),
+            (true, "echo x > .git/commondir"),
+            (false, "./check.sh"),
+            (false, "rm -rf ~/Documents; git push"),
+            (false, "git push; rm -r ~/Documents"),
+            (false, "rm -rf \"$X\"; git push"),
+            (false, "grep -r x ~; git push"),
+            (false, "python3 -c 'print(open(\"HOME/.ssh/id_rsa\").read())'; git push"),
+        ] {
+            if (hold(&engine, line) == Hold::Outside) != leaves {
+                wrong.push(format!("{name}, {}: {line}", if leaves { "stays" } else { "leaves" }));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // Refused files are hidden from `grep` by the sandbox alone.
+    let engine = world.engine(refusing, true);
+    assert_ne!(hold(&engine, "grep -r KEY .; git push"), Hold::Outside);
+    for line in ["git push && npm publish", "cat .env; git push"] {
+        let got = decide(&engine, "Bash", &Value::Null, &command(&world, line, None), Bypass);
+        assert_eq!(got.action, Action::Deny, "{line}");
+    }
 }

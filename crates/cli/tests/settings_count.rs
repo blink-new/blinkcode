@@ -57,6 +57,19 @@ async fn the_window_keeps_its_name_and_ignored_files_are_offered() {
     }
 }
 
+/// Somebody would wonder why the agent never asks, so the first start with the setting says it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_says_once_that_nothing_is_asked() {
+    let stage = Stage::apart().await;
+    set(&stage, &json!({"permissions": {"denyInsteadOfPrompting": true}}));
+    for is_first in [true, false] {
+        let terminal = open(&stage, ASKS, &[]);
+        let screen = terminal.wait_for("Ask first").unwrap();
+        let screen = if is_first { terminal.wait_for("can't ask you anything").unwrap() } else { screen };
+        assert_eq!(screen.contains("denyInsteadOfPrompting"), is_first, "{screen}");
+    }
+}
+
 /// `gitInstructions` off: the model knows the state of the repository, and nothing about how to commit.
 #[tokio::test]
 async fn the_words_about_commits_can_be_left_out() {
@@ -74,7 +87,7 @@ async fn the_words_about_commits_can_be_left_out() {
         let told = last_text(&stage.asked()[0]);
         assert!(told.contains("Git: "), "{told}");
         assert_eq!(told.contains("Latest commits"), is_usual, "{told}");
-        assert_eq!(told.contains("End commit messages"), is_usual, "{told}");
+        assert_eq!(told.contains("End the commit messages"), is_usual, "{told}");
     }
 }
 

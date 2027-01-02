@@ -316,7 +316,10 @@ impl Config {
                     .iter()
                     .filter(|plugin| plugin.state.is_on())
                     .flat_map(|plugin| parts_of(plugin).hooks)
-                    .filter(|hook| self.check_start(Start::Hook(hook), &self.project().cwd).is_ok()),
+                    .filter(|hook| {
+                        self.check_start(Start::Hook(hook), &self.project().cwd).is_ok()
+                            || self.is_closed_guard(hook)
+                    }),
             );
         }
         let mut seen: Vec<Hook> = Vec::with_capacity(hooks.len());
@@ -372,8 +375,13 @@ impl Config {
             }
             let root = hook.plugin.as_ref().map_or(&skill.folder, |(_, folder)| folder);
             let real = files::canonical(root).unwrap_or_else(|_| root.clone());
-            let runs =
-                runs::find(&lines, self.project(), Some(root), std::slice::from_ref(&self.project().cwd));
+            let runs = runs::find(
+                &lines,
+                self.project(),
+                Some(root),
+                None,
+                std::slice::from_ref(&self.project().cwd),
+            );
             let beside = runs.files.iter().filter(|path| path.starts_with(root) || path.starts_with(&real));
             sums.extend(beside.filter_map(|path| Some(files::hash(&fs::read(path).ok()?))));
         }

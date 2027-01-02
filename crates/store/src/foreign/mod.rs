@@ -44,6 +44,11 @@ impl Agent {
             Self::OpenCode => "open-code",
         }
     }
+
+    /// Whether this is the name of one, as it stands for the provider of a session that was held there.
+    pub fn is_one(name: &str) -> bool {
+        Self::ALL.iter().any(|agent| agent.to_string() == name)
+    }
 }
 
 impl std::fmt::Display for Agent {

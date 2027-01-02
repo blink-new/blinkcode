@@ -68,6 +68,7 @@ eval | runs | @eval
 trap | runs | @trap
 time | runs | cmd | -p
 nohup, setsid | runs | cmd
+busybox, toybox | runs | cmd
 umask | reads | none | -S
 ulimit | reads | none | -aHS
 unset | reads | @names | -fv

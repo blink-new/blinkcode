@@ -213,11 +213,13 @@ impl ChangeJournal {
         }
         let not_covered = |reason| vec![Uncovered { path: self.core.path(""), reason, changed: false }];
         match self.core.look_within(wait)? {
-            Some(looked) => watch(Some(self.core.start_watch(&origin, command)?), looked.uncovered, true),
+            Some(looked) => {
+                watch(Some(self.core.start_watch(&origin, command, false)?), looked.uncovered, true)
+            }
             // What changes from now on is found, and most of what was there before is saved.
             None if self.core.state() == BaselineState::Ready => {
                 let uncovered = not_covered(UncoveredReason::TooManyFiles);
-                watch(Some(self.core.start_watch(&origin, command)?), uncovered, false)
+                watch(Some(self.core.start_watch(&origin, command, true)?), uncovered, false)
             }
             None => watch(None, not_covered(UncoveredReason::NotReady), false),
         }
@@ -459,11 +461,17 @@ impl CommandWatch {
         let origin = self.core.origin(&self.call, self.agent.as_deref());
         // First the new one, so that nothing falls between the two.
         self.watch = Some(self.core.watch_behind(watch, began_there)?);
+        self.core.end_watch(watch)?;
         self.core.aside(wait, move |core| core.look(Some(&origin), Some(watch)))
+    }
+
+    fn ends(&self) -> Result<()> {
+        self.watch.map_or(Ok(()), |watch| self.core.end_watch(watch))
     }
 
     /// Compare, save and record. Call it when the command has ended, however it ended.
     pub fn finish(self) -> Result<CommandChanges> {
+        self.ends()?;
         let origin = self.core.origin(&self.call, self.agent.as_deref());
         compare(&self.core, &origin, self.watch, self.uncovered, self.is_whole)
     }
@@ -471,6 +479,7 @@ impl CommandWatch {
     /// The same for whoever waits no longer than this. `None`: it goes on beside them, or nobody can say
     /// what changed.
     pub fn finish_within(self, wait: Duration) -> Result<Option<CommandChanges>> {
+        self.ends()?;
         let origin = self.core.origin(&self.call, self.agent.as_deref());
         let Self { core, watch, uncovered, is_whole, .. } = self;
         let wait = if watch.is_some() { wait } else { Duration::ZERO };

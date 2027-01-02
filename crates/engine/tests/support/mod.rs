@@ -26,7 +26,7 @@ use blinkcode_engine::{
     Surroundings, SwarmSetup, ToolSource, Unrecorded, Verdict, Watch,
 };
 use blinkcode_protocol::{
-    Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, Message, ModelEvent,
+    Access, AnsweredBy, Command, Cost, Event, EventBody, FinishReason, Masker, McpName, Message, ModelEvent,
     ModelRequest, Part, PermissionMode, RuleScope, Secret, SwarmStep, ToolContent, ToolResult, ToolSpec,
     TurnOutcome, Usage, report::FileCount,
 };
@@ -38,6 +38,7 @@ use tokio::sync::Notify;
 pub struct Script {
     events: Vec<ModelEvent>,
     then: Then,
+    gate: Option<Arc<Notify>>,
 }
 
 #[derive(Clone)]
@@ -49,7 +50,7 @@ enum Then {
 
 /// The call fails before it answers.
 pub fn refuse(error: ModelError) -> Script {
-    Script { events: Vec::new(), then: Then::Fail(error) }
+    Script { events: Vec::new(), then: Then::Fail(error), gate: None }
 }
 
 pub fn say(text: &str) -> Script {
@@ -80,17 +81,23 @@ impl Script {
     pub fn new(events: impl IntoIterator<Item = ModelEvent>, reason: FinishReason) -> Self {
         let mut events: Vec<ModelEvent> = events.into_iter().collect();
         events.push(ModelEvent::Finish { reason });
-        Self { events, then: Then::End }.costs(0.01)
+        Self { events, then: Then::End, gate: None }.costs(0.01)
     }
 
     /// Exactly these events, without a finish reason or a price.
     pub fn raw(events: impl IntoIterator<Item = ModelEvent>) -> Self {
-        Self { events: events.into_iter().collect(), then: Then::End }
+        Self { events: events.into_iter().collect(), then: Then::End, gate: None }
     }
 
     /// The reason to end never came.
     pub fn without_end(mut self) -> Self {
         self.events.retain(|event| !matches!(event, ModelEvent::Finish { .. }));
+        self
+    }
+
+    /// All of it comes, and its end only when the gate opens.
+    pub fn ends_after(mut self, gate: &Arc<Notify>) -> Self {
+        self.gate = Some(Arc::clone(gate));
         self
     }
 
@@ -197,6 +204,7 @@ impl ModelClient for FakeModel {
         Ok(Box::pin(Playing {
             events: script.events.into(),
             then: script.then,
+            gate: script.gate.map(|gate| Box::pin(async move { gate.notified().await }) as _),
             open: Arc::clone(&self.open_streams),
         }))
     }
@@ -233,13 +241,20 @@ impl FakeModel {
 struct Playing {
     events: VecDeque<ModelEvent>,
     then: Then,
+    gate: Option<Pin<Box<dyn Future<Output = ()> + Send>>>,
     open: Arc<AtomicUsize>,
 }
 
 impl futures_core::Stream for Playing {
     type Item = Result<ModelEvent, ModelError>;
 
-    fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if matches!(self.events.front(), Some(ModelEvent::Finish { .. }))
+            && let Some(gate) = &mut self.gate
+        {
+            std::task::ready!(gate.as_mut().poll(context));
+            self.gate = None;
+        }
         if let Some(event) = self.events.pop_front() {
             return Poll::Ready(Some(Ok(event)));
         }
@@ -266,6 +281,7 @@ type Run = dyn Fn(Value, ToolContext) -> Result<ToolOutput, ToolError> + Send + 
 /// A tool that does what a closure says.
 pub struct FakeTool {
     spec: ToolSpec,
+    of_server: Option<McpName>,
     reads: bool,
     access: Access,
     run: Box<Run>,
@@ -292,6 +308,7 @@ impl FakeTool {
                 description: format!("{name} does something."),
                 input_schema: json!({"type": "object"}),
             },
+            of_server: McpName::of_call(name),
             reads: false,
             access: Access::Execute { command: name.into(), cwd: "/p".into(), unconfined_reason: None },
             run: Box::new(run),
@@ -369,6 +386,10 @@ impl Tool for FakeTool {
         &self.spec
     }
 
+    fn of_server(&self) -> Option<&McpName> {
+        self.of_server.as_ref()
+    }
+
     fn prepare(&self, input: Value) -> Result<Value, ToolError> {
         if input.get("bad").is_some() {
             return Err(ToolError::Failed("the argument `bad` is not known; the arguments are: path".into()));
@@ -437,6 +458,8 @@ pub struct Rules {
     pub remembered: Mutex<Vec<(String, RuleScope)>>,
     /// What a command is held to that needs no question.
     pub confinement: Option<Confinement>,
+    /// The person wants a refusal instead of a question.
+    pub refuses_questions: bool,
     pub lent: Arc<Lent>,
 }
 
@@ -463,6 +486,10 @@ impl Drop for GiveBack {
 }
 
 impl Permissions for Rules {
+    fn refuses_questions(&self) -> Option<String> {
+        self.refuses_questions.then(|| "a setting refuses it".to_owned())
+    }
+
     fn check(&self, request: &PermissionCheck<'_>) -> Verdict {
         let tool = request.tool.to_owned();
         self.modes.lock().unwrap().push(request.mode);
@@ -498,7 +525,12 @@ impl Permissions for Rules {
             return Verdict::Ask {
                 reason: format!("{tool} is not allowed yet."),
                 destructive: tool == "Delete",
-                answered_by: if tool == "Delete" { AnsweredBy::Person } else { AnsweredBy::Judge },
+                answered_by: match &*tool {
+                    "Delete" => AnsweredBy::Person,
+                    // As one that a rule under `ask` names.
+                    "Push" => AnsweredBy::RequestHook,
+                    _ => AnsweredBy::Judge,
+                },
                 by_mode: false,
                 facts: Value::Null,
                 suggested_rule: Some(tool),
@@ -508,6 +540,7 @@ impl Permissions for Rules {
                         unreadable: Vec::new(),
                         read_only: Vec::new(),
                         readable: Vec::new(),
+                        without_variables: Vec::new(),
                         unix_sockets: Vec::new(),
                         network: false,
                         only_hosts: None,
@@ -538,6 +571,14 @@ impl Permissions for Rules {
         let problems =
             allow.iter().filter(|rule| rule.contains('?')).map(|rule| format!("{rule} is no rule."));
         Some(Loan::new(GiveBack(Arc::clone(&self.lent), ever.len()), problems.collect()))
+    }
+
+    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        None
+    }
+
+    fn advice(&self, _: PermissionMode) -> Option<String> {
+        None
     }
 
     fn remember(&self, rule: &str, scope: RuleScope) -> Result<(), String> {
@@ -1091,10 +1132,10 @@ impl ToolSource for FakeSource {
         known.then(|| Arc::new(FakeTool::echo(name).writes()) as Arc<dyn Tool>)
     }
 
-    fn find(&self, query: &str) -> Vec<ToolSpec> {
+    fn find(&self, query: &str) -> Vec<Arc<dyn Tool>> {
         let names = ["mcp__git__blame", "mcp__git__delete"].into_iter();
         let fits = names.filter(|name| query.split(' ').any(|word| name.ends_with(word)));
-        fits.map(|name| FakeTool::echo(name).spec().clone()).collect()
+        fits.map(|name| Arc::new(FakeTool::echo(name)) as Arc<dyn Tool>).collect()
     }
 }
 

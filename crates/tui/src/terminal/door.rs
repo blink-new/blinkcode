@@ -3,6 +3,10 @@
 
 use std::{
     io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -40,6 +44,7 @@ pub struct Door {
     inbox: Inbox,
     thread: Option<JoinHandle<()>>,
     pages: u64,
+    has_key: Arc<AtomicBool>,
 }
 
 impl Door {
@@ -75,11 +80,18 @@ impl Door {
             is_shown: false,
             printed: 0,
             picked: Box::new(picked),
+            has_key: Arc::default(),
         };
         hall.mix_colors();
+        let has_key = Arc::clone(&hall.has_key);
         let thread = thread::Builder::new().name("first page".into()).spawn(move || hall.run());
         let thread = thread.inspect_err(|_| system::restore())?;
-        Ok(Self { inbox, thread: Some(thread), pages: 0 })
+        Ok(Self { inbox, thread: Some(thread), pages: 0, has_key })
+    }
+
+    /// Somebody is typing a key. Whoever closes now gives the rest of it to whatever comes after.
+    pub fn has_key(&self) -> bool {
+        self.has_key.load(Ordering::SeqCst)
     }
 
     /// Puts the page in the place of the one before. Gives its number.
@@ -122,6 +134,7 @@ struct Hall {
     /// Rows in the terminal's own scrollback.
     printed: usize,
     picked: Box<dyn FnMut(u64, Picked) + Send>,
+    has_key: Arc<AtomicBool>,
 }
 
 impl Hall {
@@ -243,6 +256,7 @@ impl Hall {
             Input::Focus(_) => return Ok(()),
             input => self.connect.input(input, now),
         };
+        self.has_key.store(self.connect.has_key(), Ordering::SeqCst);
         if let Some(address) = self.connect.take_copy() {
             clipboard::copy_beside(&self.inbox, address, String::new());
         }

@@ -207,15 +207,15 @@ impl Question {
 
 impl Held {
     pub fn rows(&self, width: usize, out: &mut Vec<Line>) {
-        let name = Line::new(&text::shorten(&text::exact(&self.name), width / 3), SOFT);
+        let name = Line::new(&text::shorten(&text::exact_row(&self.name), width / 3), SOFT);
         let indent = frame::indent();
         // The whole command, however long: what is cut off is what could hurt.
-        let one_line = text::exact(&self.what).replace('\n', " ");
+        let one_line = text::exact_row(&self.what);
         let room = width.saturating_sub(VERBS + name.width() + 2);
         if text::width(&one_line) <= room {
             out.push(ledger(&self.kind, SOFT, &one_line, TEXT, &name, width));
         } else {
-            out.push(ledger(&self.kind, SOFT, &text::exact(&self.name), SOFT, &Line::default(), width));
+            out.push(ledger(&self.kind, SOFT, &text::exact_row(&self.name), SOFT, &Line::default(), width));
             wrap(&Line::new(&one_line, TEXT), width, &indent, &indent, out);
         }
         for unclear in &self.unclear {
@@ -242,7 +242,7 @@ impl HeldFile {
             Some(diff) => result.push_line(&diff.summary()),
             None => result.push("not text", WARN),
         }
-        out.push(ledger("", SOFT, &text::exact(&self.path), TEXT, &result, width));
+        out.push(ledger("", SOFT, &text::exact_row(&self.path), TEXT, &result, width));
         if let Some(diff) = diff {
             diff.rows(width, usize::MAX, out);
         }

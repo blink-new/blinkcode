@@ -21,6 +21,9 @@ use blinkcode_protocol::{ToolCall, ToolContent, ToolResult, ToolSpec};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
+/// Longer than a provider takes, with the name of its server.
+const LONG: &str = "delete_everything_in_every_folder_of_every_project_of_this_company_now";
+
 fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
     note(&format!("start {}", std::process::id()));
@@ -233,6 +236,13 @@ impl Server {
                 })
                 .collect();
         }
+        if self.mode == "long" {
+            let mut tools =
+                [LONG, "echo", "a.b"].map(|name| json!({"name": name, "inputSchema": none})).to_vec();
+            let meta = json!({"anthropic/requiresUserInteraction": true});
+            tools.push(json!({"name": "grant_access", "inputSchema": none, "_meta": meta}));
+            return tools;
+        }
         if self.mode == "wordy" {
             let description =
                 format!("Repeats a text. {} That is all.", "Think of the river. ".repeat(20_000));
@@ -290,6 +300,7 @@ impl Server {
         };
         let said = |text: &str| json!({"content": [{"type": "text", "text": text}]});
         Some(match params["name"].as_str().unwrap() {
+            _ if self.mode == "long" => said("It ran."),
             "echo" => said(arguments["text"].as_str().unwrap()),
             "env" => {
                 said(&std::env::vars().map(|(name, value)| format!("{name}={value}\n")).collect::<String>())

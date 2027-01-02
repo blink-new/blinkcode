@@ -739,7 +739,7 @@ impl Questions {
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Vec<Line>> {
-        let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
+        let rule = text::exact_row(question.lasting_rule().unwrap_or("")).into_owned();
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
                 choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
@@ -774,8 +774,8 @@ impl Questions {
     }
 }
 
-/// Would this rule have allowed this access? When we can't tell, no.
-fn covers(rule: &str, access: &Access) -> bool {
+/// Would this rule have allowed this access of the tool `called`? When we can't tell, no.
+fn covers(rule: &str, called: &str, access: &Access) -> bool {
     let inside = |name: &str| rule.strip_prefix(name)?.strip_prefix('(')?.strip_suffix(')');
     match access {
         Access::Execute { command, .. } => {
@@ -802,10 +802,7 @@ fn covers(rule: &str, access: &Access) -> bool {
                 !url.contains('@') && (host == domain || host.ends_with(&format!(".{domain}")))
             })
         }
-        Access::Mcp { server, tool } => {
-            let whole_server = format!("mcp__{server}");
-            rule == whole_server || rule == format!("{whole_server}__{tool}")
-        }
+        Access::Mcp(name) => name.is_given(called, rule, |rule, name| rule == name),
         Access::Read { .. } => inside("Read").is_some_and(|rule| !rule.is_empty()),
         Access::Write { .. } => {
             ["Edit", "Write"].iter().any(|name| inside(name).is_some_and(|rule| !rule.is_empty()))
@@ -906,7 +903,7 @@ impl Permission {
     /// The rule that "don't ask again" would add. Only one that would have allowed this very
     /// call: anything else promises what it can't keep.
     pub fn lasting_rule(&self) -> Option<&str> {
-        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.access))
+        self.rule.as_deref().filter(|rule| !self.is_risky() && covers(rule, &self.call.name, &self.access))
     }
 
     /// The files the call names, and the places that some of them lead to, because they are links or lie
@@ -932,7 +929,7 @@ impl Permission {
         }
         let start = if named.len() == 1 { "It leads to" } else { "One leads to" };
         for place in places {
-            let line = Line::new(&format!("{start} {}", text::exact(&place.to_string_lossy())), WARN);
+            let line = Line::new(&format!("{start} {}", text::exact_row(&place.to_string_lossy())), WARN);
             wrap(&line, width, &Line::default(), &Line::new("  ", WARN), out);
         }
     }
@@ -941,7 +938,7 @@ impl Permission {
     pub fn title(&self, root: &str, width: usize, more: usize) -> Line {
         let named = |paths| name_files(self.named(paths).0, root, width);
         let mut what = match &self.access {
-            Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
+            Access::None => format!("Let it use {}?", text::exact_row(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", named(paths)),
             Access::Write { paths } => {
                 format!("{} {}?", if self.is_new { "Create" } else { "Change" }, named(paths))
@@ -949,12 +946,12 @@ impl Permission {
             Access::Execute { unconfined_reason: Some(_), .. } => "Run this outside the sandbox?".to_owned(),
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
-            Access::Mcp { server, tool } => {
-                format!("Use {} from {}?", text::exact(tool), text::exact(server))
+            Access::Mcp(name) => {
+                format!("Use {} from {}?", text::exact_row(&name.tool), text::exact_row(&name.server))
             }
         };
         if let Some(agent) = &self.agent {
-            what = format!("{}: {what}", text::exact(&agent.name));
+            what = format!("{}: {what}", text::exact_row(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
         let waiting = match more {
@@ -1010,16 +1007,13 @@ impl Permission {
             }
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
-                let paths: Vec<_> =
-                    self.named(paths).0.iter().map(|path| path.display().to_string()).collect();
-                quoted(&paths.join("\n"), None, out);
+                quoted(&each_in_a_row(self.named(paths).0), None, out);
             }
             Access::Write { paths } => {
                 // The title says how many there are, and here is which.
                 let named = self.named(paths).0;
                 if named.len() > 1 {
-                    let paths: Vec<_> = named.iter().map(|path| path.display().to_string()).collect();
-                    quoted(&paths.join("\n"), None, out);
+                    quoted(&each_in_a_row(named), None, out);
                     out.push(Line::default());
                 }
                 match self.change() {
@@ -1049,7 +1043,7 @@ impl Permission {
         let mut diff = Diff { path: field(&arguments, "file_path")?, ..Diff::default() };
         let mut add = |old: &str, new: &str| {
             let lines = |change: Change, text: &str| {
-                text.lines().map(|line| (change, line.to_owned())).collect::<Vec<_>>()
+                text.split_inclusive('\n').map(|line| (change, line.to_owned())).collect::<Vec<_>>()
             };
             let mut hunk = Hunk { old_start: 0, new_start: 0, lines: lines(Change::Removed, old) };
             hunk.lines.extend(lines(Change::Added, new));
@@ -1064,7 +1058,7 @@ impl Permission {
         } else {
             add(&field(&arguments, "old_string")?, &field(&arguments, "new_string")?);
         }
-        Some(diff)
+        Some(diff.with_ends_settled())
     }
 
     /// A reason can quote part of a command or a path. Its own backticks must survive the quote.
@@ -1074,7 +1068,7 @@ impl Permission {
             Access::Execute { command, cwd, .. } => command.contains('`') || in_path(cwd),
             Access::Read { paths } | Access::Write { paths } => paths.iter().any(|path| in_path(path)),
             Access::Network { url } => url.contains('`'),
-            Access::Mcp { server, tool } => server.contains('`') || tool.contains('`'),
+            Access::Mcp(name) => name.server.contains('`') || name.tool.contains('`'),
             Access::None => self.call.name.contains('`'),
         }
     }
@@ -1084,13 +1078,13 @@ impl Permission {
     pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
         if !self.reason.trim().is_empty() {
             let label = if self.is_risky() { "Risk" } else { "Why" };
-            let words = text::exact(self.reason.trim()).replace('\n', " ");
+            let words = text::exact_row(self.reason.trim());
             let reason =
                 if self.has_backticks() { Line::new(&words, TEXT) } else { Line::with_code(&words, TEXT) };
             frame::fact(label, TEXT.bold(), &reason, width, out);
         }
         let mut fact = |name: &str, value: &str| {
-            let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
+            let value = Line::new(&text::exact_row(value), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
@@ -1131,7 +1125,14 @@ const LEAST_NAME: usize = 16;
 /// A file in the project by its place there, and any other one by its whole path.
 fn name_of(path: &Path, root: &str) -> String {
     let inside = path.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
-    text::exact(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+    text::exact_row(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+}
+
+/// A line feed in the name of one would make two of it.
+fn each_in_a_row(paths: &[PathBuf]) -> String {
+    let rows: Vec<_> =
+        paths.iter().map(|path| text::exact_row(&path.to_string_lossy()).into_owned()).collect();
+    rows.join("\n")
 }
 
 /// With its folder, because many files have the same name. The path of one outside the project is there in full or
@@ -1145,7 +1146,7 @@ fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
             let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
             let is_shown = inside.is_some() || text::width(&name) <= room;
             let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
-            let name = last.map_or(name, |last| text::exact(&last).into_owned());
+            let name = last.map_or(name, |last| text::exact_row(&last).into_owned());
             text::shorten_middle(&name, room).into_owned()
         }
         many => format!("{} files", many.len()),
@@ -1154,6 +1155,7 @@ fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use blinkcode_protocol::McpName;
     use serde_json::json;
 
     use super::*;
@@ -1173,6 +1175,79 @@ mod tests {
             preview: None,
             is_new: false,
         }
+    }
+
+    /// In everything that somebody says yes to: a command, a new file, an edit, what a tool of a server gets, a path, a
+    /// folder and a name. Each character stands between two letters that never stand side by side. These are all up to
+    /// U+3100, and of the others those that are spelled out.
+    #[test]
+    fn no_character_is_lost_in_a_question() {
+        let asks = |access: Access, arguments: Value| {
+            let mut question = run("r", "");
+            (question.access, question.call.arguments) = (access, arguments.to_string());
+            let mut rows = vec![question.title("", 1_000_000, 0)];
+            question.places("", 1_000_000, &mut rows);
+            question.subject(None, 1_000_000, &mut rows);
+            question.facts(None, 1_000_000, &mut rows);
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        // A path has no NUL, and its parts end at a slash.
+        let is_asked = |letter: &char| {
+            !matches!(letter, '/' | 'x' | 'y')
+                && (*letter < '\u{3100}' || text::exact(&letter.to_string()) != letter.to_string())
+        };
+        let all: Vec<char> = ('\u{1}'..=char::MAX).filter(is_asked).collect();
+        for some in all.chunks(4_000) {
+            let text: String = some.iter().map(|letter| format!("x{letter}y ")).collect();
+            let own = |letter: &&char| !matches!(**letter, '\n');
+            let lines: String = some.iter().filter(own).map(|letter| format!("x{letter}y ")).collect();
+            let run_in = |command: &str, folder: &str| Access::Execute {
+                command: command.into(),
+                cwd: folder.into(),
+                unconfined_reason: None,
+            };
+            let write = || Access::Write { paths: vec!["a.js".into()] };
+            let server = Access::Mcp(serde_json::from_value(json!({"server": text, "tool": text})).unwrap());
+            let places = [
+                ("a command", asks(run_in(&lines, "/work"), json!({}))),
+                ("a folder", asks(run_in("make", &text), json!({}))),
+                ("a new file", asks(write(), json!({"file_path": "a.js", "content": lines}))),
+                (
+                    "an edit",
+                    asks(write(), json!({"file_path": "a.js", "old_string": "a", "new_string": lines})),
+                ),
+                ("a path", asks(Access::Read { paths: vec![text.as_str().into()] }, json!({}))),
+                ("paths", asks(Access::Write { paths: vec!["a".into(), text.as_str().into()] }, json!({}))),
+                ("a tool", asks(server, json!({"some": text}))),
+            ];
+            for (place, rows) in places {
+                // A tab takes its cells like a space.
+                let odd = |letter: char| letter.is_control() && letter != '\t';
+                let is_cut = |row: &String| row.contains("xy") || row.contains(odd);
+                let cut = rows.iter().find(|row| is_cut(row));
+                let from = some[0] as u32;
+                assert!(cut.is_none(), "{place}, from {from:04X}: {:?}", cut.map(|row| near(row)));
+                let count = rows.iter().map(|row| row.matches('x').count()).max().unwrap_or_default();
+                assert!(count >= some.len() - 1, "{place}, from {from:04X}: {count} in the fullest row");
+            }
+        }
+    }
+
+    /// Where a row has lost something.
+    fn near(row: &str) -> String {
+        let at = row
+            .find("xy")
+            .or_else(|| row.find(|letter: char| letter.is_control() && letter != '\t'))
+            .unwrap_or_default();
+        row[..at]
+            .chars()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .chain(row[at..].chars().take(20))
+            .collect()
     }
 
     /// Its words stand in quotes and in one row, whatever is in them, and never in the place of the command.
@@ -1503,7 +1578,7 @@ mod tests {
             unconfined_reason: None,
         };
         let open = |url: &str| Access::Network { url: url.into() };
-        let tool = Access::Mcp { server: "linear".into(), tool: "list".into() };
+        let tool = Access::Mcp(McpName::new("linear", "list"));
         for (rule, access, covered) in [
             ("Bash(make:*)", run("make"), true),
             ("Bash(make:*)", run("make test"), true),
@@ -1522,7 +1597,7 @@ mod tests {
             ("Edit(//work/made)", run("mkdir made"), true),
             ("Edit(//work/other)", run("mkdir made"), false),
         ] {
-            assert_eq!(covers(rule, &access), covered, "{rule} for {access:?}");
+            assert_eq!(covers(rule, "mcp__linear__list", &access), covered, "{rule} for {access:?}");
         }
     }
 

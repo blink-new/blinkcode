@@ -11,11 +11,12 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
+use blinkcode_api::ScriptShell;
 use blinkcode_protocol::{PermissionMode, model::Effort};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{HookHandler, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
+use crate::{HookHandler, HookKind, McpEntry, Origin, RunFile, Transport, runs::Line, start::Hashes};
 
 /// What skills, commands, agents and output styles have in common.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -265,9 +266,21 @@ impl Hook {
         HookHandler { command: None, args: None, ..self.handler.clone() }
     }
 
+    /// Whether its line asks the shell for this variable. Arguments are read by no shell.
+    pub fn asks_for(&self, name: &str) -> bool {
+        let line = self.handler.command.as_deref().filter(|_| self.handler.args.is_none());
+        line.is_some_and(|line| crate::secrets::asks_for(line, name))
+    }
+
     /// The command line, to show it to a person. Not to run it: hidden characters are written out.
     pub fn shown(&self) -> String {
         crate::start::shown(&crate::runs::lines_of_hook(&self.handler))
+    }
+
+    /// Its line may be for Bash, and there is none on this computer. A program with arguments needs no shell.
+    pub fn lacks_bash(&self) -> bool {
+        let HookHandler { kind, args, shell, .. } = &self.handler;
+        *kind == HookKind::Command && args.is_none() && ScriptShell::of(shell.as_deref()).lacks_bash()
     }
 }
 
@@ -304,6 +317,9 @@ pub struct HeldBack {
     pub files: Vec<RunFile>,
     /// What can't be told about what it runs. Say this in the question.
     pub unclear: Vec<String>,
+    /// The project has put something behind a name in it. Whoever wrote the line needn't have thought of that.
+    #[serde(skip)]
+    pub(crate) by_name: bool,
     #[serde(skip)]
     pub(crate) lines: Vec<Line>,
 }
@@ -342,4 +358,22 @@ pub struct Candidate {
     pub origin: Origin,
     /// Whether it counts, alone or together with others.
     pub counts: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The line itself is handed to nobody before it was looked at, so the hook has to say it.
+    #[test]
+    fn a_hook_says_which_variables_its_line_asks_for() {
+        let hook = |command: &str, args: Option<Vec<String>>| Hook {
+            handler: HookHandler { command: Some(command.into()), args, ..HookHandler::default() },
+            ..Hook::default()
+        };
+        assert!(hook("[ \"${A_TOKEN}\" = x ]", None).asks_for("A_TOKEN"));
+        assert!(!hook("sh guard.sh", None).asks_for("A_TOKEN"));
+        assert!(!hook("guard", Some(vec!["$A_TOKEN".into()])).asks_for("A_TOKEN"), "no shell reads it");
+        assert!(!Hook::default().asks_for("A_TOKEN"));
+    }
 }

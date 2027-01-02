@@ -52,6 +52,22 @@ pub enum Merge {
     TrueWins,
     /// The smallest number of all levels wins.
     Smallest,
+    /// The stronger level wins, and `false` closes something. From a project it counts before anybody trusts that, and
+    /// no project takes back the one of a person.
+    FalseCloses,
+    /// The same for `true`.
+    TrueCloses,
+}
+
+impl Merge {
+    /// The value with which somebody closes something.
+    pub fn closed(self) -> Option<bool> {
+        match self {
+            Self::FalseCloses => Some(false),
+            Self::TrueCloses => Some(true),
+            _ => None,
+        }
+    }
 }
 
 /// Who may set a key. A project's files come from whoever wrote the project.
@@ -239,5 +255,9 @@ fn describe(field: &Field) -> String {
         Who::Person => " Ignored in a project's file.",
         Who::Company => " Only for the company's managed.json.",
     };
-    format!("{}{who}", field.help.trim())
+    let kept = match field.merge.closed() {
+        Some(closed) => format!(" A project can't take back your own `{closed}`."),
+        None => String::new(),
+    };
+    format!("{}{who}{kept}", field.help.trim())
 }

@@ -104,6 +104,171 @@ async fn the_mode_a_session_starts_in() {
     }
 }
 
+/// What a file of Claude Code closes is closed here, in every mode. Each of these keys was dropped without a word.
+#[tokio::test]
+async fn what_a_file_of_claude_code_closes_is_closed() {
+    let stage = Stage::apart().await;
+    let (theirs, added) = (at_home(&stage, "notes.txt", "mine"), at_home(&stage, "added/a.txt", "a"));
+    let inside = stage.write("here.txt", "here");
+    let blocks = json!({
+        "blockReadsOutsideWorkingDirectories": true,
+        "blockWritesOutsideWorkingDirectories": true,
+        "additionalDirectories": [added.parent().unwrap()],
+        "allow": ["Read", "Edit"],
+    });
+    let calls = [
+        read(&inside),
+        read(&added),
+        read(&theirs),
+        write(&stage.project.path().join("new.txt")),
+        write(&stage.home.path().join("new.txt")),
+        run(&format!("cat {}", theirs.display())),
+        run("cat here.txt"),
+    ];
+    for (settings, expected) in [
+        (json!({"permissions": blocks}), [Ran, Ran, Refused, Ran, Refused, Asked, Ran]),
+        (json!({}), [Ran; 7]),
+    ] {
+        at_home(&stage, ".claude/settings.json", &settings.to_string());
+        for name in ["new.txt", "../new.txt"] {
+            std::fs::remove_file(stage.project.path().join(name)).ok();
+        }
+        assert_eq!(try_all(&stage, "bypass", NO_SANDBOX, &calls).await, expected, "{settings}");
+        assert_eq!(stage.home.path().join("new.txt").exists(), expected[4] == Ran);
+        std::fs::remove_file(stage.home.path().join("new.txt")).ok();
+    }
+
+    at_home(&stage, ".claude/settings.json", r#"{"disableAutoMode": "disable"}"#);
+    let ended = stage.run(&["-p", "go", "--permission-mode", "auto"]).await;
+    assert!(ended.code != Some(0) && ended.stderr.contains(".claude/settings.json"), "{}", ended.stderr);
+
+    // Somebody is there, and a call doesn't wait for them. A hook for the question can still say yes, and what isn't
+    // about a call is asked as before.
+    let yes = json!({"hookSpecificOutput": {"decision": {"behavior": "allow"}}});
+    let hook =
+        json!([{"matcher": "Edit", "hooks": [{"type": "command", "command": format!("echo '{yes}'")}]}]);
+    let settings =
+        json!({"permissions": {"denyInsteadOfPrompting": true}, "hooks": {"PermissionRequest": hook}});
+    at_home(&stage, ".claude/settings.json", &settings.to_string());
+    let edit = json!({"file_path": inside, "old_string": "here", "new_string": "there"});
+    plan(&stage, &[write(&stage.project.path().join("asked.txt")), read(&inside), ("Edit", edit)]);
+    let args = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--attended"];
+    let args = [&args[..], &["--permission-mode", "default"]].concat();
+    let ended = stage.run_with_stdin(&args, &format!("{}\n", said("go"))).await;
+    assert!(!ended.stdout.contains("permission_requested"), "{}", ended.stdout);
+    assert!(!stage.project.path().join("asked.txt").exists() && stage.read("here.txt") == "there");
+    let asked = stage.asked();
+    let told = asked.iter().map(last_text).rfind(|told| told.contains("needs approval")).unwrap();
+    assert!(told.contains("your setting `permissions.denyInsteadOfPrompting` refuses"), "{told}");
+    // Nor is the model offered a way to ask, or to wait for a yes to a plan.
+    for (settings, offered) in [(settings, false), (json!({}), true)] {
+        at_home(&stage, ".claude/settings.json", &settings.to_string());
+        stage.model.push(Reply::text("Done."));
+        let args = [&args[..args.len() - 1], &["plan"]].concat();
+        let ended = stage.run_with_stdin(&args, &format!("{}\n", said("go"))).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let request = stage.asked().pop().unwrap();
+        let tools = request["tools"].to_string();
+        assert_eq!(["AskUserQuestion", "ExitPlanMode"].map(|name| tools.contains(name)), [offered; 2]);
+        assert_eq!(request.to_string().contains("end with the whole plan as your answer"), !offered);
+    }
+}
+
+/// Who comes from Claude Code has rules for tools that only it has, and permissions for every server. That is said once,
+/// and again when there is something new to say about that file.
+#[tokio::test]
+async fn rules_that_can_do_nothing_here_are_said_once() {
+    let stage = Stage::apart().await;
+    let says = async |deny: &[&str], allow: &[&str]| {
+        my_settings(&stage, &json!({"permissions": {"deny": deny, "allow": allow}}));
+        stage.model.push(Reply::text("Done."));
+        let ended = stage.run(&["-p", "go"]).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        ["`Monitor`", "`Frobnicate`", "`mcp__*`", "`Edit(/src/**)`"].map(|name| ended.stderr.contains(name))
+    };
+    let (deny, allow) = (["Monitor", "Frobnicate"], ["mcp__*", "Edit(/src/**)"]);
+    assert_eq!(says(&deny, &allow).await, [true; 4]);
+    assert_eq!(says(&deny, &allow).await, [false, true, false, false], "nobody knows that name");
+    assert_eq!(says(&["Monitor", "LSP"], &["Read"]).await, [true, false, false, false]);
+    assert_eq!(says(&["Read(.env)", "Monitor", "LSP"], &[]).await, [false; 4], "nothing new about them");
+    assert_eq!(says(&["Monitor", "LSP", "Workflow"], &[]).await, [true, false, false, false]);
+    let doctor = stage.run(&["doctor"]).await;
+    assert!(doctor.stdout.contains("There is no tool `Monitor` here"), "{}", doctor.stdout);
+}
+
+/// What is refused as a whole doesn't stand in the request, and a folder that is gone keeps nobody from starting.
+#[tokio::test]
+async fn what_a_rule_refuses_as_a_whole_is_not_described_to_the_model() {
+    let stage = Stage::apart().await;
+    let names = |request: &Value| -> Vec<String> {
+        let tools = request["tools"].as_array().cloned().unwrap_or_default();
+        tools.iter().map(|tool| tool["function"]["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let server = json!({"command": test_server(), "args": ["long"]});
+    let config = json!({"mcpServers": {"kept": server, "github-enterprise-production": server}}).to_string();
+    my_settings(
+        &stage,
+        &json!({"permissions": {
+            "deny": ["Web*", "Bash(*)", "Agent(*)", "mcp__github-enterprise-production", "mcp__kept__a_b"],
+            "additionalDirectories": ["~/gone"],
+        }}),
+    );
+    stage.model.push(Reply::tool_calls(&[("c1", "mcp__github-enterprise-production__echo", json!({}))]));
+    stage.model.push(Reply::text("Done."));
+    let ended = stage.run(&["-p", "go", "--permission-mode", "bypass", "--mcp-config", &config]).await;
+    assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+    assert!(
+        ended.stderr.contains("The folder ~/gone in `permissions.additionalDirectories` isn't there"),
+        "{}",
+        ended.stderr
+    );
+    let asked = stage.asked();
+    let listed = names(&asked[0]);
+    assert!(listed.contains(&"mcp__kept__echo".into()) && listed.contains(&"Read".into()), "{listed:?}");
+    for gone in
+        ["WebFetch", "WebSearch", "Bash", "Task", "mcp__kept__a_b", "mcp__github-enterprise-production__echo"]
+    {
+        assert!(!listed.contains(&gone.into()), "{gone} is in {listed:?}");
+    }
+    assert!(!asked[0].to_string().contains("github-enterprise"), "nor is it named anywhere");
+    // One that calls it all the same hears which rule it was.
+    assert!(
+        last_text(&asked[1]).contains("rule `mcp__github-enterprise-production` refuses it"),
+        "{}",
+        last_text(&asked[1])
+    );
+}
+
+/// GPT models change files with a patch. A rule for `Write` holds there for a file that it makes.
+#[tokio::test]
+async fn write_is_refused_to_a_model_that_sends_patches() {
+    for (rule, made, changed) in
+        [("Write", false, true), ("Edit", false, false), ("Write(*.md)", true, false)]
+    {
+        let stage = Stage::apart().await;
+        stage.model.route("/mine/models", Reply::json(json!({"data": []})));
+        let address = format!("{}/mine", stage.model.url());
+        stage.write("old.md", "old\n");
+        let own = json!({"mine": {"baseUrl": address, "protocol": "chat"}});
+        my_settings(&stage, &json!({"permissions": {"deny": [rule]}, "providers": own}));
+        let make = "*** Begin Patch\n*** Add File: new.txt\n+new\n*** End Patch";
+        let change = "*** Begin Patch\n*** Update File: old.md\n@@\n-old\n+other\n*** End Patch";
+        for patch in [make, change] {
+            stage.model.push(Reply::tool_calls(&[("c1", "apply_patch", json!({"patch": patch}))]));
+        }
+        stage.model.push(Reply::text("Done."));
+        let ended = stage.run(&["-p", "go", "--model", "mine:gpt-5.5", "--permission-mode", "bypass"]).await;
+        assert_eq!(ended.stdout, "Done.\n", "{}", ended.stderr);
+        let found = (stage.project.path().join("new.txt").exists(), stage.read("old.md") == "other\n");
+        assert_eq!(
+            found,
+            (made, changed),
+            "{rule}: {:?}",
+            stage.asked().iter().map(last_text).collect::<Vec<_>>()
+        );
+    }
+}
+
 /// F-0415: without questions, but not without rules, and as root only where something holds.
 #[tokio::test]
 async fn a_run_without_questions() {
@@ -526,6 +691,67 @@ async fn places_that_the_settings_close() {
         assert_eq!(stage.read("vendor/lib.txt"), "theirs", "{mode}");
         talk.finish().await;
     }
+}
+
+/// A refusal to change something holds for whatever a command starts, and not only for what stands in its line:
+/// <https://code.claude.com/docs/en/sandbox-reference>, "Write paths: `Edit(path)` allow and deny rules".
+#[tokio::test]
+async fn what_nobody_may_change_no_script_changes() {
+    let stage = Stage::apart().await;
+    my_settings(&stage, &json!({"permissions": {"deny": ["Edit(vendor/**)", "Edit(*.lock)"]}}));
+    stage.write("vendor/lib.txt", "theirs");
+    stage.write("yarn.lock", "theirs");
+    stage.write("mine.txt", "old");
+    stage.write(
+        "w.sh",
+        "for file in vendor/lib.txt vendor/new yarn.lock mine.txt; do echo new > $file; done; true",
+    );
+    let python = "python3 -c 'import os\nfor name in [\"vendor/lib.txt\", \"yarn.lock\"]:\n    try: open(name, \"w\").write(\"new\")\n    except OSError as error: print(error)'";
+    let calls = [
+        run("sh w.sh"),
+        run(python),
+        run("sh -c 'mv vendor away; rm -f yarn.lock'; true"),
+        run("cat vendor/lib.txt yarn.lock"),
+    ];
+    for mode in ["acceptEdits", "bypass", "auto"] {
+        stage.write("mine.txt", "old");
+        let got = call_with(&stage, &["-p", "go", "--permission-mode", mode], &calls).await;
+        let all = (stage.read("vendor/lib.txt"), stage.read("yarn.lock"), stage.read("mine.txt"));
+        assert_eq!(all, ("theirs".into(), "theirs".into(), "new\n".into()), "{mode}: {got:#?}");
+        assert!(!stage.project.path().join("vendor/new").exists(), "{mode}: {got:#?}");
+        assert!(got[3].contains("theirstheirs"), "{mode}: it can be read: {}", got[3]);
+    }
+}
+
+/// The agent hears which rule it was, and not only that it may be the sandbox.
+#[tokio::test]
+async fn a_command_that_fails_at_a_rule_hears_which_one() {
+    let stage = Stage::apart().await;
+    my_settings(
+        &stage,
+        &json!({"permissions": {"deny": ["Edit(package-lock.json)", "Edit(vendor/**)", "Read(**/*.pem)"]}}),
+    );
+    for (name, text) in [
+        ("package-lock.json", "{}"),
+        ("vendor/lib.txt", "theirs"),
+        ("key.pem", "maple"),
+        ("lock.sh", "echo new > package-lock.json"),
+        ("lib.sh", "echo new > vendor/lib.txt"),
+        ("key.sh", "cat key.pem"),
+        ("other.sh", "echo new > /usr/other"),
+    ] {
+        stage.write(name, text);
+    }
+    let calls = ["lock.sh", "lib.sh", "key.sh", "other.sh"].map(|name| run(&format!("sh {name}")));
+    let got = call_with(&stage, &["-p", "go", "--permission-mode", "bypass"], &calls).await;
+    for (got, says) in got.iter().zip([
+        "[Your rule `Edit(package-lock.json)` closes package-lock.json for every command in the sandbox.]",
+        "[Your rule `Edit(vendor/**)` closes vendor for every command in the sandbox.]",
+        "[Your rule `Read(**/*.pem)` closes key.pem for every command in the sandbox.]",
+    ]) {
+        assert!(got.contains(says), "{says}: {got}");
+    }
+    assert!(!got[3].contains("Your rule") && !got.concat().contains("maple"), "{got:?}");
 }
 
 /// F-0452: in the mode without questions too, and whatever a rule or a hook says.

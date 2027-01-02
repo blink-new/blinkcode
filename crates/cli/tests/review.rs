@@ -92,7 +92,7 @@ async fn a_pull_request_is_reviewed_and_nothing_is_posted() {
     let log = stage.home.path().join("gh.log");
     let script = format!(
         "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nif [ \"$2\" = view ]; then echo 'Count days'; else \
-         printf 'diff --git a/dates.py b/dates.py\\n+    return b - a\\n'; fi\n",
+         printf 'diff --git a/dates.py b/dates.py\\n--- a/dates.py\\n+++ b/dates.py\\n@@ -2 +2 @@\\n-    return 0\\n+    return b - a\\n'; fi\n",
         log.display()
     );
     std::fs::write(folder.join("gh"), script).unwrap();
@@ -232,4 +232,65 @@ async fn a_review_that_failed_is_no_clean_review() {
     // One that ends without a verdict counts as one that has something to say.
     let ended = stage.run(&["review"]).await;
     assert_eq!(ended.code, Some(11), "{} {}", ended.stdout, ended.stderr);
+}
+
+/// What a rule keeps from being read isn't read in a change either. The reviewer and the person hear which files that
+/// are.
+#[tokio::test]
+async fn a_review_shows_nothing_that_a_rule_hides() {
+    let rules = r#"{"permissions": {"deny": ["Read(./secrets/**)"]}}"#;
+    let args = ["review", "--settings", rules];
+    let stage = repository([Reply::text(FINE)]).await;
+    stage.write("secrets/a.txt", "HIDDEN-TEXT-OLD\n");
+    commit(&stage, "second");
+    stage.write("secrets/a.txt", "HIDDEN-TEXT-NEW\n");
+    stage.write("secrets/new.txt", "HIDDEN-TEXT-NEW\n");
+    let ended = stage.run(&args).await;
+    assert_eq!((ended.code, stage.asked().len()), (Some(1), 0), "{}", ended.stderr);
+    assert!(ended.stderr.contains("a rule hides them: secrets/a.txt, secrets/new.txt"), "{}", ended.stderr);
+    stage.write("dates.py", BUG);
+    let ended = stage.run(&args).await;
+    assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+    let asked = stage.asked()[0].to_string();
+    assert!(asked.contains("return b - a") && !asked.contains("HIDDEN-TEXT-"), "{asked}");
+    for words in [&asked, &ended.stderr] {
+        assert!(words.contains("a rule hides them: secrets/a.txt, secrets/new.txt"), "{words}");
+    }
+}
+
+/// The same for a merge, where Git has a form of its own, and in the middle of a conflict.
+#[tokio::test]
+async fn a_merge_is_reviewed_without_what_a_rule_hides() {
+    let args = ["review", "--settings", r#"{"permissions": {"deny": ["Read(./secrets/**)"]}}"#];
+    let stage = repository([Reply::text(FINE), Reply::text(FINE)]).await;
+    let both = |secret: &str, days: &str| {
+        stage.write("secrets/a.txt", &format!("first\n{secret}\n"));
+        stage.write("dates.py", days);
+    };
+    both("HIDDEN-TEXT-BASE", BEFORE);
+    commit(&stage, "second");
+    git(&stage, &["checkout", "-q", "-b", "side"]);
+    both("HIDDEN-TEXT-SIDE", BUG);
+    commit(&stage, "side");
+    git(&stage, &["checkout", "-q", "main"]);
+    both("HIDDEN-TEXT-MAIN", "def days(a, b):\n    return 1\n");
+    commit(&stage, "main");
+    // It ends with a conflict in both files.
+    let who = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    let mut merge = std::process::Command::new("git");
+    merge.args(who).args(["merge", "side"]).current_dir(stage.project.path());
+    assert!(!merge.env("GIT_CONFIG_GLOBAL", "/dev/null").output().unwrap().status.success());
+    let looked = async |more: &[&str], words: &str| {
+        let ended = stage.run(&[&args[..], more].concat()).await;
+        assert_eq!(ended.code, Some(0), "{}", ended.stderr);
+        let asked = stage.asked().pop().unwrap().to_string();
+        assert!(asked.contains(words) && !asked.contains("HIDDEN-TEXT-"), "{asked}");
+        for said in [&asked, &ended.stderr] {
+            assert!(said.contains("because a rule hides them: secrets/a.txt"), "{said}");
+        }
+    };
+    looked(&[], "<<<<<<< HEAD").await;
+    both("HIDDEN-TEXT-BOTH", "def days(a, b):\n    return abs(b - a)\n");
+    let merged = commit(&stage, "merged");
+    looked(&["--commit", &merged], "return abs(b - a)").await;
 }

@@ -55,6 +55,9 @@ pub enum Confinement {
         /// same.
         #[serde(default)]
         readable: Vec<PathBuf>,
+        /// Variables that it doesn't get, whoever set them.
+        #[serde(default)]
+        without_variables: Vec<String>,
         /// Sockets of programs outside that the command may talk to. Whoever listens there acts
         /// without a sandbox.
         #[serde(default)]
@@ -88,6 +91,11 @@ pub trait RunningCommand: Send {
     /// told, it counts as alive.
     fn is_alive(&mut self) -> bool {
         true
+    }
+    /// Whether something in it has tried to reach another computer, where the sandbox has no way out. `None`: the system
+    /// doesn't say.
+    fn tried_to_reach_out(&self) -> Option<bool> {
+        None
     }
     /// Let go of it without ending it, for a server that must outlive the program.
     fn detach(self: Box<Self>);

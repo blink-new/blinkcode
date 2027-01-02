@@ -8,7 +8,7 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-use blinkcode_config::{Config, Level};
+use blinkcode_config::{Config, Level, Origin, is_pattern, with_tilde};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::glob::{Pattern, Token};
@@ -18,6 +18,11 @@ use crate::glob::{Pattern, Token};
 pub struct Places {
     /// The project, and the folders the person added to it.
     pub(crate) roots: Vec<PathBuf>,
+    /// Those of them that are too much for one project, such as the home folder. They count as one, but no
+    /// command changes anything there without a yes.
+    wide: Vec<PathBuf>,
+    /// Folders in those that the agent has made in this session. Commands may write there, and that is all.
+    made: Vec<PathBuf>,
     /// More folders to read from without a question, such as the full output of commands.
     pub(crate) readable: Vec<PathBuf>,
     /// Our own settings and data. Writing there is always a question.
@@ -32,9 +37,17 @@ pub struct Places {
     /// What the settings keep commands from changing (`sandbox.readOnly`) and from reading
     /// (`sandbox.unreadable`): the names there, and where they lead.
     pub(crate) kept: Vec<PathBuf>,
-    pub(crate) shut: Vec<PathBuf>,
-    /// Those of both that the company closed.
-    by_company: Vec<PathBuf>,
+    shut: Vec<PathBuf>,
+    /// Those of both that the company closed, and what it opened inside them. Nobody else opens anything there.
+    kept_by_company: Vec<PathBuf>,
+    shut_by_company: Vec<PathBuf>,
+    opened_by_company: Vec<PathBuf>,
+    /// Those that stay shut for a session that works inside one as well.
+    firm: Vec<PathBuf>,
+    /// The folders in which the session works, by their names and where those lead. Without those that only the
+    /// project added: it can't open what somebody has closed.
+    session: Vec<PathBuf>,
+    outside: Outside,
     temp: Vec<PathBuf>,
     /// Where each folder led when it was first named. A command can put a link in the place of one
     /// later, so none is resolved a second time.
@@ -43,6 +56,23 @@ pub struct Places {
     changeable: Vec<PathBuf>,
     /// Folders that don't count, because a command may have made the link that leads to them.
     left_out: Vec<PathBuf>,
+}
+
+/// What the settings close around the session (`permissions.blockReadsOutsideWorkingDirectories`, `permissions.blockWritesOutsideWorkingDirectories`).
+#[derive(Debug, Clone, Default)]
+pub struct Outside {
+    /// No tool of ours reads anything there, and no command what people keep.
+    pub no_reading: bool,
+    /// No tool of ours changes anything there.
+    pub no_writing: bool,
+    /// The company wants the first.
+    pub by_company: bool,
+    /// The folders in which people keep their files.
+    pub closed: Vec<PathBuf>,
+    /// What commands need in those all the same.
+    pub opened: Vec<PathBuf>,
+    /// The folders in which a shell looks for programs. They open as well, with what lies beside a `bin`.
+    pub programs: Vec<PathBuf>,
 }
 
 impl Places {
@@ -57,7 +87,9 @@ impl Places {
         }
         self.temp = temp.into_iter().map(|folder| self.lead(folder)).collect();
         self.temp.dedup();
+        self.session.push(straight(&project));
         let project = self.lead(project);
+        self.session.push(project.clone());
         self.roots.push(project);
         self.home = home.map(|home| self.lead(home));
         self
@@ -79,23 +111,41 @@ impl Places {
     fn of_config(self, config: &Config) -> Self {
         let (paths, project) = (config.paths(), config.project());
         let mut places = self.of(project.root.clone(), paths.home.clone());
-        for folder in writable(config) {
-            places.lead(folder);
+        let by_project = |path: &[&str], text: &String| {
+            !named_by(config, path, |origin| !origin.is_of_project()).contains(text)
+        };
+        for text in &config.settings().sandbox.writable {
+            let folder = paths.resolve(&project.root, text);
+            let real = places.lead(folder.clone());
+            if !by_project(&["sandbox", "writable"], text) {
+                places.session.extend([straight(&folder), real]);
+            }
         }
         let sandbox = &config.settings().sandbox;
         let named = |list: &[String]| -> Vec<PathBuf> {
-            list.iter().map(|text| paths.resolve(&project.root, text)).collect()
+            let places = list.iter().map(|text| (text, paths.resolve(&project.root, text)));
+            // Of the others the rules know what fits.
+            places
+                .filter(|(text, path)| !is_pattern(text) || path.symlink_metadata().is_ok())
+                .map(|(_, path)| path)
+                .collect()
         };
         let places = places
             .with_closed(named(&sandbox.read_only), named(&sandbox.unreadable))
-            .closed_by_company(
-                ["readOnly", "unreadable"].iter().flat_map(|key| of_company(config, key)).collect(),
-            )
+            .closed_by_company(of_company(config, "readOnly"), of_company(config, "unreadable"))
+            .opened_by_company(of_company(config, "readable"))
             .with_folder(&project.cwd)
             .with_own(&paths.config)
             .with_own(&paths.data);
         let added = &config.settings().permissions.additional_directories;
-        added.iter().fold(places, |places, folder| places.with_folder(paths.resolve(&project.cwd, folder)))
+        added.iter().fold(places, |places, text| {
+            let folder = paths.resolve(&project.cwd, text);
+            if by_project(&["permissions", "additionalDirectories"], text) {
+                places.with_folder_of_project(folder)
+            } else {
+                places.with_folder(folder)
+            }
+        })
     }
 
     /// Where a folder leads, or led when it was first named.
@@ -131,9 +181,36 @@ impl Places {
     /// A folder outside the project that may be used like it.
     #[must_use]
     pub fn with_folder(mut self, folder: impl Into<PathBuf>) -> Self {
-        let real = self.lead_safely(folder.into());
+        let folder = folder.into();
+        if let Some(real) = self.lead_safely(folder.clone()) {
+            self.session.extend([straight(&folder), real.clone()]);
+            self.roots.push(real);
+        }
+        self
+    }
+
+    /// One that only the project added. It opens nothing that somebody has closed.
+    fn with_folder_of_project(mut self, folder: PathBuf) -> Self {
+        let real = self.lead_safely(folder);
         self.roots.extend(real);
         self
+    }
+
+    /// Folders of the project where commands change nothing without a yes. They are the real ones.
+    #[must_use]
+    pub fn with_wide(mut self, folders: &[PathBuf]) -> Self {
+        self.wide.extend_from_slice(folders);
+        self
+    }
+
+    /// Folders that the agent has made in this session, for commands to write to. They are the real ones.
+    #[must_use]
+    pub fn with_made(self, made: Vec<PathBuf>) -> Self {
+        Self { made, ..self }
+    }
+
+    pub fn made(&self) -> &[PathBuf] {
+        &self.made
     }
 
     /// A folder that may be read without a question.
@@ -195,27 +272,117 @@ impl Places {
             let real = self.lead(place.clone());
             self.shut.push(real);
         }
-        let shut = self.shut.clone();
-        self.with_private(shut)
+        self
     }
 
-    /// Those of the closed places that the company closed.
+    /// What holds around the session. Each call says all of it.
     #[must_use]
-    pub fn closed_by_company(mut self, places: Vec<PathBuf>) -> Self {
+    pub fn with_outside(mut self, outside: Outside) -> Self {
+        let closed: Vec<PathBuf> =
+            outside.closed.into_iter().flat_map(|place| [straight(&place), self.lead(place)]).collect();
+        // One that holds all files of a person, as it is written or where it leads, opens for nothing.
+        let holds_all = |place: &Path| closed.iter().any(|all| all.starts_with(place));
+        let mut opened = Vec::new();
+        for (place, is_for_programs) in outside
+            .opened
+            .into_iter()
+            .map(|place| (place, false))
+            .chain(outside.programs.into_iter().map(|place| (place, true)))
+        {
+            let written = straight(&place);
+            let Some(real) = self.lead_from_outside(&place) else { continue };
+            if holds_all(&written) || holds_all(&real) {
+                continue;
+            }
+            if is_for_programs {
+                opened.extend(beside_bin(&real, &closed));
+            }
+            opened.extend([written, real]);
+        }
+        self.outside = Outside { closed, opened, programs: Vec::new(), ..outside };
+        self
+    }
+
+    /// Where a place leads, unless a command of this or an earlier session can have made the link that leads there. What
+    /// another setting has led to before says nothing about that.
+    fn lead_from_outside(&self, place: &Path) -> Option<PathBuf> {
+        let here = [&self.session, &self.made, &self.temp];
+        firm(place, |link| here.iter().any(|all| all.iter().any(|place| link.starts_with(place))))
+    }
+
+    /// Those of the closed places that are the company's. A session inside an unreadable one reads nothing there, unless
+    /// it is so wide that it would close every project.
+    #[must_use]
+    pub fn closed_by_company(mut self, read_only: Vec<PathBuf>, unreadable: Vec<PathBuf>) -> Self {
+        for place in read_only {
+            let both = [straight(&place), self.lead(place)];
+            self.kept_by_company.extend(both);
+        }
+        for place in unreadable {
+            let both = [straight(&place), self.lead(place)];
+            let is_wide = self.home.iter().any(|home| both.iter().any(|place| home.starts_with(place)));
+            self.firm.extend(both.iter().filter(|_| !is_wide).cloned());
+            self.shut_by_company.extend(both);
+        }
+        self
+    }
+
+    /// What the company itself opens inside those, for reading.
+    #[must_use]
+    pub fn opened_by_company(mut self, places: Vec<PathBuf>) -> Self {
         for place in places {
-            self.by_company.push(straight(&place));
-            let real = self.lead(place);
-            self.by_company.push(real);
+            let real = self.lead_safely(place);
+            self.opened_by_company.extend(real);
         }
         self
     }
 
     pub(crate) fn has_closed_by_company(&self) -> bool {
-        !self.by_company.is_empty()
+        !self.kept_by_company.is_empty()
+            || !self.shut_by_company.is_empty()
+            || self.outside.no_reading && self.outside.by_company
     }
 
-    pub(crate) fn is_closed_by_company(&self, path: &Path) -> bool {
-        self.by_company.iter().any(|place| path.starts_with(place))
+    /// The setting with which the company closed this path for whoever reads or changes it.
+    pub(crate) fn closed_by_company_with(&self, path: &Path, writes: bool) -> Option<&'static str> {
+        let shut = deepest(path, &self.shut_by_company);
+        let is_opened = || !writes && deepest(path, &self.opened_by_company) > shut;
+        let holds_here = || self.is_firm(path) || shut >= deepest(path, &self.session);
+        if shut.is_some() && self.is_shut_to_all(path) && holds_here() && !is_opened() {
+            return Some("sandbox.unreadable");
+        }
+        if !writes && self.outside.by_company && self.is_blocked(path) {
+            return Some("permissions.blockReadsOutsideWorkingDirectories");
+        }
+        (writes && self.kept_by_company.iter().any(|place| path.starts_with(place)))
+            .then_some("sandbox.readOnly")
+    }
+
+    /// A place in this folder that is there and that the company keeps from being read. `folder` is resolved.
+    pub(crate) fn shut_by_company_below(&self, folder: &Path) -> Option<&Path> {
+        let closed = self.shut_by_company.iter().filter(|place| place.starts_with(folder));
+        closed
+            .filter(|place| self.closed_by_company_with(place, false).is_some())
+            .find(|place| place.exists())
+            .map(PathBuf::as_path)
+    }
+
+    /// What a text names in such a place: as it is, or from the home folder on.
+    pub(crate) fn shut_by_company_in(&self, text: &str) -> Option<PathBuf> {
+        let ends = |c: char| c.is_whitespace() || "\"'`()[],;|&<>".contains(c);
+        self.shut_by_company.iter().find_map(|place| {
+            let below = self.home.as_ref().and_then(|home| place.strip_prefix(home).ok());
+            let at_home = ["~", "$HOME", "${HOME}"];
+            let at_home = at_home.map(|home| below.map(|below| format!("{home}/{}", below.display())));
+            let mut names = at_home.into_iter().flatten().chain([place.display().to_string()]);
+            names.find_map(|name| {
+                let name = name.trim_end_matches('/');
+                let mut found = text.match_indices(name).map(|(at, _)| &text[at + name.len()..]);
+                let is_end = |rest: &&str| rest.is_empty() || rest.starts_with(ends) || rest.starts_with('/');
+                let rest = found.find(is_end)?.split(ends).next().unwrap_or_default();
+                Some(place.join(rest.trim_start_matches('/')))
+            })
+        })
     }
 
     /// Whether the settings keep commands from changing it, or from reading it.
@@ -223,31 +390,111 @@ impl Places {
         self.kept.iter().any(|place| path.starts_with(place))
     }
 
+    /// The more exact name counts: a project in a closed home folder is open, and a closed folder in that project
+    /// isn't.
     pub(crate) fn is_shut(&self, path: &Path) -> bool {
-        self.shut.iter().any(|place| path.starts_with(place))
+        self.is_shut_to_all(path) && deepest(path, &self.shut) > deepest(path, &self.legible)
+    }
+
+    fn is_shut_to_all(&self, path: &Path) -> bool {
+        let shut = deepest(path, &self.shut);
+        shut > deepest(path, &self.open) && shut >= deepest(path, &self.session) || self.is_firm(path)
+    }
+
+    /// Whether no command may read there, also where the sandbox was to open it for writing.
+    pub fn closes(&self, path: &Path) -> bool {
+        self.is_shut_to_all(path) || self.is_blocked(path)
+    }
+
+    fn is_firm(&self, path: &Path) -> bool {
+        self.firm.iter().any(|place| path.starts_with(place))
+    }
+
+    /// Whether `permissions.blockReadsOutsideWorkingDirectories` closes it for commands.
+    pub(crate) fn is_blocked(&self, path: &Path) -> bool {
+        let Outside { no_reading, closed, opened, .. } = &self.outside;
+        *no_reading
+            && closed.iter().any(|place| path.starts_with(place))
+            && !self.is_inside(path)
+            && !opened.iter().any(|place| path.starts_with(place))
+            && !self.is_named_outside(path)
+    }
+
+    /// Whether the settings want nothing outside to be read.
+    pub(crate) fn blocks_reading(&self) -> bool {
+        self.outside.no_reading
+    }
+
+    /// Whether a tool of ours may not read or change it, because it lies outside. `real` is resolved.
+    pub(crate) fn is_outside(&self, real: &Path, writes: bool) -> bool {
+        if writes {
+            return self.outside.no_writing && !self.is_inside(real);
+        }
+        self.outside.no_reading && !self.is_named_outside(real) && !self.is_inside(real)
+    }
+
+    /// What somebody has opened by its name. When the company wants all of it closed, only the company.
+    fn is_named_outside(&self, path: &Path) -> bool {
+        let named = if self.outside.by_company { &self.opened_by_company } else { &self.legible };
+        named.iter().any(|place| path.starts_with(place))
+    }
+
+    /// Whether the session works there, or it is open for it.
+    fn is_inside(&self, path: &Path) -> bool {
+        // What the person has named is among the readable ones, and asked for by itself.
+        let brought = self.readable.iter().filter(|place| !self.legible.contains(place));
+        let all = [&self.session, &self.made, &self.temp, &self.open].into_iter().flatten();
+        all.chain(brought).any(|place| path.starts_with(place))
     }
 
     /// The places that the settings close for commands, as the sandbox takes them: those they may
     /// not change, and those they may not read.
-    pub fn closed(&self) -> (&[PathBuf], &[PathBuf]) {
-        (&self.kept, &self.shut)
+    pub fn closed(&self) -> (&[PathBuf], Vec<PathBuf>) {
+        let around: &[PathBuf] = if self.outside.no_reading { &self.outside.closed } else { &[] };
+        (&self.kept, [&*self.shut, around].concat())
+    }
+
+    pub(crate) fn closes_any(&self) -> bool {
+        !self.kept.is_empty() || !self.shut.is_empty() || self.outside.no_reading
+    }
+
+    /// What is open for reading inside those: where the session works, what it brings, and what the person named.
+    pub fn opened(&self) -> Vec<PathBuf> {
+        let (_, shut) = self.closed();
+        let needed: &[PathBuf] = if self.outside.no_reading { &self.outside.opened } else { &[] };
+        let all = [&*self.session, &*self.readable, &*self.legible, needed].concat().into_iter();
+        let mut inside: Vec<PathBuf> = all
+            .filter(|path| shut.iter().any(|place| path.starts_with(place)) && !self.is_shut(path))
+            .filter(|path| !self.is_private_to_read(path) && !self.is_blocked(path) && path.exists())
+            .collect();
+        inside.sort();
+        inside.dedup();
+        inside
     }
 
     /// Whether keys and logins are kept there.
     pub(crate) fn is_private(&self, path: &Path) -> bool {
-        deepest(path, &self.private) > deepest(path, &self.open)
+        deepest(path, &self.private) > deepest(path, &self.open) || self.is_shut_to_all(path)
     }
 
     /// The same for somebody who only wants to read.
     pub(crate) fn is_private_to_read(&self, path: &Path) -> bool {
-        self.is_private(path) && deepest(path, &self.private) > deepest(path, &self.legible)
+        let private = deepest(path, &self.private);
+        private > deepest(path, &self.open) && private > deepest(path, &self.legible) || self.is_shut(path)
+    }
+
+    /// Whether anything in this folder is closed. `folder` is resolved.
+    pub(crate) fn closes_below(&self, folder: &Path) -> bool {
+        self.private.iter().chain(&self.shut).any(|place| place.starts_with(folder))
     }
 
     /// A place in this folder that is there and closed to whoever reads. `folder` is resolved.
     pub(crate) fn private_below(&self, folder: &Path) -> Option<&Path> {
-        let closed = self.private.iter().filter(|place| place.starts_with(folder));
-        let mut closed = closed.filter(|place| self.is_private_to_read(place) && place.exists());
-        closed.next().map(PathBuf::as_path)
+        let around: &[PathBuf] = if self.outside.no_reading { &self.outside.closed } else { &[] };
+        let closed = self.private.iter().chain(&self.shut).chain(around);
+        let closed = closed.filter(|place| place.starts_with(folder));
+        let is_closed = |place: &&PathBuf| self.is_private_to_read(place) || self.is_blocked(place);
+        closed.filter(is_closed).find(|place| place.exists()).map(PathBuf::as_path)
     }
 
     /// Whether the person opened exactly this file for reading, and not only a folder around it. `real` is
@@ -270,8 +517,29 @@ impl Places {
         self.roots.iter().any(|root| real.starts_with(root))
     }
 
+    /// Whether it is in the project, and commands may change it there.
+    pub(crate) fn is_for_commands(&self, real: &Path) -> bool {
+        let is_open = |root: &&PathBuf| !self.wide.contains(root);
+        self.roots.iter().filter(is_open).chain(&self.made).any(|root| real.starts_with(root))
+    }
+
+    /// For a place where that isn't so though it is in the project: its name, and that of the folder that is
+    /// too much for one project. Both start at `~`.
+    pub(crate) fn wide_around(&self, real: &Path) -> Option<(String, String)> {
+        let around = self.wide.iter().find(|root| real.starts_with(root))?;
+        let shown = |path: &Path| with_tilde(path, self.home.as_deref());
+        (!self.is_for_commands(real)).then(|| (shown(real), shown(around)))
+    }
+
     pub(crate) fn in_temp(&self, real: &Path) -> bool {
         self.temp.iter().any(|folder| real.starts_with(folder) && real != folder)
+    }
+
+    /// In the one of them that is open to every command. In place of the one in `TMPDIR` each session has its own, so
+    /// a file there opens only when the command names it.
+    pub(crate) fn in_shared_temp(&self, real: &Path) -> bool {
+        let shared = self.led(Path::new("/tmp"));
+        cfg!(unix) && real.starts_with(&shared) && real != shared
     }
 
     pub(crate) fn may_read(&self, real: &Path) -> bool {
@@ -299,42 +567,6 @@ impl Places {
             "/Library/Developer",
             "/Library/Frameworks",
         ];
-        const KEPT: [&str; 34] = [
-            ".cargo/registry",
-            ".cargo/git",
-            ".cargo/bin",
-            ".rustup",
-            "go/pkg/mod",
-            ".m2/repository",
-            ".gradle/caches",
-            ".gradle/wrapper",
-            ".nvm",
-            ".fnm",
-            ".local/share/fnm",
-            ".volta",
-            ".asdf/installs",
-            ".local/share/mise/installs",
-            ".pyenv",
-            ".rbenv",
-            ".sdkman/candidates",
-            ".bun/install",
-            ".deno",
-            ".npm/_cacache",
-            ".pnpm-store",
-            ".local/share/pnpm",
-            "Library/pnpm",
-            ".local/share/uv",
-            ".cache/uv",
-            ".cache/pip",
-            ".cache/go-build",
-            ".nuget/packages",
-            ".pub-cache",
-            ".cabal/packages",
-            ".stack",
-            ".hex/packages",
-            ".conan2/p",
-            ".swiftpm",
-        ];
         if cfg!(windows) {
             let names = careless_names(real);
             return matches!(
@@ -343,7 +575,7 @@ impl Places {
             );
         }
         SYSTEM.iter().any(|folder| real.starts_with(folder)) && !real.starts_with("/usr/home")
-            || self.home.iter().any(|home| KEPT.iter().any(|kept| real.starts_with(home.join(kept))))
+            || self.home.iter().any(|home| common_at_home(home).any(|kept| real.starts_with(kept)))
     }
 
     /// Whether deleting this takes the disk, the home folder or a whole project with it.
@@ -360,13 +592,74 @@ impl Places {
 
 /// The places that the settings of the company name under this key of `sandbox`.
 fn of_company(config: &Config, key: &str) -> Vec<PathBuf> {
-    let found = config.explain_at(&["sandbox", key]).into_iter();
-    let texts = found
-        .filter(|found| found.origin.level == Level::Company)
-        .flat_map(|found| found.value.as_array().cloned().unwrap_or_default());
-    texts
-        .filter_map(|text| text.as_str().map(|text| config.paths().resolve(&config.project().root, text)))
-        .collect()
+    let named = named_by(config, &["sandbox", key], |origin| origin.level == Level::Company).into_iter();
+    named.map(|text| config.paths().resolve(&config.project().root, &text)).collect()
+}
+
+/// What the programs in a `bin` need that lies beside it: `~/miniconda3/bin/python` is nothing without
+/// `~/miniconda3/lib`. Not right below a home folder or its `.local`, where that belongs to no program alone. `bin` is the
+/// real folder, and a link beside it can lead anywhere.
+fn beside_bin(bin: &Path, closed: &[PathBuf]) -> Vec<PathBuf> {
+    let around = bin.parent().filter(|_| bin.file_name().is_some_and(|name| name == "bin"));
+    let Some(around) = around else { return Vec::new() };
+    let is_home = |folder: &Path| {
+        let above = folder.parent();
+        closed.iter().any(|place| place == folder)
+            || ["/home", "/Users"].iter().any(|all| above == Some(Path::new(all)))
+    };
+    if is_home(around) || around.ends_with(".local") && around.parent().is_some_and(is_home) {
+        return Vec::new();
+    }
+    let beside = ["lib", "libexec", "share"].map(|name| around.join(name));
+    beside.into_iter().filter(|folder| folder.is_dir() && real(folder) == *folder).collect()
+}
+
+/// The toolchains in a home folder, and the sources that package managers keep there.
+pub fn common_at_home(home: &Path) -> impl Iterator<Item = PathBuf> {
+    const KEPT: [&str; 34] = [
+        ".cargo/registry",
+        ".cargo/git",
+        ".cargo/bin",
+        ".rustup",
+        "go/pkg/mod",
+        ".m2/repository",
+        ".gradle/caches",
+        ".gradle/wrapper",
+        ".nvm",
+        ".fnm",
+        ".local/share/fnm",
+        ".volta",
+        ".asdf/installs",
+        ".local/share/mise/installs",
+        ".pyenv",
+        ".rbenv",
+        ".sdkman/candidates",
+        ".bun/install",
+        ".deno",
+        ".npm/_cacache",
+        ".pnpm-store",
+        ".local/share/pnpm",
+        "Library/pnpm",
+        ".local/share/uv",
+        ".cache/uv",
+        ".cache/pip",
+        ".cache/go-build",
+        ".nuget/packages",
+        ".pub-cache",
+        ".cabal/packages",
+        ".stack",
+        ".hex/packages",
+        ".conan2/p",
+        ".swiftpm",
+    ];
+    KEPT.iter().map(|kept| home.join(kept))
+}
+
+/// What a list of the settings has from files of these levels.
+fn named_by(config: &Config, path: &[&str], fits: impl Fn(&Origin) -> bool) -> Vec<String> {
+    let found = config.explain_at(path).into_iter().filter(|found| fits(&found.origin));
+    let texts = found.flat_map(|found| found.value.as_array().cloned().unwrap_or_default());
+    texts.filter_map(|text| text.as_str().map(str::to_owned)).collect()
 }
 
 /// Folders that the settings let commands write to, as they are written there.
@@ -402,8 +695,13 @@ impl Names {
     }
 
     pub(crate) fn new(exact: Vec<String>) -> Self {
-        Self { small: exact.iter().map(|name| name.to_lowercase()).collect(), exact }
+        Self { small: exact.iter().map(|name| in_small_letters(name)).collect(), exact }
     }
+}
+
+/// Letter by letter, as a pattern compares them when capital letters make no difference.
+pub(crate) fn in_small_letters(text: &str) -> String {
+    text.nfc().flat_map(char::to_lowercase).collect()
 }
 
 impl Spot {
@@ -625,6 +923,15 @@ pub(crate) fn names(path: &Path) -> Vec<String> {
             Component::CurDir | Component::RootDir => None,
         })
         .collect()
+}
+
+/// The path that these names make from the top of the disk.
+pub(crate) fn path_of(names: &[String]) -> PathBuf {
+    let mut path = if cfg!(windows) { PathBuf::new() } else { PathBuf::from("/") };
+    for (index, name) in names.iter().enumerate() {
+        if cfg!(windows) && index == 0 { path.push(format!("{name}\\")) } else { path.push(name) }
+    }
+    path
 }
 
 /// A name as the most careless file system sees it: capital letters, dots and spaces at the end

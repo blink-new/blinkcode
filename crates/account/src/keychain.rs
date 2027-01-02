@@ -178,9 +178,13 @@ fn alone() -> Option<std::fs::File> {
 }
 
 #[cfg(not(target_os = "macos"))]
-/// Some of these errors carry the secret itself, so only their kind is told.
-fn words(error: keyring_core::Error) -> String {
+/// Some of these errors carry the secret itself, so only their kind is told. What nobody needs to read stands in the log of
+/// `--debug`, in words of ours.
+pub(crate) fn words(error: keyring_core::Error) -> String {
     use keyring_core::Error as E;
+    let (kind, behind) = crate::keychain_cause::cause(&error);
+    tracing::debug!(target: "keychain", kind, behind, "failed");
+    stand_in::tell(kind, behind);
     match error {
         // What the service of Linux says there, such as "SS error", is for nobody.
         E::PlatformFailure(_) if cfg!(target_os = "linux") => {

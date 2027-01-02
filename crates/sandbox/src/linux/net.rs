@@ -7,7 +7,7 @@ use std::{
     net::{Ipv4Addr, SocketAddrV4},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::{net::UnixDatagram, process::CommandExt},
+        unix::{fs::FileExt, net::UnixDatagram, process::CommandExt},
     },
     process::{Command, Stdio},
     sync::Arc,
@@ -37,6 +37,8 @@ pub struct Net {
     /// The user namespace that owns the other one. Whoever wants to join has to join it first.
     user: File,
     net: File,
+    /// What the system counts in there, for both kinds of addresses.
+    counts: Vec<File>,
     proxy: Option<Proxy>,
 }
 
@@ -94,7 +96,9 @@ impl Net {
             return Err(super::explain(&String::from_utf8_lossy(&words)));
         };
         let open = |kind: &str| File::open(format!("/proc/{pid}/ns/{kind}")).map_err(system);
-        let mut net = Self { user: open("user")?, net: open("net")?, proxy: None };
+        let counts = ["snmp", "snmp6"].map(|name| File::open(format!("/proc/{pid}/net/{name}")));
+        let counts = counts.into_iter().flatten().collect();
+        let mut net = Self { user: open("user")?, net: open("net")?, counts, proxy: None };
         if let Some(policy) = policy {
             let listener = net.listener().map_err(system)?;
             net.proxy = Some(Proxy::start(listener, policy.clone()).map_err(system)?);
@@ -108,6 +112,22 @@ impl Net {
 
     pub fn proxy(&self) -> Option<&Proxy> {
         self.proxy.as_ref()
+    }
+
+    /// How often something in here wanted to reach another computer and found no way. `None`: nobody counts, or there is a
+    /// way, and then the proxy knows more.
+    pub fn lost(&self) -> Option<u64> {
+        if self.proxy.is_some() || self.counts.is_empty() {
+            return None;
+        }
+        let read = |file: &File| {
+            let (mut text, mut part) = (Vec::new(), [0; 4096]);
+            while let Ok(count @ 1..) = file.read_at(&mut part, text.len() as u64) {
+                text.extend_from_slice(&part[..count]);
+            }
+            String::from_utf8_lossy(&text).into_owned()
+        };
+        Some(self.counts.iter().map(|file| no_way(&read(file))).sum())
     }
 
     /// In the order they have to be joined in.
@@ -137,6 +157,31 @@ impl Net {
         listener.set_nonblocking(true)?;
         tokio::net::TcpListener::from_std(listener)
     }
+}
+
+/// Adds up what had no route. Where the system asks a server for names on this computer, nobody listens there, and that
+/// counts too.
+fn no_way(counts: &str) -> u64 {
+    const WANTED: [&str; 4] = ["OutNoRoutes", "Ip6OutNoRoutes", "NoPorts", "Udp6NoPorts"];
+    let mut found = 0;
+    let mut lines = counts.lines().peekable();
+    while let Some(line) = lines.next() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        // `Ip: Forwarding DefaultTTL …`, and the numbers for them in the next line. The newer file has a pair in each.
+        if let (Some(kind), Some(next)) = (words.first().filter(|kind| kind.ends_with(':')), lines.peek())
+            && next.starts_with(*kind)
+        {
+            let numbers = next.split_whitespace();
+            let wanted = words.iter().zip(numbers).filter(|(name, _)| WANTED.contains(name));
+            found += wanted.filter_map(|(_, number)| number.parse::<u64>().ok()).sum::<u64>();
+            lines.next();
+        } else if let [name, number] = words.as_slice()
+            && WANTED.contains(name)
+        {
+            found += number.parse::<u64>().unwrap_or_default();
+        }
+    }
+    found
 }
 
 /// Room for one file number in a message, as the system lays it out.

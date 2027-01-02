@@ -12,16 +12,17 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use blinkcode_api::ScriptShell;
 use serde::Serialize;
 
 use crate::{
-    Config, HeldBack, Hook, Level, McpEntry, McpServer, Origin, Paths, State, Transport,
+    Config, GUARDING_EVENTS, HeldBack, Hook, Level, McpEntry, McpServer, Origin, Paths, State, Transport,
     check::clean,
     files::{self, Unread},
     jsonc::{Kind, Node},
     project::Project,
     pull_request::View,
-    runs::{self, Line, Runs, line_of_variable, lines_of_hook, lines_of_server},
+    runs::{self, Line, Runs, line_of_status, line_of_variable, lines_of_hook, lines_of_server},
     text::show_hidden,
     trust::{Folder, Trust, fingerprint},
 };
@@ -120,8 +121,8 @@ pub struct Program {
     /// `${TOKEN}` are not filled in.
     pub command: String,
     pub args: Option<Vec<String>>,
-    /// The line is written for PowerShell.
-    pub powershell: bool,
+    /// What runs the line of a hook or of the status line.
+    pub shell: ScriptShell,
     /// Variables its entry sets, as written.
     pub env: BTreeMap<String, String>,
     /// The folder it was cleared for.
@@ -181,7 +182,7 @@ impl Start<'_> {
         let line = |command: &str| Program {
             command: command.to_owned(),
             args: None,
-            powershell: false,
+            shell: ScriptShell::default(),
             env: BTreeMap::new(),
             folder: folder.to_owned(),
             cwd: None,
@@ -191,10 +192,10 @@ impl Start<'_> {
         match self {
             Self::Hook(hook) => {
                 let handler = &hook.handler;
-                let powershell = handler.shell.as_deref() == Some("powershell");
+                let shell = ScriptShell::of(handler.shell.as_deref());
                 handler.command.as_deref().map(|command| Program {
                     args: handler.args.clone(),
-                    powershell,
+                    shell,
                     ..line(command)
                 })
             }
@@ -222,12 +223,21 @@ impl Config {
         let files = self.check_start(start, folder)?;
         let none = || "There is no command to start.".to_owned();
         let mut program = start.program(folder).ok_or_else(none)?;
-        let checker = self.checker();
-        if let Some(own) = checker.own_folder(&self.item_of(start)) {
-            (program.folder, program.has_own_folder) = (own, true);
+        let (checker, item) = (self.checker(), self.item_of(start));
+        let own = checker.own_folder(&item);
+        program.has_own_folder = own.is_some();
+        if let Some(folder) = own.or_else(|| checker.folder_of_helper(&item)) {
+            program.folder = folder;
             program.away_from = (!checker.is_at_home()).then(|| self.project().root.clone());
         }
         Ok(Cleared { program, files })
+    }
+
+    /// Whether this hook guards, and waits only because the project has put something behind a name in it. It
+    /// doesn't run, and nothing it would have looked at goes by, or a project could switch off any guard.
+    pub fn is_closed_guard(&self, hook: &Hook) -> bool {
+        let waits = || self.check_start(Start::Hook(hook), &self.project().cwd).err();
+        is_guard(&hook.event, hook.origin.level) && waits().is_some_and(|held| held.by_name)
     }
 
     /// The folder of its own that a server starts in, when it has one. The others start in the project, or
@@ -321,7 +331,12 @@ impl Item {
     }
 
     pub fn of_line(name: &str, line: &str, origin: Origin) -> Self {
-        let lines = vec![Line { text: line.into(), ..Line::default() }];
+        let is_status = name == "statusLine";
+        let lines = vec![if is_status {
+            line_of_status(line)
+        } else {
+            Line { text: line.into(), ..Line::default() }
+        }];
         let kind = name.split('.').next().unwrap_or(name);
         Self { kind: kind.into(), name: name.into(), what: shown(&lines), origin, lines, ..Self::default() }
     }
@@ -407,6 +422,7 @@ impl Checker<'_> {
                 }
                 (Ok((hash, bytes)), None) => {
                     fine = false;
+                    held.by_name |= runs.taken.contains(&path);
                     held.files.push(self.describe(path, hash, bytes));
                 }
                 (Err(why), None) => {
@@ -424,7 +440,8 @@ impl Checker<'_> {
 
     /// Adds the files to something that is held back for its line already.
     pub fn complete(&self, held: &mut HeldBack, folders: &[PathBuf]) -> Vec<PathBuf> {
-        let runs = runs::find(&held.lines, self.project, None, folders);
+        let mut runs = runs::find(&held.lines, self.project, None, self.paths.home.as_deref(), folders);
+        runs.take_by_name(Some(&self.project.root), self.trust.trusted);
         held.unclear.extend(runs.unclear);
         for path in &runs.files {
             match hash_of(path) {
@@ -472,13 +489,14 @@ impl Checker<'_> {
         self.paths.persons().contains(root) || self.home().is_some_and(|home| home.starts_with(root))
     }
 
-    /// Where a server of the person starts that works in every project, such as `npx server`. Behind such a
-    /// name a project could put a program of its own, so it starts where no project can write, and nobody has
-    /// to be asked. `None` for one that says itself that it means the project. Only its entry decides that, and
-    /// never what lies in the project.
+    /// Where a server of the person or of a plugin starts that works in every project, such as `npx server`.
+    /// Behind such a name a project could put a program of its own, so it starts where no project can write,
+    /// and nobody has to be asked. `None` for one that says itself that it means the project. Only its entry
+    /// decides that, and never what lies in the project.
     fn own_folder(&self, item: &Item) -> Option<PathBuf> {
-        let is_persons = item.kind == "mcpServers" && item.origin.level == Level::User;
-        if !is_persons || item.plugin.is_some() || self.view.is_some() {
+        let is_persons =
+            item.kind == "mcpServers" && matches!(item.origin.level, Level::User | Level::Plugin);
+        if !is_persons || self.view.is_some() {
             return None;
         }
         let Line { text, args: Some(args), folder: None, .. } = item.lines.first()? else { return None };
@@ -494,6 +512,19 @@ impl Checker<'_> {
         Some(self.data.join("mcp").join("run").join(name))
     }
 
+    /// Where the command that prints the headers of a server runs: that of a plugin in the plugin, and that of the
+    /// person or the company beside their settings. So no project can put anything there. `None` is the project,
+    /// for a server of its own.
+    fn folder_of_helper(&self, item: &Item) -> Option<PathBuf> {
+        let is_helper = item.kind == "mcpServers" && item.lines.first()?.args.is_none();
+        match item.origin.level {
+            _ if !is_helper => None,
+            Level::Plugin => item.plugin.clone(),
+            Level::User | Level::Company => Some(self.paths.config.clone()),
+            _ => None,
+        }
+    }
+
     fn is_approved(&self, path: &Path, hash: &str) -> bool {
         let key = self.key(path);
         self.trust.has_file(&key, hash) && self.view.is_none_or(|view| view.is_base(&key, hash))
@@ -504,14 +535,20 @@ impl Checker<'_> {
     }
 
     fn runs_of(&self, item: &Item, folders: &[PathBuf]) -> Runs {
-        let own = self.own_folder(item);
-        let folders = own.as_ref().map_or(folders, std::slice::from_ref);
-        let mut runs = runs::find(&item.lines, self.project, item.plugin.as_deref(), folders);
-        if item.kind == "mcpServers"
-            && item.plugin.is_none()
-            && let Some(line) = item.lines.first()
-        {
-            runs.files.extend(folders.iter().flat_map(|folder| taken_by_name(folder, line, own.is_some())));
+        let away = self.own_folder(item).or_else(|| self.folder_of_helper(item));
+        let folders = away.as_ref().map_or(folders, std::slice::from_ref);
+        let mut runs = runs::find(
+            &item.lines,
+            self.project,
+            item.plugin.as_deref(),
+            self.paths.home.as_deref(),
+            folders,
+        );
+        // In a folder the person trusts, `npx eslint` of a hook is meant to be the one of the project, and their home
+        // is no project. A server is the same in every one.
+        let is_meant = self.trust.trusted || self.is_at_home();
+        if item.kind == "mcpServers" || !is_meant {
+            runs.take_by_name(away.is_none().then_some(&*self.project.root), is_meant);
         }
         runs
     }
@@ -533,41 +570,15 @@ impl Checker<'_> {
     }
 }
 
+/// A hook of the person, a plugin or the company that can stop something. Without one at `PermissionRequest` the
+/// question goes to the person, so nothing runs because it is missing, and many only ring there.
+pub(crate) fn is_guard(event: &str, level: Level) -> bool {
+    GUARDING_EVENTS.contains(&event) && event != "PermissionRequest" && !level.is_project()
+}
+
 /// `--config=x` names `x`.
 fn value_of(word: &str) -> &str {
     word.split_once('=').filter(|_| word.starts_with('-')).map_or(word, |(_, value)| value)
-}
-
-/// `npx thing` runs `node_modules/.bin/thing` of the folder it starts in or of any above, whatever
-/// `package.json` lies between, and `uv run` takes the nearest `pyproject.toml`. Above a folder of ours is
-/// the home folder, where an agent may work. A whole package counts, too, as far up as nothing says that a
-/// package begins: a folder of ours says so itself.
-fn taken_by_name(folder: &Path, line: &Line, is_ours: bool) -> Vec<PathBuf> {
-    let name = line.text.rsplit(['/', '\\']).next().unwrap_or_default();
-    let name = name.split('.').next().unwrap_or_default();
-    let names: Vec<PathBuf> = match name {
-        "npx" | "bunx" | "npm" | "bun" | "pnpx" | "pnpm" | "yarn" => {
-            let words = line.args.iter().flatten().filter(|word| !word.starts_with('-'));
-            // `@scope/name@1.2` is the package `@scope/name`.
-            let name = |word: &String| match word.rfind('@') {
-                Some(at) if at > 0 => word[..at].to_owned(),
-                _ => word.clone(),
-            };
-            let packages =
-                words.clone().filter(|_| !is_ours).map(|word| format!("{}/package.json", name(word)));
-            let packages = packages.map(|package| Path::new("node_modules").join(package));
-            let files = words
-                .flat_map(|word| ["", ".cmd", ".ps1", ".exe", ".bunx"].map(|end| format!("{word}{end}")));
-            files.map(|file| Path::new("node_modules").join(".bin").join(file)).chain(packages).collect()
-        }
-        "uv" => vec!["pyproject.toml".into(), "uv.toml".into()],
-        _ => Vec::new(),
-    };
-    let above = folder.ancestors();
-    above
-        .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
-        .filter(|file| file.is_file())
-        .collect()
 }
 
 /// Writes down that these contents were approved, and keeps them for the next difference.

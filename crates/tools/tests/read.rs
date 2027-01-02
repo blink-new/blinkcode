@@ -344,6 +344,7 @@ async fn a_hidden_file_is_refused() {
         unreadable: vec![secret.parent().unwrap().to_owned()],
         read_only: vec![],
         readable: vec![],
+        without_variables: Vec::new(),
         unix_sockets: vec![],
         network: false,
         only_hosts: None,

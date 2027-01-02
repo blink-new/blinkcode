@@ -570,6 +570,46 @@ fn a_codex_history_is_what_the_model_last_saw() {
     assert_eq!(case.import(&session).0, ["Summary: the gist", "User: third"]);
 }
 
+/// A provider that sums up a long conversation itself gives Codex a text that only it can read. What stands beside that in
+/// the file is no summary: the person's words, without any answer, and the instructions of the program.
+#[test]
+fn a_summary_that_nobody_can_read_takes_the_place_of_nothing() {
+    let case = Case::new();
+    let path = case.homes.codex.clone().unwrap().join("sessions/2026/12/30/rollout-1-sealed.jsonl");
+    let message = |role: &str, text: &str| json!({"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]});
+    let say = |minute, role: &str, text: &str| codex(minute, "response_item", message(role, text));
+    let sealed = |minute, kept: &[&str]| {
+        let mut items: Vec<Value> = kept.iter().map(|text| message("user", text)).collect();
+        items.push(message("developer", "<skills_instructions>only for Codex</skills_instructions>"));
+        items.push(json!({"type": "compaction", "encrypted_content": "c2VhbGVk"}));
+        codex(minute, "compacted", json!({"message": "", "replacement_history": items}))
+    };
+    let lines = [
+        codex(0, "session_meta", json!({"id": "sealed", "cwd": case.cwd()})),
+        say(1, "user", "first question"),
+        say(1, "assistant", "first answer"),
+        sealed(2, &["first question"]),
+        say(3, "user", "second question"),
+        say(3, "assistant", "second answer"),
+        sealed(4, &["first question", "second question"]),
+        say(5, "user", "third question"),
+    ];
+    write(&path, &lines);
+    let read = |case: &Case| case.import(&case.homes.sessions(None, 10).pop().unwrap()).0;
+    let all = [
+        "User: first question",
+        "Assistant: first answer",
+        "User: second question",
+        "Assistant: second answer",
+        "User: third question",
+    ];
+    assert_eq!(read(&case), all);
+
+    // Nothing is before it: then the person's words are better than nothing.
+    write(&path, &[&lines[..1], &lines[6..]].concat());
+    assert_eq!(read(&case), ["Summary: first question\n\nsecond question", "User: third question"]);
+}
+
 /// F-0519: recorded from Codex with a GPT-6 model, which runs its tools from a script. What the script
 /// says about itself is in the first block, and what went wrong in the second.
 #[test]

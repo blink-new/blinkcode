@@ -18,5 +18,5 @@ pub use files::{FileChange, FileJournal};
 pub use homes::holds_a_home;
 pub use model::{ModelClient, ModelError, ModelStream, Price, Purse, WaitsFor};
 pub use session::{AgentRequest, Isolation, SessionHost};
-pub use shell::shell_line;
+pub use shell::{NO_BASH, ScriptShell, git_bash, only_from_path, shell_line, whole};
 pub use tool::{GoesOn, Tool, ToolContext, ToolError, ToolOutput};

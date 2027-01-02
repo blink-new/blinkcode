@@ -4,6 +4,134 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.8] - 2027-01-01
+
+**Please update: this version looks after your own work better.**
+
+- **`/undo` leaves what you saved yourself.** Before, it could take back what you saved while a command was starting, or right after it had ended.
+- **`/undo` also brings back what a command locked away.** Before, a closed folder stopped it, and nothing came back.
+- **The download is smaller,** 16.7 MB in place of 19.7 on Linux with an Intel processor, and a very long session takes less memory while it opens.
+
+### Added
+
+- `--debug` also writes down why the keychain of Windows or Linux failed: the kind of the error and, on Linux, the name of the answer of the bus. Never its text, which could hold a key. `--debug=keychain` writes only that.
+
+### Changed
+
+- The program for Linux on Intel is 16.7 MB to download, and was 19.7.
+- A very long session takes less memory while it opens.
+
+### Fixed
+
+- `/undo` no longer takes back what you saved while a command was starting, or right after it had ended. In a large project that counted as the command's work. Now it stays, and `/undo` names it as maybe yours.
+- `/undo` also brings back what a command put into a folder that it then closed (`chmod 000`). Before, it stopped with "Permission denied" and brought back nothing.
+
+## [0.1.7] - 2027-01-01
+
+**Please update: this version gets out of your way in full access, and holds your rules in more places.**
+
+- **`git push` gets out in full access,** also at the end of a line such as `npm test && git push`.
+- **`--plain` takes what you type from the keyboard only.** For words from a pipe use `blinkcode -p`.
+- **A model you pick while an answer ends counts at once.** Before, the screen showed the old one until your next prompt.
+
+### Security
+
+- Full access asks before more removals that take your whole home folder or project.
+- Your rules count for a command that `fd` starts, as they do for `find`, and for what other commands start.
+
+### Changed
+
+- When a command fails because of the sandbox, the model reads that, and how the same command runs outside. Before, a script with a `git push` in it only said "unable to create temporary object directory" or "Couldn't connect to server", and the model looked for the mistake in the wrong place. On Linux the system itself says whether a command wanted to reach another computer, so a log that only speaks of it isn't taken for one.
+- **If you use hooks on Windows:** they and the status line now run in the Bash of Git for Windows, as in Claude Code, and in PowerShell where Git isn't installed. Before, they ran in `cmd`, where a script such as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard.sh` failed. A line for `cmd` needs a small change: write `$HOME` for `%USERPROFILE%`, and paths with `/` or in quotes, or hand it to `cmd` with `cmd //c "…"`. Git's Bash can't start a `.cmd` file when its path and something you hand to it both have a space, so give it a path without one.
+- On Windows without Git, a hook before a call that fails in PowerShell refuses the call, as in Claude Code, because it is probably a guard written for Bash. `"onFailure": "continue"` lets it go on, and `"shell": "powershell"` says that a hook is meant for PowerShell.
+
+### Fixed
+
+- In full access `npm test && git push` reaches the server. Before, the push stayed in the sandbox and failed when something beside it ran code or changed a file. Now the whole line leaves as soon as one command in it has to. Your refusals and those of your company hold as before, and `rm -rf ~/photos; git push` still removes nothing there.
+- `--plain` takes what you type from the keyboard only. For words from a pipe use `blinkcode -p`.
+- A start is as fast as it was before 0.1.6.
+- Commits that are there stay as they are, also when you ask for a push. The line "Made with Blink Code" goes only into commits and pull requests that Blink Code writes itself.
+- A model or an effort that you choose while the last words of an answer arrive counts at once when the answer ends. Before, the screen showed the old one until your next prompt.
+- `/effort` and "default" count also when you choose them before the session has started, as on a slow computer. Before, nothing was changed and nothing was said.
+- A key typed on the first page never ends up in the prompt.
+- Characters that can't be seen are spelled out in questions and changes. Where a change turns the line ends of a file from CRLF into LF, or back, it says so.
+- On Windows `blinkcode -p` ends at once after its answer. Before, it sometimes never did.
+- On Windows, `"shell": "bash"` at a hook takes the Bash of Git, never that of WSL, and `"shell": "powershell"` takes PowerShell 7 where it is installed.
+- On Windows, `CLAUDE_CODE_GIT_BASH_PATH` names the Bash for the agent's commands, for hooks and for the status line, if yours isn't where Git puts it.
+- A hook for PowerShell can name its script with `${CLAUDE_PROJECT_DIR}`, and `/trust` shows that script and asks again when it changes.
+- A hook in PowerShell that ends with 2 stops the call, as one in Bash does.
+
+## [0.1.6] - 2027-01-01
+
+**Please update: this version is about protection.** Your rules and the sandbox's settings mean what they do in Claude Code, and hold in more places. Some commands that ran before now ask, or stay in the sandbox: what changes is marked below.
+
+### Security
+
+**Rules**
+
+- A refusal that did nothing, or less than it said, now holds or is named at the start: a path in quotes, with `$HOME`, `../` or `path:`, several paths in one rule, a domain with a port, and the name of an MCP tool in capitals. On Windows a path can begin with its drive, as in `Read(//c/**/.env)`.
+- Paths reach as deep as in Claude Code. `Read(secrets/**)` under `deny` or `ask` holds for every folder of that name in the project, for commands too, and also where a linked folder leads. An exception such as `Read(!secrets/public/**)` opens nothing in a folder that is refused as a whole.
+- Rules against edits hold for scripts: with `"deny": ["Edit(vendor/**)"]` no program that a command starts changes anything there. They also hold for Git, `find … -delete` and links, without a sandbox too, and `Write` also when a GPT model makes the file with a patch.
+- A file that your `Read` rules refuse is a question when a Git command can show it out of the repository. `/review` and `blinkcode review` leave such files out, and name them.
+- A rule can name one parameter: `Agent(model:opus)`, `Read(limit:5)`, `Write(content:*KEY*)`. One for a skill or an agent holds under each of its names.
+- Rules, hooks and lists of agents hold for tools of MCP servers by the names that Claude Code shows, also with long names and for the servers of plugins. Where two servers can be written the same, a refusal holds for both, and a permission for neither.
+- A tool whose server asks for a person is a question for every call, also with full access.
+- **Changed: some permissions open less, as in Claude Code.** `*` and `mcp__*` under `allow` allow nothing: write one rule for each server, such as `mcp__github__*`. `Edit(/src/**)` in your own settings file means the folder of that file: for a folder in each project write `Edit(src/**)`. `WebFetch(domain:example.*)` is `example.org` and not `example.evil.com`.
+- A rule under `ask` still asks when a `PreToolUse` hook said yes. A `PermissionRequest` hook can answer the question.
+- A hook with `if`, such as `"if": "Bash(rm *)"`, also runs for a command that only may fit, in full access too.
+
+**The sandbox**
+
+- **Changed: when you start in your home folder, commands change nothing there without your yes.** The same holds above it and in folders such as `~/.config`. An `allow` rule for a command, such as `Bash(touch:*)`, doesn't answer that question. A project further below works as before. To work in your home folder as in a project, write `"sandbox": {"writable": ["~"]}` in your settings.
+- **Changed: an entry in `sandbox.excludedCommands` is exactly that command.** `docker` is `docker` alone, and `docker *` has anything behind it. A line leaves the sandbox only when every command in it is named. `/doctor` names the entries without a star.
+- Commands no longer read more places with keys and private things: the history of more shells and database consoles, sign-ins of more tools and agents, more browsers, mail programs, password managers and messengers, and what editors keep for their extensions.
+- More variables with keys stay away from commands, such as `PGPASSWORD`, `MYSQL_PWD` and `GH_PAT`. What only sounds like a key gets through now, such as `MAX_TOKENS`.
+- **On macOS, Blink Code hides the variables that it was started with. Changed: hooks and the status line no longer get those that look like keys**, unless their command line names them, as in `curl -H "$SLACK_TOKEN"`. For a script, name it in your settings: `"env": {"SLACK_TOKEN": "${SLACK_TOKEN}"}`. A key that your shell exports can still be found in other programs that you started from there, so don't export keys in the start file of your shell. [What the sandbox covers](docs/sandbox.md).
+- Stars work in `sandbox.readOnly` and `sandbox.unreadable`, such as `**/*.lock` and `~/keys/*.pem`.
+- In a repository without submodules or other worktrees, a command can't make the first one unseen. `git worktree add` has to run outside the sandbox.
+
+**Who decides**
+
+- A project can't open what your settings have closed in the sandbox, trusted or not.
+- What your company closes is opened only by your company, and the refusal says so.
+- `denyInsteadOfPrompting`, `disableAutoMode` and `disableBypassPermissionsMode` count, in Claude Code's files and in ours. With the first one a call that needs a yes is refused, and nothing waits for an answer.
+- A settings file of Claude Code whose `permissions` can't be understood is named at the start.
+- **Changed: in a folder you haven't trusted, a hook, your status line or a command that prints a key waits when the project has something of its own under a name it uses.** That holds for `npx tool` and `python3 -c`, and for scripts of yours that call them. Trust the folder with `/trust`, and they run as before. Until then a hook that checks calls or prompts lets none of them through. Servers of plugins start in a folder of their own, unless their entry names the project. The command that prints headers for a server of yours runs beside your settings, and one of a plugin in the plugin. A server that starts in the project may ask once more after this update. On Windows the programs they name are looked for in `PATH` alone, and no more in the project's folder first.
+
+**Full access**
+
+- Full access asks before more removals that take your whole home folder or project, also when `find`, `ls` or `busybox` stands in front. It can still miss one that is hidden in a script or a program, so it doesn't replace a backup. `find . -empty -type d -delete` and `find ~/docs | xargs rm -rf` run without a question, as `rm -rf ~/docs` does.
+
+### Added
+
+- **The sandbox settings of Claude Code count here, all that close something:** `failIfUnavailable`, `allowUnsandboxedCommands`, `autoAllowBashIfSandboxed`, and the files, variables and places under `credentials` and `filesystem`. What works in another way here is said at the start. Our own names for the same are `sandbox.failIfUnavailable`, `sandbox.onlyExcludedLeave` and `sandbox.withoutVariables`.
+- **`blockReadsOutsideWorkingDirectories` and `blockWritesOutsideWorkingDirectories` under `permissions`:** no tool reads or changes a file outside the project and the folders you added, in every mode. Tools that are installed in your home folder, such as conda, nvm, pipx and rustup, keep working.
+- `Edit(~/notes/**)` under `allow` lets commands write in that folder too.
+- `blinkcode doctor` tries out the sandbox, and says what is missing where it can't hold commands.
+
+### Changed
+
+- With full access, a command may write to a place outside the project that it names, such as `echo x > ~/notes.txt`.
+- A place such as `./keys` in `~/.claude/settings.json` begins in `~/.claude`, and one in `.claude/settings.json` at the top of the project, as in Claude Code.
+- When your settings close a folder around the project, as with `"denyRead": ["~/"]`, the project stays open.
+- The name a model has for a server depends only on the name you gave it. A plugin's tools are called as in Claude Code, such as `mcp__plugin_asana_asana__create_task`.
+
+### Fixed
+
+- The agent can ask questions with several answers, and with up to eight choices. A model that makes a mistake in a question gets it right the next time.
+- The agent can go on with an earlier agent, or give one a copy of the project, with every model.
+- Going on with a long conversation from Codex keeps the answers. When Codex had summarised it in a form that only OpenAI can read, everything but your own prompts was missing.
+- A session that was taken over from Claude Code or Codex goes on with your model when you open it again.
+- A review of a merge commit shows what it brought to its branch, as one change.
+- With a rule that refuses several thousand files, such as `"deny": ["Read(**/*.lock)"]`, commands run again.
+- A rule for a tool that Blink Code doesn't have, or a key of Claude Code in our own settings file, no longer makes every call a question. `/doctor` names such rules.
+- A folder in `additionalDirectories` that isn't there is passed over and named. Blink Code didn't start.
+- On Linux, a yes to a command that makes a new file outside the project works at the first try.
+- A place without a beginning in `sandbox.writable`, `sandbox.readable` or `sandbox.network.unixSockets` lies at the top of the project, also when you start in a folder below.
+- When `git config` or `git init` fails in the sandbox with "Device or resource busy", the agent hears that it is the sandbox.
+- When your company lets no command run outside the sandbox, the refusal says so. After a change of `sandbox` in your settings you hear which part counts from the next session.
+- Git works in the sandbox when you give it settings in variables such as `GIT_CONFIG_COUNT`.
+
 ## [0.1.5] - 2027-01-01
 
 **Please update: this version closes gaps in the questions about commands.** It also lets an agent work on a branch of its own with `--worktree`, shows and changes permission rules on a page, and has `/status`, `/diff` and `/usage` say what you asked for on one page each.

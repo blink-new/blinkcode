@@ -130,3 +130,53 @@ async fn keys_have_no_second_name() {
     ground.write("gr\u{fc}\u{df}er", "text");
     assert_eq!(ground.inside("cat gr\u{fc}\u{df}er").await.ok(), "text");
 }
+
+/// The kernel gives the variables of a program to every other one of the same person, and no policy covers
+/// that call. It leaves out those of the system, and one that marked itself, as Blink Code does. **When this
+/// test fails because the first one is hidden too,** macOS has closed it. Then `docs/sandbox.md`,
+/// `docs/spec.md`, `docs/secrets.md`, the README and the question about a host say too little.
+#[tokio::test]
+async fn a_command_can_read_the_variables_of_other_programs() {
+    let ground = Ground::new();
+    // `KERN_PROCARGS2`, and `CS_OPS_MARKRESTRICT`.
+    let program = "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/sysctl.h>\n#include <unistd.h>\n\
+                   int csops(pid_t, unsigned, void *, size_t);\n\
+                   static char all[1 << 20];\n\
+                   int main(int count, char **words) {\n\
+                     if (count > 2) {\n\
+                       int name[3] = {1, 49, atoi(words[2])}; size_t size = sizeof all;\n\
+                       if (sysctl(name, 3, all, &size, 0, 0)) { perror(\"no\"); return 1; }\n\
+                       return fwrite(all, 1, size, stdout) != size;\n\
+                     }\n\
+                     if (count > 1) csops(0, 8, 0, 0);\n\
+                     puts(\"up\"); fflush(stdout); return sleep(60);\n\
+                   }\n";
+    ground.write("look.c", program);
+    ground.without("cc -o look look.c").await.ok();
+    // Without it the kernel hides nothing, not even its own.
+    let status = Command::new("/usr/bin/csrutil").arg("status").output().unwrap().stdout;
+    let is_protected = String::from_utf8_lossy(&status).contains("enabled");
+    println!("System Integrity Protection is on: {is_protected}");
+    let look = ground.project.join("look");
+    let mut open = Command::new(&look);
+    let mut marked = Command::new(&look);
+    marked.arg("mark");
+    let mut shell = Command::new("/bin/zsh");
+    shell.args(["-fc", "echo up; read wait"]);
+    for (what, program, is_seen) in [
+        ("any program", &mut open, true),
+        ("one that marked itself", &mut marked, false),
+        ("a shell of the system", &mut shell, false),
+    ] {
+        let started = program
+            .env("EXPORTED", "SECRET")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped());
+        let mut running = support::Background(started.spawn().unwrap());
+        let mut up = [0; 3];
+        std::io::Read::read_exact(running.0.stdout.as_mut().unwrap(), &mut up).unwrap();
+        let seen = ground.inside(&format!("./look read {}", running.0.id())).await;
+        assert!(seen.code == 0 && !seen.out.is_empty(), "{what}: {seen:?}");
+        assert_eq!(seen.out.contains("EXPORTED=SECRET"), is_seen || !is_protected, "{what}");
+    }
+}

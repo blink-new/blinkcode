@@ -94,6 +94,28 @@ async fn every_moment_has_its_hook() {
     assert_eq!((&prompt["prompt"], &prompt["permission_mode"]), (&json!("go"), &json!("default")));
 }
 
+/// A command that nobody can take apart could be anything, so the hook runs for it.
+#[tokio::test]
+async fn a_rule_in_if_fits_a_command_that_nobody_can_read() {
+    let commands = ["echo 'unclosed", "echo )( ; rm a.txt", "echo fine", "ls | wc -l", "rm a.txt"];
+    let stage = Stage::new([]).await;
+    for (at, line) in commands.iter().enumerate() {
+        let call = json!({"command": line, "description": "a try"});
+        stage.model.push(Reply::tool_calls(&[(&format!("b{at}"), "Bash", call)]));
+    }
+    stage.model.push(Reply::text("Done."));
+    let mut guard = saving("guard", "echo stopped >&2; exit 2")[0]["hooks"][0].clone();
+    guard["if"] = json!("Bash(rm *)");
+    let all = command("echo 'never here' >&2; exit 2");
+    let hooks = json!({"PreToolUse": [{"matcher": "Bash", "hooks": [guard, all]}]});
+    stage
+        .run(&["-p", "go", "--permission-mode", "bypass", "--settings", &json!({"hooks": hooks}).to_string()])
+        .await;
+    let told: Vec<_> =
+        seen(&stage, "guard").iter().map(|told| told["tool_input"]["command"].clone()).collect();
+    assert_eq!(told, [commands[0], commands[1], commands[4]]);
+}
+
 /// F-0289: a hook before a tool stops the call, makes it a question, or changes it.
 #[tokio::test]
 async fn a_hook_decides_about_a_call() {
@@ -188,6 +210,37 @@ async fn a_hook_that_fails_or_hangs_stops_nothing() {
     }
 }
 
+/// F-0294: macOS shows the variables of a hook to every command, so it gets no key that nobody has named. A
+/// guard that can't do its work without one says which, and never what it holds.
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_hook_gets_the_keys_that_somebody_named() {
+    let stage = Stage::new([]).await;
+    let guard = stage.home.path().join("guard.sh");
+    std::fs::write(&guard, "[ \"$CHECK_TOKEN\" = maple ] || { echo 'no token' >&2; exit 1; }").unwrap();
+    let by_file = only("UserPromptSubmit", command(&format!("sh {}", guard.display())));
+    let by_line = only("UserPromptSubmit", command("[ \"${CHECK_TOKEN}\" = maple ]"));
+    let mut by_settings: Value = serde_json::from_str(&by_file).unwrap();
+    by_settings["env"] = json!({"CHECK_TOKEN": "${CHECK_TOKEN}"});
+    // Ours it never gets, whoever asks.
+    let ours = only("UserPromptSubmit", command("[ -z \"$BLINK_API_KEY\" ]"));
+    for (settings, works) in
+        [(by_file, false), (by_line, true), (by_settings.to_string(), true), (ours, true)]
+    {
+        stage.model.push(Reply::text("Done."));
+        let mut command = stage.command(&["-p", "go", "--settings", &settings]);
+        command.env("CHECK_TOKEN", "maple");
+        let ended = stage.end(command, None).await;
+        assert_eq!((ended.code, ended.stderr.is_empty()), (Some(0), works), "{settings}: {}", ended.stderr);
+        assert!(!ended.stderr.contains("maple"), "{}", ended.stderr);
+        if !works {
+            let says = "exit code 1. no token. It didn't get CHECK_TOKEN, because on macOS every command could read it \
+                        there. If it needs it, add this to your settings: \"env\": {\"CHECK_TOKEN\": \"${CHECK_TOKEN}\"}";
+            assert!(ended.stderr.contains(says), "{}", ended.stderr);
+        }
+    }
+}
+
 /// F-0297: a guard that is missing guards all the same, when the person says so.
 #[tokio::test]
 async fn a_hook_that_must_work_stops_the_call_when_it_does_not() {
@@ -199,6 +252,38 @@ async fn a_hook_that_must_work_stops_the_call_when_it_does_not() {
     stage.run(&["-p", "read", "--settings", &only("PreToolUse", hook)]).await;
     let result = last_text(&stage.asked()[1]);
     assert!(result.contains("must work for this") && !result.contains("the content"), "{result}");
+}
+
+/// A guard of the person's that is only a name could be the project's own program. It doesn't run then, and what it
+/// guards doesn't go by either, in full access as little as anywhere. After a yes to the folder it's meant.
+#[tokio::test]
+async fn a_guard_that_could_be_the_projects_lets_nothing_through() {
+    let stage = Stage::new([]).await;
+    stage.write("a.txt", "the content");
+    let program = stage.write("node_modules/.bin/made-up-guard", "#!/bin/sh\ntouch ran.txt\n");
+    std::fs::set_permissions(program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, only("PreToolUse", command("npx -y made-up-guard"))).unwrap();
+    for (more, lets) in [
+        (["--permission-mode", "default"], false),
+        (["--permission-mode", "bypass"], false),
+        (["--trust", "--verbose"], true),
+    ] {
+        stage.model.push(read_call(&stage, "c1", "a.txt"));
+        stage.model.push(Reply::text("Done."));
+        let ended = stage.run(&[&["-p", "read"], &more[..]].concat()).await;
+        let result = last_text(stage.asked().last().unwrap());
+        assert_eq!(result.contains("the content"), lets, "{more:?}: {result}\n{}", ended.stderr);
+        assert_eq!(result.contains("made-up-guard is new or has changed"), !lets, "{more:?}: {result}");
+        assert_eq!(stage.project.path().join("ran.txt").exists(), lets, "{more:?}");
+    }
+
+    std::fs::write(&settings, only("UserPromptSubmit", command("npx -y made-up-guard"))).unwrap();
+    let asked = stage.asked().len();
+    let ended = stage.run(&["-p", "go"]).await;
+    assert_eq!(stage.asked().len(), asked, "no prompt goes out either: {}", ended.stderr);
+    assert!(ended.stderr.contains("made-up-guard is new or has changed"), "{}", ended.stderr);
 }
 
 /// F-0298: a hook works beside the agent, and wakes it when it found something.

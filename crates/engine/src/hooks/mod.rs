@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_api::{ScriptShell, Tool};
 use blinkcode_net::Net;
 use blinkcode_protocol::{EventBody, HookOutcome, PermissionMode};
 use regex::Regex;
@@ -66,6 +67,8 @@ pub struct Hook {
     pub status: Option<String>,
     /// More variables, such as `CLAUDE_PLUGIN_ROOT`.
     pub env: Vec<(String, String)>,
+    /// Said with it when it fails: which variables it didn't get.
+    pub hint: Option<String>,
     /// The person or the company wrote it. What another hook exports counts only for commands in
     /// the sandbox, because the agent can change what lies behind it.
     pub is_own: bool,
@@ -103,6 +106,16 @@ pub trait HookCommand: Send + Sync {
     /// sure that nothing was swapped meanwhile. Dropping what `start` gave ends the program. An
     /// error says to the person why it did not run.
     async fn start(&self, start: StartHook<'_>) -> Result<Started, String>;
+
+    /// Asked when it didn't work: whether nothing may go by without it all the same.
+    fn must_work(&self) -> bool {
+        false
+    }
+
+    /// Something this computer lacks and the command may need, in a sentence. It is said once when one fails.
+    fn lacks(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Starts a command line, in the folder and with the variables of a hook.
@@ -113,8 +126,7 @@ pub struct CommandLine {
     /// A line for the shell, or the program when `args` is there.
     pub command: String,
     pub args: Option<Vec<String>>,
-    /// `bash` or `powershell`. Absent, the system's own shell.
-    pub shell: Option<String>,
+    pub shell: ScriptShell,
 }
 
 pub(crate) fn blocked_call(reason: &str) -> String {
@@ -128,6 +140,10 @@ impl HookAction {
             Self::Command(command) => command.shown(),
             Self::Http { url, .. } => url.clone(),
         }
+    }
+
+    fn must_work(&self) -> bool {
+        matches!(self, Self::Command(command) if command.must_work())
     }
 }
 
@@ -185,8 +201,8 @@ pub(crate) struct HookSet {
 /// One moment at which hooks may run.
 pub(crate) struct Moment<'a> {
     pub event: &'a str,
-    /// What the matcher is compared with, such as the tool's name.
-    pub subject: &'a str,
+    /// What the matcher is compared with, such as the tool's name. Of several it has to fit one.
+    pub subjects: Vec<String>,
     /// The fields of this event, beside those every event has.
     pub fields: Value,
     /// Whether a rule in `if` fits. Asked only for hooks that have one.
@@ -194,8 +210,8 @@ pub(crate) struct Moment<'a> {
 }
 
 impl<'a> Moment<'a> {
-    pub fn new(event: &'a str, subject: &'a str, fields: Value) -> Self {
-        Self { event, subject, fields, fits: &|_| true }
+    pub fn new(event: &'a str, subject: &str, fields: Value) -> Self {
+        Self { event, subjects: vec![subject.to_owned()], fields, fits: &|_| true }
     }
 }
 
@@ -275,7 +291,7 @@ impl HookSet {
     fn fitting(&self, hooks: &[Hook], moment: &Moment<'_>) -> Vec<Hook> {
         let mut found: Vec<Hook> = Vec::new();
         for hook in hooks.iter().filter(|hook| hook.event == moment.event) {
-            let fits = matches(hook.matcher.as_deref(), moment.subject)
+            let fits = moment.subjects.iter().any(|subject| matches(hook.matcher.as_deref(), subject))
                 && hook.condition.as_deref().is_none_or(moment.fits)
                 && !found.iter().any(|other| other.action == hook.action && other.env == hook.env);
             // Only one that fits is used up.
@@ -300,6 +316,15 @@ impl HookSet {
             _ => NORMAL_TIME,
         })
     }
+}
+
+/// What a hook can call this tool, first the name it is told: the one of Claude Code.
+pub(crate) fn names_of(tool: &dyn Tool) -> Vec<String> {
+    let called = tool.spec().name.clone();
+    let Some(name) = tool.of_server() else { return vec![called] };
+    let mut names = name.all();
+    names.push(called);
+    names
 }
 
 /// `Edit|Write` and `Edit, Write` are lists of exact names. Anything else is a pattern.
@@ -422,11 +447,12 @@ impl AgentHost {
     }
 
     /// For moments nobody waits for, such as a notification.
-    pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subject: String, fields: Value) {
+    pub fn hooks_aside(self: &Arc<Self>, event: &'static str, subjects: Vec<String>, fields: Value) {
         if self.shared.hooks.has(event) {
             let host = Arc::clone(self);
             self.shared.hooks.beside(async move {
-                host.hooks(Moment::new(event, &subject, fields), &CancellationToken::new()).await;
+                let moment = Moment { event, subjects, fields, fits: &|_| true };
+                host.hooks(moment, &CancellationToken::new()).await;
             });
         }
     }
@@ -492,6 +518,13 @@ impl AgentHost {
                     "Ignored approval from hook `{name}`. Only your company's rules can grant permission."
                 ));
             }
+        }
+        if said.trouble.is_some()
+            && let HookAction::Command(command) = &hook.action
+            && let Some(lack) = command.lacks()
+            && lock(&set.done_once).insert(lack.clone())
+        {
+            self.emit(EventBody::Notice { text: lack });
         }
         said.mask(&self.shared.masker);
         let outcome = match (&said.block, &said.trouble) {

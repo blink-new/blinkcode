@@ -61,7 +61,8 @@ fn read(session_id: &str, leaves_some: bool) -> (Vec<Event>, Option<Unread>) {
 
 /// Every event of the file that this version knows, in their order.
 fn all(reader: &SessionReader, mut left: Option<&mut Left>) -> Vec<Event> {
-    let mut out = Vec::with_capacity(reader.len());
+    // A few facts of the start come behind them. A list that is full by then would take twice its room for these.
+    let mut out = Vec::with_capacity(reader.len() + 16);
     let mut whole = WHOLE;
     // From the end, because the newest outputs are there in full. All records at once would take as much memory again
     // as what stays of them.

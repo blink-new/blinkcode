@@ -9,12 +9,13 @@ use std::{
 };
 
 use blinkcode_api::Confinement;
-use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin};
+use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin, with_tilde};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
     Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
+use blinkcode_store::SessionWriter;
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
 
@@ -23,9 +24,12 @@ use super::{
     draft::Refuses,
     full_access::FullAccess,
     live, main_folder,
+    new_folders::NewFolders,
+    outside,
     saved::Left,
     usage,
     walls::{self, Closed, Held, Refused, Walls},
+    wide,
 };
 
 pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
@@ -39,6 +43,9 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let walls = if ground.live.is_careful() { &careful } else { &usual };
     let (begins, second_look) =
         ground.cli.mode().map_or_else(|| walls.start_mode(config), |mode| (mode, None));
+    if let Some(why) = walls.refuses_to_start() {
+        return Err(usage(why));
+    }
     if let Some(why) = walls.needs_questions().filter(|_| begins == PermissionMode::Bypass) {
         return Err(usage(why));
     }
@@ -58,7 +65,8 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     draft.tools.formatters = walls.formatters(config);
 
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
-    let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs);
+    let record = Some(&ground.saved.writer);
+    let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs, record);
     if mode == PermissionMode::Bypass {
         rules.full_access.begins(config, &rules.found, &rules.live);
     }
@@ -122,7 +130,7 @@ pub fn for_others(
     build: impl Fn(bool) -> Walls,
 ) -> (Arc<dyn Permissions>, PassesOver) {
     let walls = Both { usual: build(false), careful: build(true) };
-    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs);
+    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs, None);
     let passes_over = rules.passes_over();
     (rules, passes_over)
 }
@@ -143,6 +151,7 @@ struct Rules {
     /// Skills and plugins, and the folders of those that were on when the session began.
     found: Arc<Extensions>,
     brought: Vec<PathBuf>,
+    new_folders: Arc<NewFolders>,
     now: Mutex<Now>,
     full_access: FullAccess,
 }
@@ -158,6 +167,8 @@ struct Now {
     given: Vec<String>,
     /// What its commands made for a while.
     made: Arc<Made>,
+    /// The person has read why commands ask so much here.
+    knows_it_is_wide: bool,
 }
 
 /// A rule for whoever wants to know what counts.
@@ -314,29 +325,42 @@ impl Rules {
 
     /// Looks through the project at once for files that rules refuse, beside whatever comes next,
     /// so that the first command doesn't wait for it.
-    fn new(live: Arc<Live>, walls: Both, found: Arc<Extensions>, outputs: &Path) -> Arc<Self> {
+    fn new(
+        live: Arc<Live>,
+        walls: Both,
+        found: Arc<Extensions>,
+        outputs: &Path,
+        record: Option<&SessionWriter>,
+    ) -> Arc<Self> {
         let config = live.now();
         let brought = config.readable_folders(&found);
-        let rules = Self {
-            live,
-            walls,
-            outputs: outputs.to_owned(),
-            found,
-            brought,
-            now: Mutex::default(),
-            full_access: FullAccess::new(),
-        };
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let new_folders = Arc::new(NewFolders::new(wide::homes(&config), &path, record));
+        let (outputs, now, full_access) = (outputs.to_owned(), Mutex::default(), FullAccess::new());
+        let rules = Self { live, walls, outputs, found, brought, new_folders, now, full_access };
         // Before any command runs, because one could change where these folders lead.
         rules.now().places = rules.places(&config, Places::from_config(&config));
         let rules = Arc::new(rules);
         let looks = Arc::clone(&rules);
         std::thread::spawn(move || {
-            if let Some(folder) = looks.engine().refused_files().unseen {
-                looks.live.tell(format!(
-                    "Blink Code couldn't check every file against your rules. Starting at {}, a program \
-                     in the sandbox could read a blocked file.",
-                    folder.display()
-                ));
+            let engine = looks.engine();
+            for (found, done) in [(engine.refused_files(), "read"), (engine.unchangeable_files(), "change")] {
+                if let Some(place) = found.unseen {
+                    looks.live.tell(format!(
+                        "Blink Code couldn't check every file against your rules. Starting at {}, a program \
+                         in the sandbox could {done} a blocked file.",
+                        place.display()
+                    ));
+                }
+                if let [first, more @ ..] = &*found.whole {
+                    let more =
+                        if more.is_empty() { String::new() } else { format!(" and {} more", more.len()) };
+                    looks.live.tell(format!(
+                        "Your rules block very many files one by one. So no command in the sandbox can {done} \
+                         anything in {}{more}.",
+                        first.display()
+                    ));
+                }
             }
         });
         rules
@@ -354,17 +378,19 @@ impl Rules {
     /// With the walls that hold now.
     fn engine_for(&self, config: Arc<Config>) -> (Arc<PermissionEngine>, &Walls) {
         let is_broken = self.live.is_broken();
+        let made = self.new_folders.now();
         let walls = |is_careful| if is_careful { &self.walls.careful } else { &self.walls.usual };
         let mut now = self.now();
         if let (Some((from, was_broken, is_careful)), Some(engine)) = (&now.made_from, &now.engine)
             && Arc::ptr_eq(from, &config)
             && *was_broken == is_broken
+            && engine.places().made() == made
         {
             return (Arc::clone(engine), walls(*is_careful));
         }
         let is_careful = is_broken || live::careful(&config);
         let walls = walls(is_careful);
-        let places = self.places(&config, Places::from_config_after(&config, &now.places));
+        let places = self.places(&config, Places::from_config_after(&config, &now.places)).with_made(made);
         for folder in places.left_out().iter().filter(|folder| !now.places.left_out().contains(folder)) {
             self.live.tell(format!(
                 "{} is a link that a command could have made, so this session doesn't open it. The next one does.",
@@ -373,7 +399,8 @@ impl Rules {
         }
         let can_confine = walls.why_unconfined().is_none();
         let engine = PermissionEngine::from_config(&config, places.clone(), can_confine);
-        let mut engine = engine.with_made(Arc::clone(&now.made));
+        let mut engine =
+            engine.with_made(Arc::clone(&now.made)).with_names_of_skills(self.found.names_of_skills());
         now.places = places;
         if is_careful {
             engine = engine.asking_about_all();
@@ -395,6 +422,25 @@ impl Rules {
         (engine, walls)
     }
 
+    /// Said once, at the first question about a command that would change something there.
+    fn tell_it_is_wide(&self, walls: &Walls) {
+        let Some(folder) = walls.wide().first() else { return };
+        if !std::mem::replace(&mut self.now().knows_it_is_wide, true) {
+            let home = self.live.now().paths().home.as_ref().and_then(|home| home.canonicalize().ok());
+            let folder = with_tilde(folder, home.as_deref());
+            // Nobody is told how to open the whole disk.
+            let or = if folder.starts_with('~') {
+                format!(", or name it in your settings: \"sandbox\": {{\"writable\": [\"{folder}\"]}}")
+            } else {
+                String::new()
+            };
+            self.live.tell(format!(
+                "You started in {folder}, where commands change nothing without your yes. To be asked less, \
+                 start in the folder of a project{or}."
+            ));
+        }
+    }
+
     /// The mode that counts: the company can take one away while a session runs, and a screen can
     /// ask for one that isn't for this person.
     fn mode(&self, wanted: PermissionMode, config: &Config) -> PermissionMode {
@@ -407,7 +453,8 @@ impl Rules {
     fn held(&self, wanted: PermissionMode, attended: bool) -> Held {
         let config = self.live.now();
         let mode = self.mode(wanted, &config);
-        self.engine_for(config).1.held(mode, attended)
+        let may_ask = attended && !config.settings().permissions.deny_instead_of_prompting;
+        self.engine_for(config).1.held(mode, may_ask)
     }
 
     /// The places of the settings, and those of this session.
@@ -418,14 +465,14 @@ impl Rules {
         let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
         let brought = self.brought.iter().filter(|folder| on.contains(*folder));
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
-        let places = brought.fold(places, Places::with_readable);
+        let places = brought.fold(places, Places::with_readable).with_wide(self.walls.usual.wide());
         notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
     }
 
     /// Whether a rule refuses to read a file, for instructions.
     fn refuses(self: &Arc<Self>) -> Refuses {
         let rules = Arc::clone(self);
-        Arc::new(move |path| rules.engine().refuses_reading(path).is_some())
+        Arc::new(move |path| rules.engine().refuses_reading(path))
     }
 
     /// What holds for programs that run by themselves after an edit: what holds for a command at
@@ -435,8 +482,8 @@ impl Rules {
         Arc::new(move |mode, helper| {
             let config = rules.live.now();
             let mode = rules.mode(mode, &config);
-            let (engine, walls) = rules.engine_for(config);
-            walls.helper(mode, helper, &closed(&engine))
+            let (engine, walls) = rules.engine_for(Arc::clone(&config));
+            walls.helper(mode, helper, &closed(&engine, &config, walls))
         })
     }
 
@@ -452,11 +499,16 @@ impl Permissions for Rules {
         let config = self.live.now();
         let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
         let only_company = config.policy().company_rules_only();
-        let (engine, walls) = self.engine_for(config);
+        let (engine, walls) = self.engine_for(Arc::clone(&config));
         let mut found = engine.decide(&call(request));
         // "Don't ask again" would be a rule of the person.
         found.offer = found.offer.filter(|_| !only_company);
-        let verdict = verdict(request, found, &engine, walls);
+        let opens_a_place = match &found.hold {
+            Some(Hold::Sandbox { also_writable, .. }) => !also_writable.is_empty(),
+            Some(Hold::Outside) => true,
+            None => false,
+        };
+        let verdict = verdict(request, found, &closed(&engine, &config, walls), walls);
         if let (Verdict::Allow { confinement, .. }, Access::Execute { command, cwd, .. }) =
             (&verdict, request.access)
         {
@@ -466,6 +518,9 @@ impl Permissions for Rules {
             if is_open && request.mode == PermissionMode::Bypass && !engine.only_reads(command, cwd) {
                 self.full_access.ran_outside(&self.live);
             }
+        }
+        if opens_a_place && request.mode != PermissionMode::Bypass && matches!(verdict, Verdict::Ask { .. }) {
+            self.tell_it_is_wide(walls);
         }
         verdict
     }
@@ -479,6 +534,64 @@ impl Permissions for Rules {
         } else {
             Does::Anything
         }
+    }
+
+    /// Only where commands need a yes at all. What it makes there is its own from then on.
+    fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        let (engine, walls) = self.engine_for(self.live.now());
+        if walls.wide().is_empty() {
+            return None;
+        }
+        let before = match request.access {
+            Access::Execute { command, cwd, .. } => {
+                let (named, folders) = engine.may_make(command, cwd);
+                self.new_folders.before(named, folders, command.clone())
+            }
+            Access::Write { paths } => self.new_folders.before(paths.clone(), Vec::new(), String::new()),
+            _ => return None,
+        };
+        let folders = Arc::clone(&self.new_folders);
+        Some(Box::new(move || folders.after(&before)))
+    }
+
+    fn kept_by_a_rule(&self, said: &str) -> Option<String> {
+        let engine = self.engine();
+        let (rule, path) = engine.kept_from(said)?;
+        let config = self.live.now();
+        let shown = path.strip_prefix(&config.project().root).unwrap_or(&path).display().to_string();
+        Some(format!("[Your rule `{}` closes {shown} for every command in the sandbox.]", rule.text))
+    }
+
+    /// Full access asks about nothing, so a command that fails at the walls and runs again outside would be all
+    /// that the person sees of them.
+    fn advice(&self, mode: PermissionMode) -> Option<String> {
+        let config = self.live.now();
+        // Nearly every session ends here. The rules wait for the trial of the sandbox, and the first request
+        // would wait for both.
+        if self.walls.usual.wide().is_empty() || self.mode(mode, &config) != PermissionMode::Bypass {
+            return None;
+        }
+        let (_, walls) = self.engine_for(Arc::clone(&config));
+        let folder = walls.wide().first()?;
+        if !matches!(walls.held(mode, true), Held::Sandbox { may_leave: true }) {
+            return None;
+        }
+        let home = config.paths().home.as_ref().and_then(|home| home.canonicalize().ok());
+        Some(format!(
+            "This session began in {}, so the sandbox lets commands write only to $TMPDIR. Give \
+             `unconfined_reason` at the first try for a command that changes anything else, such as `mkdir \
+             my-site`, `npm create vite my-site` or `git init`. Nobody is asked, and it runs at once. In a folder \
+             that you have made in this session commands need no reason, as in any project. Write and Edit never \
+             need one.",
+            with_tilde(folder, home.as_deref())
+        ))
+    }
+
+    fn refuses_questions(&self) -> Option<String> {
+        let refuses = self.live.now().settings().permissions.deny_instead_of_prompting;
+        refuses.then(|| {
+            "your setting `permissions.denyInsteadOfPrompting` refuses what would be a question".to_owned()
+        })
     }
 
     fn rule_fits(&self, rule: &str, request: &PermissionCheck<'_>) -> bool {
@@ -531,12 +644,7 @@ impl Permissions for Rules {
 }
 
 /// The verdict for a command, or for anything else.
-fn verdict(
-    request: &PermissionCheck<'_>,
-    found: Evaluation,
-    engine: &PermissionEngine,
-    walls: &Walls,
-) -> Verdict {
+fn verdict(request: &PermissionCheck<'_>, found: Evaluation, closed: &Closed, walls: &Walls) -> Verdict {
     let mode = request.mode;
     let mut reason = found.reason;
     // In the sandbox it might have needed no question, so say what is missing.
@@ -576,7 +684,7 @@ fn verdict(
     let held = match &found.hold {
         None => Ok(Confinement::None),
         Some(hold @ Hold::Outside) => walls.confinement(mode, hold, &Closed::default()),
-        Some(hold) => walls.confinement(mode, hold, &closed(engine)),
+        Some(hold) => walls.confinement(mode, hold, closed),
     };
     let facts = found.facts.map(|facts| json!(facts)).unwrap_or_default();
     match (held, found.action) {
@@ -610,22 +718,46 @@ fn verdict(
     }
 }
 
-/// What the rules refuse to read, and what the settings close.
-fn closed(engine: &PermissionEngine) -> Closed {
-    let (read_only, shut) = engine.places().closed();
-    let unreadable = [&*engine.refused_files().files, shut].concat();
-    Closed { read_only: read_only.to_vec(), unreadable }
+/// What the rules refuse to read or to change, and what the settings close.
+fn closed(engine: &PermissionEngine, config: &Config, walls: &Walls) -> Closed {
+    let places = engine.places();
+    let (read_only, shut) = places.closed();
+    let refused = &engine.refused_files().files;
+    let mut readable = places.opened();
+    let with_a_key = outside::cargo_with_a_token(config);
+    readable.retain(|path| !refused.iter().any(|file| path.starts_with(file)) && !with_a_key.contains(path));
+    let mut changeable = engine.changeable();
+    if !changeable.is_empty() {
+        let homes = wide::homes(config);
+        changeable.retain(|path| !wide::is_too_wide(path, &homes));
+    }
+    Closed {
+        read_only: [&*engine.unchangeable_files().files, read_only].concat(),
+        unreadable: [&**refused, &*shut].concat(),
+        readable,
+        changeable,
+        not_open: walls.folders().iter().filter(|folder| places.closes(folder)).cloned().collect(),
+        variables: config.settings().sandbox.without_variables.clone(),
+        made: places.made().to_vec(),
+    }
 }
 
 fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
     Call { tool: request.tool, input: request.input, access: request.access, mode: request.mode }
 }
 
+/// What a command may need outside and doesn't get, in sentences for `doctor`.
+pub fn kept_closed(config: &Config) -> Vec<String> {
+    let places = with_private_places(config, Places::from_config(config));
+    outside::kept_closed(config, |path| places.closes(path))
+}
+
 /// What nobody reads: the same places that the sandbox hides.
 fn with_private_places(config: &Config, places: Places) -> Places {
     let places = places.with_private(private_places(config));
     // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
-    let opened = walls::readable(config, &config.project().cwd);
+    let opened = walls::readable(config);
+    let places = places.with_outside(outside::of(config));
     opened.iter().fold(places, |places, place| places.with_legible(place))
 }
 
@@ -653,7 +785,7 @@ fn readable_main_folder(config: &Config) -> Option<PathBuf> {
 pub fn refuses(config: &Config) -> impl Fn(&Path) -> bool + use<> {
     let places = with_private_places(config, Places::from_config(config));
     let engine = PermissionEngine::new(RuleSet::from_config(config), places);
-    move |path| engine.refuses_reading(path).is_some()
+    move |path| engine.refuses_reading(path)
 }
 
 #[cfg(all(test, unix))]
@@ -695,6 +827,7 @@ mod tests {
                 Both { usual: walls.clone(), careful: walls },
                 Arc::default(),
                 &at("data/outputs"),
+                None,
             );
             Self { folder, rules, live }
         }
@@ -874,9 +1007,14 @@ mod tests {
             "Edit(~/*/**)",
             "Edit(//**/*)",
             "NotebookEdit",
-            "*",
         ] {
             assert_eq!(ledger.add(Allow, wide, Level::User), Err(NotTaken::TooWide), "{wide}");
+        }
+        for nothing in ["*", "B*", "mcp__*", "mcp__git*__get_issue"] {
+            let Err(NotTaken::Wrong(said)) = ledger.add(Allow, nothing, Level::User) else {
+                panic!("{nothing}")
+            };
+            assert!(said.contains("allows nothing"), "{nothing}: {said}");
         }
         for fine in ["Edit(**)", "Edit(docs/**)", "Edit(~/notes/**)", "Read(//**)", "Read", "WebSearch"] {
             assert_eq!(ledger.add(Allow, fine, Level::User), Ok(()), "{fine}");
@@ -1130,5 +1268,61 @@ mod tests {
             let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, agent_id: None };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
         }
+    }
+
+    /// The first request asks for it, and doesn't wait until the rules are there.
+    #[test]
+    fn a_session_in_a_project_gets_no_advice_and_waits_for_nothing() {
+        let desk = Desk::new(walls(), &json!({}));
+        for mode in [PermissionMode::Default, PermissionMode::Auto, PermissionMode::Bypass] {
+            // As long as somebody puts the rules together, nobody else gets them.
+            let at_work = desk.rules.now();
+            let (tell, told) = std::sync::mpsc::channel();
+            let rules = Arc::clone(&desk.rules);
+            std::thread::spawn(move || tell.send(rules.advice(mode)));
+            let said = told.recv_timeout(std::time::Duration::from_secs(20));
+            drop(at_work);
+            assert_eq!(said, Ok(None), "{mode:?}");
+        }
+    }
+
+    /// F-0289: a guard hears also what may be meant by its rule, in every mode. Only the guard can look closer.
+    #[test]
+    fn a_rule_speaks_about_a_command_that_may_be_meant() {
+        let desk = Desk::new(walls(), &json!({}));
+        let cwd = desk.folder.path().join("project");
+        let mut wrong = Vec::new();
+        for (rule, line, fits) in [
+            ("Bash(rm *)", "$TOOL a.txt", true),
+            ("Bash(rm *)", "echo 'unclosed", true),
+            ("Bash(rm *)", "echo )( ; rm a.txt", true),
+            ("Bash(rm *)", "echo \"$TOOL\"", false),
+            ("Bash(rm *)", "ls | wc -l", false),
+            ("Bash(rm *)", "cat ~/.ssh/id_rsa; rm a.txt", true),
+            ("Bash(rm *)", "rm -rf ~; rm a.txt", true),
+            ("Bash(rm *)", "ls; $TOOL x; dd of=/dev/sda", true),
+            ("Bash(git push *)", "git $WHAT origin", true),
+            ("Bash(git push *)", "git status", false),
+            ("Read(secret/**)", "cat 'unclosed", true),
+            ("Read(secret/**)", "cat src/a.rs", false),
+            ("WebFetch(domain:a.example)", "echo 'unclosed", false),
+        ] {
+            let input = json!({});
+            let access = Access::Execute { command: line.into(), cwd: cwd.clone(), unconfined_reason: None };
+            for mode in [PermissionMode::Default, PermissionMode::Bypass] {
+                let check = PermissionCheck {
+                    tool: "Bash",
+                    input: &input,
+                    access: &access,
+                    mode,
+                    cwd: &cwd,
+                    agent_id: None,
+                };
+                if desk.rules.rule_fits(rule, &check) != fits {
+                    wrong.push(format!("{rule} for {line} in {mode:?}: not {fits}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

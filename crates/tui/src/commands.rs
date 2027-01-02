@@ -113,7 +113,7 @@ const MISSING: &str = "Blink Code doesn't support this command";
 /// Two of them do something here as well, and are only for whoever knows them.
 pub const ELSEWHERE: &[(&[&str], &str)] = &[
     (&["experimental", "update-config"], "Use /config to change settings"),
-    (&["sandbox", "setup-default-sandbox"], "On unless sandbox.enabled is false"),
+    (&["sandbox", "setup-default-sandbox"], "See it in /status, change it in /config"),
     (&["vim"], "Vim shortcuts aren't available    ctrl+g open editor"),
     (&["add-dir"], "Start with blinkcode --add-dir ../other"),
     (&["cd"], "Start with blinkcode -C ../other to work in another folder"),
