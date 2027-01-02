@@ -256,7 +256,16 @@ function aKeyAfterAnUpdate() {
   computer.run(`npm install -g ${MAIN}@${now}`)
   const said = computer.run('blinkcode login openrouter --with-key', { input: 'sk-proof', limit: 10_000 })
   assert.match(said, /in the system keychain/)
-  const turn = () => computer.run('blinkcode -p hello --model openrouter:one', { limit: 10_000 })
+  // Once a turn was ended after the limit and had said nothing. The log says where it stood.
+  const log = path.join(computer.home, 'debug.log')
+  const turn = () => {
+    try {
+      return computer.run(`blinkcode -p hello --model openrouter:one --debug-file "${log}"`, { limit: 10_000 })
+    } catch (problem) {
+      problem.message += `\n--debug:\n${fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : 'no log'}`
+      throw problem
+    }
+  }
   try {
     assert.match(turn(), /It works\./)
     computer.run(`npm install -g ${MAIN}@${next}`)
