@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, LanguageServer, Level, ProjectFiles, SandboxNetwork, with_tilde};
-use blinkcode_permissions::Hold;
+use blinkcode_permissions::{Hold, Led};
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tools::{
     Formatters, Helper,
@@ -124,16 +124,24 @@ pub struct Folders {
     pub wide: Vec<PathBuf>,
 }
 
-pub fn folders(config: &Config, cwd: &Path) -> Folders {
+/// The project and where the session works, unless that is too much for one project. Commands write there.
+pub fn own_folders(config: &Config) -> Vec<PathBuf> {
+    let project = config.project();
+    let own = [&project.root, &project.cwd].map(|folder| folder.canonicalize().unwrap_or(folder.clone()));
+    if wide::is_too_wide(&own[0], &wide::homes(config)) { Vec::new() } else { own.into() }
+}
+
+pub fn folders(config: &Config, cwd: &Path, led: &Led) -> Folders {
     let settings = config.settings();
     let real = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
     let project = &config.project().root;
     // A folder that is added begins where the session works, and a place of the sandbox at the top of the project, as
     // the rules read both.
+    let at = &config.project().cwd;
     let added =
-        settings.permissions.additional_directories.iter().map(|text| config.paths().resolve(cwd, text));
+        settings.permissions.additional_directories.iter().map(|text| config.paths().resolve(at, text));
     let named = settings.sandbox.writable.iter().map(|text| config.paths().resolve(project, text));
-    let mut open: Vec<_> = added.chain(named).map(real).collect();
+    let mut open: Vec<_> = added.chain(named).filter_map(|folder| led.leads_to(&folder)).collect();
     let own = [project.clone(), cwd.to_owned()].map(real);
     if wide::is_too_wide(&own[0], &wide::homes(config)) {
         // Whoever wants the home folder as a project names it, once.
@@ -149,11 +157,18 @@ pub fn folders(config: &Config, cwd: &Path) -> Folders {
 
 impl Walls {
     /// `cautious` means that something that protects the person could not be read.
-    pub fn new(config: &Config, trial: &Trial, cwd: &Path, outputs: &Path, cautious: bool) -> Self {
+    pub fn new(
+        config: &Config,
+        led: &Led,
+        trial: &Trial,
+        cwd: &Path,
+        outputs: &Path,
+        cautious: bool,
+    ) -> Self {
         let settings = &config.settings().sandbox;
         let project = &config.project().root;
         let place = |text: &String| config.paths().resolve(project, text);
-        let Folders { open, wide } = folders(config, cwd);
+        let Folders { open, wide } = folders(config, cwd, led);
         let repository = repository_of(project);
         // The main folder of a worktree stays as it is, unless the person added it.
         let main = &config.project().main;
@@ -177,7 +192,7 @@ impl Walls {
             outputs: outputs.join("commands"),
             left_alone,
             hidden: ours(config),
-            readable: readable(config).into_iter().map(|path| path.canonicalize().unwrap_or(path)).collect(),
+            readable: readable(config).iter().filter_map(|path| led.leads_to(path)).collect(),
             sockets: places_of(config, "network.unixSockets", is_own, &place),
             is_on: cautious || nothing_may || settings.enabled != Some(false),
             may_leave: !nothing_may && !settings.only_excluded_leave,

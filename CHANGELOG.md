@@ -4,6 +4,35 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.9] - 2027-01-02
+
+**Please update: your rules hold in more places.**
+
+- **Your rules count for more commands** that reach the same file, command or host in another way.
+- **A folder you added stays the one you added,** also when a project later points its name somewhere else.
+- **Your company's spending limits hold:** the calls for a prompt and the money for a session.
+
+### Security
+
+- Your `deny` and `ask` rules hold for more commands that reach the same file, command or host in another way.
+- **A folder that you added stays the one that you added.** When a folder in `additionalDirectories`, `sandbox.writable`, `sandbox.readable` or `--add-dir` is a link in a project, or becomes one, and leads somewhere else than when you first used it, it stays closed, and one line says where it led before and where it leads now. To open the new place, name it itself. A link that no command can change is followed as before.
+- When a name from your settings for all projects, such as `"writable": ["build"]`, is a link in a project and leads out of it, it stays closed until you name the place itself, or name it for this project, as with `--add-dir build`.
+- `config/prod.env`, `staging.env` and other files that end in `.env` count as files with keys, as `.env` and `.env.prod` do: reading one is a question, and `/review` and `/diff` name it without its text. `example.env` and the like don't.
+- A command for `sh` is read as every `sh` reads it. What only Bash and Zsh have, such as `[[ … ]]` or `{a,b}`, is a question there.
+- One more command of the shell is a question when something that it gets could run.
+- Git that another command starts is a question when nobody knows in which repository it runs.
+- The company's `policy.spending.turnSteps` holds. It counts the calls of the main agent for a prompt. Those of its agents, of reviews and of summaries don't count yet.
+- Under the company's `policy.spending.sessionUsd` only the company's own prices count, as under its limits for a day and a month.
+- What a part of a line does in the background, such as changing the folder, doesn't count for the commands behind it.
+
+### Changed
+
+- `/doctor` says how far your `deny` rules for files reach when no sandbox holds commands, as on Windows: they hold for the agent's own tools and for what a command names. A program or a script can still open such a file by itself.
+
+### Fixed
+
+- `/undo` no longer takes back what you saved right after a command on a network disk whose clock is ahead. Now it stays, and `/undo` names it as maybe yours.
+
 ## [0.1.8] - 2027-01-01
 
 **Please update: this version looks after your own work better.**

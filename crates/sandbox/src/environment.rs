@@ -1,4 +1,4 @@
-//! The variables a command gets, and the shell that reads it.
+//! The variables a command gets.
 
 use std::{
     ffi::{OsStr, OsString},
@@ -180,23 +180,6 @@ fn is_here(host: &str) -> bool {
 fn absolute_only(path: &OsStr) -> OsString {
     let kept = std::env::split_paths(path).filter(|folder| folder.is_absolute());
     std::env::join_paths(kept).unwrap_or_default()
-}
-
-/// Bash, then Zsh, then `sh`, whatever the person's own shell is, and what makes it start
-/// without reading their profile.
-#[cfg(unix)]
-pub fn shell() -> (std::path::PathBuf, &'static [&'static str]) {
-    const SHELLS: &[(&str, &[&str])] = &[
-        ("/bin/bash", &["-c"]),
-        ("/usr/bin/bash", &["-c"]),
-        ("/usr/local/bin/bash", &["-c"]),
-        ("/run/current-system/sw/bin/bash", &["-c"]),
-        ("/bin/zsh", &["-f", "-c"]),
-        ("/usr/bin/zsh", &["-f", "-c"]),
-    ];
-    let found = SHELLS.iter().find(|(path, _)| Path::new(path).is_file());
-    let (path, options) = found.unwrap_or(&("/bin/sh", &["-c"]));
-    (path.into(), options)
 }
 
 #[cfg(test)]
