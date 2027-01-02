@@ -6,6 +6,7 @@ mod editor;
 mod finder;
 mod inbox;
 mod inline;
+mod looks;
 mod modes;
 mod notify;
 mod open;
@@ -37,6 +38,7 @@ pub use finder::Host;
 use inbox::{Batch, Message};
 pub use inbox::{Inbox, Message as Arrived, keep_end};
 use inline::Inline;
+pub use looks::{LookedAt, Looks};
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 use saver::Saver;
@@ -231,10 +233,12 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         is_dirty: true,
         wakes_at: None,
         is_first_read: true,
+        typed_at: None,
         draws_pictures: setup.pictures && matches!(setup.depth, Depth::Many | Depth::True),
         has_pictures: false,
         saver: Saver::start(),
         finder: Finder::new(Arc::clone(&setup.host), inbox),
+        looks: Arc::default(),
         host: Arc::clone(&setup.host),
         shortcuts: String::new(),
         history: setup.history.clone(),
@@ -248,9 +252,9 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     };
     window.read_history(&app);
     window.read_shortcuts();
-    let (host, models) = (Arc::clone(&setup.host), inbox.clone());
+    let (host, models, looks) = (Arc::clone(&setup.host), inbox.clone(), Arc::clone(&window.looks));
     thread::spawn(move || {
-        host.models(&mut |known, more_come| {
+        host.models(&looks, &mut |known, more_come| {
             models.system(Message::Models(known, more_come));
         });
     });
@@ -263,6 +267,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
         app.without_alt();
     }
     let result = window.run(&mut app, &mut send);
+    window.looks.end();
     if let Some(inline) = window.inline.take() {
         // Everything stays where it can be read, and the shell goes on below it.
         window.writer.wait_until_free(Duration::from_millis(500));
@@ -327,11 +332,15 @@ struct Window<'a> {
     wakes_at: Option<u64>,
     /// Nothing has been read yet.
     is_first_read: bool,
+    /// When somebody did something here last.
+    typed_at: Option<Instant>,
     /// The terminal draws pictures, and it has got some.
     draws_pictures: bool,
     has_pictures: bool,
     saver: Saver,
     finder: Finder,
+    /// For the thread that fetches the models.
+    looks: Arc<Looks>,
     host: Arc<dyn Host>,
     history: Option<PathBuf>,
     /// The file with the person's own keys, as it was read last.
@@ -395,6 +404,8 @@ const LOST: Duration = Duration::from_secs(5);
 
 /// A program that had the terminal meanwhile may have taken the answer.
 const ASK_AGAIN: Duration = Duration::from_secs(2);
+/// Who types again after this may have been elsewhere. Not every terminal says so.
+const REST: Duration = Duration::from_secs(2);
 /// More are only open when the answers get lost.
 const MOST_ASKED: usize = 16;
 
@@ -415,6 +426,7 @@ impl Window<'_> {
         }
         loop {
             self.wakes_at = app.wakes_at();
+            self.looks.set(app.needs_models());
             let asks_in = self.asks_in(app);
             // The question goes out with a frame, even with one in which nothing is new.
             self.is_dirty |= asks_in == Some(Duration::ZERO);
@@ -1043,8 +1055,12 @@ impl Window<'_> {
             self.is_dirty = true;
             match report {
                 Report::Input(input) => {
-                    if let Input::Focus(is_front) = input {
-                        self.host.in_front(is_front);
+                    let now = Instant::now();
+                    let rested = self.typed_at.replace(now).is_none_or(|at| now.duration_since(at) >= REST);
+                    match input {
+                        Input::Focus(is_front) => self.host.in_front(is_front),
+                        _ if rested => self.host.comes_back(),
+                        _ => {}
                     }
                     if input == Input::Focus(true) && app.is_away() {
                         // While we were in the back the theme may have changed, or another
