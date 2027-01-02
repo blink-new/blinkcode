@@ -99,6 +99,8 @@ pub(crate) struct Agent {
     pub opening_due: bool,
     /// What still has to be found out for it.
     pub opening_rest: Option<JoinHandle<Option<String>>>,
+    /// The person stopped a prompt that waited for it.
+    opening_was_stopped: bool,
     pub conversation: Option<String>,
     pub limits: Limits,
     pub using: Wanted,
@@ -194,6 +196,7 @@ impl Agent {
             opening,
             opening_due: true,
             opening_rest: None,
+            opening_was_stopped: false,
             conversation: None,
             compaction: Compaction::default(),
             room: Room::default(),
@@ -497,8 +500,13 @@ impl Agent {
         if let Some(rest) = &mut self.opening_rest {
             let rest = tokio::select! {
                 biased;
-                () = cancel.cancelled() => return Err(Stop::Interrupted),
+                () = cancel.cancelled() => {
+                    self.opening_was_stopped = true;
+                    return Err(Stop::Interrupted);
+                }
                 rest = rest => rest.ok().flatten(),
+                // Somebody waited for it long enough. Now it comes along when it's there, and else the prompt goes without.
+                () = std::future::ready(()), if self.opening_was_stopped => None,
             };
             self.opening_rest = None;
             if let Some(rest) = rest {

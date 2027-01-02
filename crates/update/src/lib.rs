@@ -4,6 +4,8 @@
 //! runs when the person has said yes, and [`Updater::go_back`] brings the version before it back.
 //! The program that is replaced is kept, and stays usable whatever goes wrong on the way.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod files;
 mod install;
 mod release;

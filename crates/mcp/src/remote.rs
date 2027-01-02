@@ -349,7 +349,7 @@ async fn print_headers(
             .env(format!("{prefix}_MCP_SERVER_URL"), url.as_str());
     }
     shell.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    let output = async { shell.spawn()?.wait_with_output().await };
+    let output = blinkcode_api::output(&mut shell);
     let failed = |why: String| format!("the command for its headers {why}");
     let output = tokio::time::timeout(HELPER_TIME, output)
         .await

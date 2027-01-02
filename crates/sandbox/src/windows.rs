@@ -11,8 +11,8 @@ use std::{
 };
 
 use blinkcode_api::{
-    CommandError, CommandOutput, CommandRequest, Confinement, NO_BASH, RunningCommand, Stream, git_bash,
-    whole,
+    CommandError, CommandOutput, CommandRequest, Confinement, NO_BASH, RunningCommand, Start as _, Stream,
+    git_bash, whole,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -63,7 +63,7 @@ fn start(bash: &Path, request: &CommandRequest) -> io::Result<Running> {
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // It waits until it is in the job, so nothing it starts can be outside.
     command.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
-    let mut shell = command.spawn()?;
+    let mut shell = command.start()?;
     let process = shell.raw_handle().ok_or_else(|| io::Error::other("it ended before it began"))?;
     let started = job.take(process.cast()).and_then(|()| resume(shell.id().unwrap_or_default()));
     if let Err(error) = started {

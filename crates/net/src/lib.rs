@@ -11,6 +11,8 @@
 //! # Ok(()) }
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod body;
 mod failure;
 mod line;

@@ -19,6 +19,8 @@
 //! # Ok(()) }
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod by_name;
 mod check;
 mod claude_sandbox;

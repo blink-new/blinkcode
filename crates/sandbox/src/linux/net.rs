@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::Start as _;
 use tokio::{io::AsyncReadExt, net::unix::pipe, time::timeout};
 
 use crate::{
@@ -151,7 +152,7 @@ impl Net {
                 send(theirs.as_raw_fd(), listen()?)
             });
         }
-        errand.status()?;
+        errand.start()?.wait()?;
         ours.set_nonblocking(true)?;
         let listener = std::net::TcpListener::from(receive(ours.as_raw_fd())?);
         listener.set_nonblocking(true)?;

@@ -5,6 +5,7 @@
 
 use std::{
     collections::VecDeque,
+    future::pending,
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
@@ -799,6 +800,8 @@ pub struct Stage {
     pub max_time: Option<Duration>,
     pub attended: bool,
     pub opening: Option<String>,
+    /// Something holds up what has to be found out for it.
+    pub opening_never_ends: bool,
     pub retry: RetryPolicy,
     pub mode: PermissionMode,
     pub goes_on_in: Option<PermissionMode>,
@@ -844,6 +847,7 @@ impl Stage {
             max_time: None,
             attended: true,
             opening: None,
+            opening_never_ends: false,
             retry: RetryPolicy {
                 attempts: 3,
                 at_least: Duration::ZERO,
@@ -924,7 +928,10 @@ impl Stage {
                 goes_on_in: self.goes_on_in,
                 system_prompt: "You are a test.".into(),
                 opening: self.opening.clone(),
-                opening_rest: None,
+                opening_rest: self.opening_never_ends.then(|| {
+                    let never: Pin<Box<dyn Future<Output = Option<String>> + Send>> = Box::pin(pending());
+                    never
+                }),
                 second_look: None,
                 limits: self.limits,
                 max_time: self.max_time,

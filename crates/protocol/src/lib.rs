@@ -5,6 +5,8 @@
 //! `stream-json` output are both made of the same [`Event`]s, so a recorded session can
 //! always be replayed.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 pub mod access;
 pub mod command;
 pub mod cut;

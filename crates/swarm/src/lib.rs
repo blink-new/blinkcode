@@ -14,6 +14,8 @@
 //!
 //! The state is [`Swarm`](blinkcode_protocol::Swarm), worked out from the events of the session.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod along;
 mod claim;
 mod command;

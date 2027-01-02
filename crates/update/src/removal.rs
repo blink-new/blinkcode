@@ -94,6 +94,6 @@ fn remove_program(program: &Path) -> io::Result<()> {
     cmd.raw_arg(command).env("BLINKCODE_GONE", &gone).current_dir(std::env::temp_dir());
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
     // When it can't start, one file under a name nobody types is left. The program is removed.
-    let _ = cmd.spawn();
+    let _ = blinkcode_api::Start::start(&mut cmd);
     Ok(())
 }

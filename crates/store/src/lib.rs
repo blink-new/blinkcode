@@ -26,6 +26,8 @@
 //! Every call here blocks for as long as the disk takes. Appending an event is a single
 //! small write. Call the rest from `spawn_blocking`.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod changes;
 mod database;
 mod error;

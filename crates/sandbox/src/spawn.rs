@@ -11,6 +11,7 @@ use std::{
     process::Stdio,
 };
 
+use blinkcode_api::{Start as _, keeps_to_itself};
 use tokio::process::{Child, Command};
 
 /// In a sandbox the command says here that it starts. Its input, output and errors follow under
@@ -53,6 +54,8 @@ impl Launch {
         let mut command = std::process::Command::new(program);
         command.args(args).env_clear().envs(environment).current_dir(folder);
         command.stdin(Stdio::from(input)).stdout(Stdio::from(output)).stderr(Stdio::from(errors));
+        // Before what follows, which hands some of ours over.
+        keeps_to_itself(&mut command);
         // SAFETY: between fork and exec only calls that are allowed there, and no allocation.
         unsafe {
             command.pre_exec(move || {
@@ -78,6 +81,7 @@ impl Launch {
                 check(libc::setrlimit(libc::RLIMIT_CORE, &raw const cores))
             });
         }
+        #[expect(clippy::disallowed_methods, reason = "it keeps to itself but for what is handed over")]
         Command::from(command).spawn()
     }
 }
@@ -136,7 +140,7 @@ pub fn copy_on(from: OwnedFd, to: std::fs::File) -> io::Result<()> {
         unsafe {
             command.pre_exec(|| check(libc::setsid()));
         }
-        match command.spawn() {
+        match command.start() {
             Ok(_) => return Ok(()),
             Err(error) => last = error,
         }

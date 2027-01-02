@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::keeps_to_itself;
 use blinkcode_config::Cleared;
 use process_wrap::tokio::{ChildWrapper, CommandWrap, KillOnDrop};
 use tokio::{
@@ -85,12 +86,14 @@ impl Process {
         if let Some(cwd) = &launch.cwd {
             command.current_dir(cwd);
         }
+        keeps_to_itself(command.as_std_mut());
         let mut command = CommandWrap::from(command);
         command.wrap(KillOnDrop);
         #[cfg(unix)]
         command.wrap(process_wrap::tokio::ProcessGroup::leader());
         #[cfg(windows)]
         command.wrap(process_wrap::tokio::JobObject);
+        #[expect(clippy::disallowed_methods, reason = "the library starts it, and it keeps to itself")]
         let mut child = command.spawn()?;
         let missing = || io::Error::other("a pipe to it is missing");
         let stdin = child.stdin().take().ok_or_else(missing)?;

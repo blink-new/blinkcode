@@ -4,10 +4,12 @@
 //! claims success when a clipboard program said so.
 
 use std::{
-    io::{self, Read, Write},
+    io::{self, Write},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+use blinkcode_api::{Start as _, output_within};
 
 use super::inbox::{Inbox, Message};
 use crate::attach::is_picture;
@@ -118,7 +120,7 @@ fn run(program: &str, arguments: &[&str], text: &str) -> bool {
     // Without a UTF-8 locale `pbcopy` garbles everything that isn't English.
     command.args(arguments).env("LC_CTYPE", "UTF-8");
     command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
-    let Ok(mut child) = command.spawn() else { return false };
+    let Ok(mut child) = command.start() else { return false };
     let bytes = if program == "clip.exe" {
         std::iter::once(0xfeff).chain(text.encode_utf16()).flat_map(u16::to_le_bytes).collect()
     } else {
@@ -272,22 +274,8 @@ fn from_base64(text: &str) -> Option<Vec<u8>> {
 fn answer(program: &str, arguments: &[&str]) -> Option<Vec<u8>> {
     let mut command = Command::new(program);
     command.args(arguments).env("LC_CTYPE", "UTF-8");
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = command.spawn().ok()?;
-    let mut output = child.stdout.take()?;
-    let (send, receive) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let read = output.read_to_end(&mut bytes);
-        // Nobody waits any more when it took too long.
-        let _ = send.send(read.map(|_| bytes));
-    });
-    let bytes = receive.recv_timeout(SLOWEST);
-    if bytes.is_err() {
-        let _ = child.kill();
-    }
-    let is_good = child.wait().is_ok_and(|status| status.success());
-    bytes.ok()?.ok().filter(|_| is_good)
+    let done = output_within(&mut command, None, SLOWEST).ok()??;
+    done.status.success().then_some(done.stdout)
 }
 
 fn to_file(text: &str) -> Copied {

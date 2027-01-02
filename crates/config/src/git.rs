@@ -28,12 +28,13 @@
 
 use std::{
     ffi::OsStr,
-    fs,
-    io::{self, Read, Write},
+    fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output},
     time::{Duration, Instant},
 };
+
+use blinkcode_api::output_within;
 
 use crate::{SECRET_VARIABLES, check::clean, keys_on_view};
 
@@ -225,57 +226,22 @@ fn as_stored(
 /// Waits for the end, but not longer than this.
 pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> Result<Vec<u8>, Failed> {
     let not_done = |why: String| Failed { code: None, is_silent: true, why };
-    let started = command
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn();
-    let mut child = match started {
-        Ok(child) => child,
+    let Output { status, stdout, stderr } = match output_within(&mut command, input, time) {
+        Ok(Some(output)) => output,
+        Ok(None) => {
+            let time = time.as_secs_f32();
+            return Err(not_done(format!("Git took longer than {time} seconds and was stopped.")));
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             return Err(not_done("Git is needed for this, and it was not found.".into()));
         }
         Err(error) => return Err(not_done(error.to_string())),
     };
-    // All pipes are served while it runs, so that a full one can't hold it up.
-    let read = |mut pipe: Box<dyn Read + Send>| {
-        std::thread::spawn(move || {
-            let mut text = Vec::new();
-            // What was read before an error is still worth showing.
-            let _ = pipe.read_to_end(&mut text);
-            text
-        })
-    };
-    let out = child.stdout.take().map(|pipe| read(Box::new(pipe)));
-    let err = child.stderr.take().map(|pipe| read(Box::new(pipe)));
-    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), input) {
-        // When Git ends early, its own message says why.
-        std::thread::spawn(move || pipe.write_all(&input).ok());
-    }
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() > time => {
-                // It may have ended by itself in between.
-                let _ = child.kill();
-                let _ = child.wait();
-                let why = format!("Git took longer than {} seconds and was stopped.", time.as_secs_f32());
-                return Err(not_done(why));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(2)),
-            Err(error) => return Err(not_done(error.to_string())),
-        }
-    };
-    let bytes = |pipe: Option<std::thread::JoinHandle<Vec<u8>>>| {
-        pipe.and_then(|pipe| pipe.join().ok()).unwrap_or_default()
-    };
-    let (out, err) = (bytes(out), bytes(err));
     if status.success() {
-        return Ok(out);
+        return Ok(stdout);
     }
-    let why: String = clean(String::from_utf8_lossy(&err).trim()).chars().take(600).collect();
-    let is_silent = out.is_empty() && err.is_empty();
+    let why: String = clean(String::from_utf8_lossy(&stderr).trim()).chars().take(600).collect();
+    let is_silent = stdout.is_empty() && stderr.is_empty();
     // Without a code a signal ended it. That is no answer either.
     Err(Failed { code: status.code(), is_silent, why: format!("Git could not do it: {why}") })
 }
@@ -283,7 +249,7 @@ pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> R
 #[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "a test may panic")]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, process::Stdio};
 
     use tempfile::TempDir;
 

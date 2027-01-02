@@ -5,6 +5,8 @@ use std::{
     process::{Command, Stdio},
 };
 
+use blinkcode_api::Start as _;
+
 /// What the person is told afterwards.
 pub fn open(address: &str) -> String {
     if !may_open(address) {
@@ -34,7 +36,7 @@ pub fn open(address: &str) -> String {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .start();
     match started {
         Ok(_) => format!("Opened {address}"),
         Err(_) => format!("Nothing can open it from here: {address}"),

@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_api::Start as _;
+
 /// An editor that is done this soon has opened a window and gone.
 const TOO_SOON: Duration = Duration::from_millis(400);
 
@@ -22,7 +24,9 @@ pub fn edit(text: &str) -> Result<String, String> {
         let words = split(&command).ok_or(format!("EDITOR has an open quote: {command}"))?;
         let (first, arguments) = words.split_first().ok_or("EDITOR is empty")?;
         (program, begun) = (first.clone(), Instant::now());
-        match Command::new(first).args(arguments).arg(&draft.0).status() {
+        let mut editor = Command::new(first);
+        editor.args(arguments).arg(&draft.0);
+        match editor.start().and_then(|mut editor| editor.wait()) {
             // One that isn't on this computer. The next may be.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("{program} didn't start: {error}")),

@@ -11,6 +11,8 @@
 //! Nothing here prints. Every error has a message for the person and, where there is one, a
 //! [`NextStep`].
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod browser;
 mod callback;
 mod choose;

@@ -386,6 +386,25 @@ async fn words_right_after_an_interrupt_start_the_next_turn() {
     assert!(stage.requests()[1].messages.last().unwrap().plain_text().ends_with("do something else"));
 }
 
+/// What a prompt waits for before its first request can take for ever, as a Git did whose pipe somebody else held. Esc
+/// frees the session, and not only that prompt.
+#[tokio::test]
+async fn what_holds_up_the_first_prompt_holds_up_no_other() {
+    let mut stage = Stage::new([say("Here I am.")]);
+    (stage.opening, stage.opening_never_ends) = (Some("It is Saturday.".into()), true);
+    let session = stage.start();
+    session.send(prompt_of("one")).await;
+    wait_for(&session, "the turn", |body| matches!(body, EventBody::TurnStarted { .. })).await;
+    session.send(Command::Interrupt).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Interrupted);
+    assert_eq!(stage.requests().len(), 0);
+
+    session.send(prompt_of("two")).await;
+    assert_eq!(outcome(&until_turn_ends(&session).await), TurnOutcome::Done);
+    let sent: String = stage.requests()[0].messages.iter().map(|message| message.plain_text()).collect();
+    assert!(sent.contains("It is Saturday.") && sent.contains("two"), "what was known goes along: {sent}");
+}
+
 /// MODEL-021, MODEL-044, MODEL-048, MODEL-056
 #[tokio::test]
 async fn a_failing_call_is_sent_again_and_only_the_last_answer_counts() {

@@ -1,15 +1,21 @@
 //! The line of the person's own under the prompt: their command gets what is known about the
 //! session as JSON on standard input, and what it prints is shown with its colors and links.
 
-use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
+use std::{
+    path::Path,
+    process::{Output, Stdio},
+    sync::Arc,
+    time::Duration,
+};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_api::{Start as _, output_of};
 use blinkcode_config::{Config, Program, Start};
 use blinkcode_protocol::{Event, EventBody, PermissionMode};
 use blinkcode_tui::{self as tui, Inbox};
 use serde_json::{Value, json};
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::AsyncWriteExt,
     process::Command,
     sync::{Notify, watch},
     time::{Instant, sleep, sleep_until, timeout},
@@ -23,7 +29,7 @@ const SETTLED: Duration = Duration::from_millis(300);
 /// A command that takes longer is ended, and the line stays as it was.
 const LONGEST: Duration = Duration::from_secs(5);
 /// Nobody can read more at the foot of a window.
-const MOST: u64 = 16 * 1024;
+const MOST: usize = 16 * 1024;
 
 /// What the command is told. The names are those that status line scripts already know.
 #[derive(Debug, Clone, PartialEq)]
@@ -240,25 +246,13 @@ async fn talk(program: Program, input: String, variables: ForStatusLine) -> Resu
         command.env_remove(name);
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut child = command.start().map_err(|error| error.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
         // One that doesn't read what it is told is fine.
         stdin.write_all(input.as_bytes()).await.ok();
     }
-    let (mut text, mut trouble) = (Vec::new(), Vec::new());
-    let (out, err) = (child.stdout.take(), child.stderr.take());
-    let read = async {
-        if let Some(out) = out {
-            out.take(MOST).read_to_end(&mut text).await.ok();
-        }
-    };
-    let read_trouble = async {
-        if let Some(err) = err {
-            err.take(MOST).read_to_end(&mut trouble).await.ok();
-        }
-    };
-    let (_, _, status) = tokio::join!(read, read_trouble, child.wait());
-    let status = status.map_err(|error| error.to_string())?;
+    let printed = output_of(child, MOST).await.map_err(|error| error.to_string())?;
+    let Output { status, stdout: text, stderr: trouble } = printed;
     if status.success() {
         return Ok(String::from_utf8_lossy(&text).into_owned());
     }
