@@ -255,15 +255,15 @@ impl Places {
         self
     }
 
-    /// The same for folders that are the real ones already, as those of skills. The disk isn't asked again: there can
-    /// be a thousand, and every start waits for it.
+    /// The same for folders that were the real ones when the session began, as those of skills. As long as no command
+    /// ran they still are, so the disk isn't asked again: there can be a thousand, and every start waits for it.
     #[must_use]
     pub fn with_readable_real(mut self, folders: impl IntoIterator<Item = PathBuf>) -> Self {
         for folder in folders {
-            // Where one led before counts on.
-            let real = self.led.entry(folder.clone()).or_insert(folder).clone();
-            self.readable.push(real.clone());
-            self.open.push(real);
+            if self.changeable.is_empty() {
+                self.led.entry(folder.clone()).or_insert_with(|| folder.clone());
+            }
+            self = self.with_readable(folder);
         }
         self
     }
@@ -1754,10 +1754,18 @@ mod tests {
         let at = |name: &str| real(folder.path()).join(name);
         fs::create_dir(at("private")).unwrap();
         std::os::unix::fs::symlink(at("private"), at("skill")).unwrap();
-        let places = Places::default().with_readable_real([at("skill")]);
-        assert_eq!(places.readable, [at("skill")], "it opens this path and not where it leads by now");
-        let places = Places { led: HashMap::from([(at("skill"), at("mine"))]), ..Places::default() };
-        assert_eq!(places.with_readable_real([at("skill")]).readable, [at("mine")], "as it was at first");
+        let first = Places::default().with_readable_real([at("skill")]);
+        assert_eq!(first.readable, [at("skill")], "it opens this path and not where it leads by now");
+
+        // A command could have made the link by then.
+        let changeable = vec![real(folder.path())];
+        let later = Places { led: first.led, changeable, ..Places::default() };
+        std::os::unix::fs::symlink(at("private"), at("switched-on-later")).unwrap();
+        let later = later.with_readable_real([at("skill"), at("switched-on-later")]);
+        assert_eq!(
+            (&*later.readable, later.left_out()),
+            (&[at("skill")][..], &[at("switched-on-later")][..])
+        );
     }
 
     /// SAFE-038: `..` and links are followed as the system does.
