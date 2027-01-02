@@ -1,0 +1,52 @@
+# The documentation at https://blink-new.github.io/blinkcode, made from docs/guide.
+#
+# A pull request builds it and follows its links. Only main publishes.
+name: Site
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/guide/**', 'site/**', '.github/readme/**', .github/workflows/site.yml]
+  pull_request:
+    paths: ['docs/guide/**', 'site/**', '.github/readme/**', .github/workflows/site.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  # One that publishes is brought to its end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: site
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: '24', cache: npm, cache-dependency-path: site/package-lock.json }
+      # No package gets to run anything of its own while it is installed.
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+      - run: npm run check
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with: { path: site/dist }
+
+  publish:
+    needs: build
+    if: github.repository == 'blink-new/blinkcode' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: { pages: write, id-token: write }
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    steps:
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

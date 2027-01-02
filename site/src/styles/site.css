@@ -1,0 +1,58 @@
+/* Neutral black, as a terminal has it, and Blink's blue. */
+:root {
+  --sl-color-accent-low: #0f1b3d;
+  --sl-color-accent: #4074ff;
+  --sl-color-accent-high: #a9c1ff;
+  --sl-color-white: #ffffff;
+  --sl-color-gray-1: #ededed;
+  --sl-color-gray-2: #c4c4c4;
+  --sl-color-gray-3: #8f8f8f;
+  --sl-color-gray-4: #545454;
+  --sl-color-gray-5: #2e2e2e;
+  --sl-color-gray-6: #171717;
+  --sl-color-black: #0a0a0a;
+  --sl-color-bg-nav: var(--sl-color-black);
+  --sl-color-bg-sidebar: var(--sl-color-black);
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dbe5ff;
+  --sl-color-accent: #2f5fe0;
+  --sl-color-accent-high: #14307d;
+  --sl-color-white: #0a0a0a;
+  --sl-color-gray-1: #171717;
+  --sl-color-gray-2: #2e2e2e;
+  --sl-color-gray-3: #545454;
+  --sl-color-gray-4: #8f8f8f;
+  --sl-color-gray-5: #d4d4d4;
+  --sl-color-gray-6: #ededed;
+  --sl-color-gray-7: #f7f7f7;
+  --sl-color-black: #ffffff;
+}
+.site-title img {
+  height: 1.25rem;
+}
+
+/* One line of code is one line high, with a small button to copy it. */
+.expressive-code .copy {
+  inset-block-start: 0.45rem;
+  inset-inline-end: 0.45rem;
+}
+.expressive-code .copy button {
+  width: 1.75rem;
+  height: 1.75rem;
+}
+
+.sl-markdown-content img {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.5rem;
+}
+.sl-markdown-content h2 {
+  font-size: var(--sl-text-2xl);
+}
+
+/* The first column names the thing, so it stays on one line where there is room. */
+@media (min-width: 40rem) {
+  .sl-markdown-content td:first-child {
+    white-space: nowrap;
+  }
+}
