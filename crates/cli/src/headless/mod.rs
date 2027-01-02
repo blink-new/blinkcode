@@ -227,6 +227,9 @@ async fn work(session: Session, input: Input, run: Run, signals: &mut Signals) -
         printer.line(run.start.to_string()).await;
     }
     let forced = drive(&session, input, &run, &mut report, &mut printer, (signals, began)).await;
+    // A command in the background can still end by itself now, and the agent wakes up for it. The end of the session
+    // interrupts that, and the work was done before.
+    report.is_over = !report.in_turn;
     leave(&session, &run, &mut report, forced.is_none()).await;
     session.send(Command::Shutdown).await;
     while let Some(event) = session.next_event().await {
@@ -493,6 +496,10 @@ struct Report {
     /// Agents at work.
     agents: usize,
     in_turn: bool,
+    /// The work is done, and its result stands.
+    is_over: bool,
+    /// The agent has woken up once more after that.
+    is_awake: bool,
     /// Prompts that will come by themselves.
     schedules: BTreeSet<String>,
     /// Questions that wait for an answer.
@@ -559,7 +566,7 @@ impl Report {
             EventBody::AgentFinished { .. } => self.agents = self.agents.saturating_sub(1),
             EventBody::UsageUpdated { model, usage, cost, .. } => self.count(model, *usage, *cost),
             EventBody::PermissionDenied { call, reason, .. } => self.denials.push(denial(call, reason)),
-            _ if event.agent_id.is_some() => {}
+            _ if event.agent_id.is_some() || self.is_over => {}
             EventBody::TurnStarted { .. } => {
                 (self.in_turn, self.error, self.structured) = (true, None, None);
                 self.is_told = false;
@@ -603,6 +610,25 @@ impl Report {
         }
     }
 
+    /// Whether an event belongs to a turn that began when the work was done. The result is the last word about it, so
+    /// nobody hears of that turn, but for what it cost and what becomes of the commands.
+    fn comes_too_late(&mut self, event: &Event) -> bool {
+        if !self.is_over || event.agent_id.is_some() {
+            return false;
+        }
+        match &event.body {
+            EventBody::TurnStarted { .. } => self.is_awake = true,
+            EventBody::TurnFinished { .. } => return std::mem::take(&mut self.is_awake),
+            EventBody::BackgroundFinished { .. }
+            | EventBody::BackgroundLeft { .. }
+            | EventBody::HookStarted { .. }
+            | EventBody::HookFinished { .. }
+            | EventBody::UsageUpdated { .. } => return false,
+            _ => {}
+        }
+        self.is_awake
+    }
+
     fn count(&mut self, model: &str, usage: Usage, cost: Option<Cost>) {
         let (sum, paid) = self.models.entry(model.to_owned()).or_default();
         *sum += usage;
@@ -639,6 +665,9 @@ fn is_piece(body: &EventBody) -> bool {
 
 async fn show(event: &Event, run: &Run, report: &mut Report, printer: &mut Printer) {
     report.take(event);
+    if report.comes_too_late(event) {
+        return;
+    }
     if matches!(event.body, EventBody::TurnStarted { .. }) && run._scratch.is_none() {
         mistakes::goes_on_with(Some(run.come_back.clone()));
     }
@@ -835,5 +864,56 @@ fn fail(format: OutputFormat, exit: Exit, message: &str) -> Exit {
     match writeln!(std::io::stdout(), "{line}") {
         Ok(()) => exit,
         Err(_) => Exit::ReaderGone,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A turn that begins while the run ends, because a command in the background was done just then.
+    #[test]
+    fn what_is_interrupted_after_the_work_changes_no_result() {
+        let taken = |is_over: bool| {
+            let mut report = Report::default();
+            let take = |report: &mut Report, body| {
+                report.take(&Event { seq: 0, at: 0, agent_id: None, body });
+            };
+            let finished = |outcome| EventBody::TurnFinished { turn: 1, outcome, duration_ms: 0 };
+            take(&mut report, finished(TurnOutcome::Done));
+            report.answer = "Done.".into();
+            report.is_over = is_over;
+            let words = Message { role: Role::Assistant, parts: vec![Part::Text { text: "It".into() }] };
+            take(&mut report, EventBody::MessageAdded { message: words });
+            take(&mut report, finished(TurnOutcome::Interrupted));
+            (report.exit(), report.answer)
+        };
+        assert!(taken(true) == (Exit::Done, "Done.".into()));
+        assert!(
+            taken(false) == (Exit::Interrupted, "It".into()),
+            "before the end it is the last turn that counts"
+        );
+    }
+
+    /// Behind the last result a program that reads the lines finds nothing that looks like more work.
+    #[test]
+    fn a_turn_after_the_result_is_not_told() {
+        let mut report = Report::default();
+        let is_told = |report: &mut Report, body| {
+            !report.comes_too_late(&Event { seq: 0, at: 0, agent_id: None, body })
+        };
+        let finished =
+            || EventBody::TurnFinished { turn: 1, outcome: TurnOutcome::Interrupted, duration_ms: 0 };
+        let notice = || EventBody::Notice { text: "Something.".into() };
+        for body in [EventBody::TurnStarted { turn: 1 }, notice(), finished()] {
+            assert!(is_told(&mut report, body), "as long as there is work, all of it is told");
+        }
+        report.is_over = true;
+        assert!(is_told(&mut report, notice()));
+        for body in [EventBody::TurnStarted { turn: 2 }, notice()] {
+            assert!(!is_told(&mut report, body));
+        }
+        assert!(is_told(&mut report, EventBody::BackgroundLeft { id: "shell_1".into() }));
+        assert!(!is_told(&mut report, finished()) && is_told(&mut report, notice()));
     }
 }
