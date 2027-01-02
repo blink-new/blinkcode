@@ -126,7 +126,7 @@ impl ByName {
                 inside.flat_map(|folder| names.iter().map(move |name| folder.join(name))).collect()
             }
         };
-        found.into_iter().filter(|file| file.is_file()).collect()
+        found.into_iter().filter(|file| files::may_be_file(file)).collect()
     }
 }
 
@@ -184,6 +184,9 @@ fn for_package(folder: &Path, runner: &str, args: &[String], project: Option<&Pa
 /// Whether `npx name` runs what this `package.json` is for: one of its programs, or its only one, which has the
 /// name of the package. Yes also when that can't be told, because then nobody knows what would run.
 fn has_program(package: &Path, name: &str) -> bool {
+    if files::away(package).is_some() {
+        return true;
+    }
     let content = match files::read(package, LARGEST) {
         Err(Unread::Missing) => return false,
         Ok(content) if !content.is_cut() => content,
@@ -209,9 +212,13 @@ fn package_of(name: &str) -> String {
 /// The package that Node is in, which its code can name like any other when it says what it gives out. Its name, or
 /// none when nobody can read it.
 fn itself(folder: &Path, root: &Path) -> Option<(Option<String>, PathBuf)> {
-    let file = folder.ancestors().map(|folder| folder.join("package.json")).find(|file| file.is_file())?;
+    let file =
+        folder.ancestors().map(|folder| folder.join("package.json")).find(|file| files::may_be_file(file))?;
     if !file.starts_with(root) {
         return None;
+    }
+    if files::away(&file).is_some() {
+        return Some((None, file));
     }
     let content = files::read(&file, LARGEST).ok().filter(|content| !content.is_cut());
     let whole = content.and_then(|content| serde_json::from_slice::<Value>(&content.bytes).ok());
@@ -234,7 +241,7 @@ fn for_node(folder: &Path, name: &str) -> Vec<PathBuf> {
         files.extend(ends.iter().flat_map(|end| {
             [with_end(&whole, end), with_end(&package, end), whole.join("index").with_extension(end)]
         }));
-        files.into_iter().find(|file| file.is_file())
+        files.into_iter().find(|file| files::may_be_file(file))
     };
     folder.ancestors().filter_map(in_one).collect()
 }
@@ -242,10 +249,15 @@ fn for_node(folder: &Path, name: &str) -> Vec<PathBuf> {
 /// One package that the project has, to show what could be meant.
 fn any_package(folder: &Path, project: Option<&Path>) -> Vec<PathBuf> {
     let inside = folder.ancestors().take_while(|folder| project.is_some_and(|root| folder.starts_with(root)));
-    let all = inside.flat_map(|folder| std::fs::read_dir(folder.join("node_modules")).into_iter().flatten());
+    let all = inside.map(|folder| folder.join("node_modules"));
+    let (near, far): (Vec<_>, Vec<_>) = all.partition(|all| files::away(all).is_none());
+    if let Some(all) = far.into_iter().next() {
+        return vec![all];
+    }
+    let all = near.into_iter().flat_map(|all| std::fs::read_dir(all).into_iter().flatten());
     all.flatten()
         .map(|package| package.path().join("package.json"))
-        .find(|file| file.is_file())
+        .find(|file| files::may_be_file(file))
         .into_iter()
         .collect()
 }
@@ -264,6 +276,10 @@ fn modules_of_python(folder: &Path, wants: impl Fn(&str) -> bool) -> Vec<PathBuf
         if is_code(&name) && wants(&first(&name)) {
             found.push(entry.path());
         } else if !name.contains('.') && wants(&name) {
+            if files::away(&entry.path()).is_some() {
+                found.push(entry.path());
+                continue;
+            }
             let inside = std::fs::read_dir(entry.path()).into_iter().flatten().flatten();
             let begins = |file: &std::fs::DirEntry| {
                 file.file_name().to_str().is_some_and(|name| is_code(name) && first(name) == "__init__")

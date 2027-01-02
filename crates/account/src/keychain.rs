@@ -19,7 +19,16 @@ pub trait Keychain: Send + Sync {
     fn read(&self, account: &str) -> Result<Option<Secret>, String>;
     fn write(&self, account: &str, secret: &Secret) -> Result<(), String>;
     fn delete(&self, account: &str) -> Result<(), String>;
+
+    /// The accounts that have an entry. No secret is read for it, so no window opens. `None` where the system
+    /// can't tell without reading them.
+    fn names(&self) -> Result<Option<Vec<String>>, String> {
+        Ok(None)
+    }
 }
+
+/// Why nothing can be read on most servers. Nobody misses a keychain there.
+pub(crate) const NO_KEYCHAIN: &str = "this computer has none";
 
 /// The real one, with the provider as the account. On macOS an entry is called `Blink Code`, and
 /// elsewhere `blinkcode`.
@@ -29,7 +38,7 @@ pub struct SystemKeychain;
 /// The keychain of Windows and of Linux desktops. macOS has a file of its own.
 #[cfg(not(target_os = "macos"))]
 mod system {
-    use super::{Arc, SystemKeychain, words};
+    use super::{Arc, NO_KEYCHAIN, SystemKeychain, words};
 
     fn entry(account: &str) -> Result<keyring_core::Entry, String> {
         #[cfg(windows)]
@@ -42,7 +51,22 @@ mod system {
 
     /// Most servers have no keychain, and what the system says about that is for nobody.
     fn why(error: keyring_core::Error) -> String {
-        if SystemKeychain.is_there() { words(error) } else { "this computer has none".into() }
+        if SystemKeychain.is_there() { words(error) } else { NO_KEYCHAIN.into() }
+    }
+
+    /// Windows gives the names only together with every secret of the person.
+    #[cfg(windows)]
+    pub fn names() -> Result<Option<Vec<String>>, String> {
+        Ok(None)
+    }
+
+    /// Attributes can be read while the keychain is locked. The search of the store would unlock it, with a window.
+    #[cfg(not(windows))]
+    pub fn names() -> Result<Option<Vec<String>>, String> {
+        let names = zbus::block_on(super::names_by_bus("blinkcode"));
+        names
+            .map(Some)
+            .map_err(|error| if SystemKeychain.is_there() { error.to_string() } else { NO_KEYCHAIN.into() })
     }
 
     pub fn get(name: &str) -> Result<Option<String>, String> {
@@ -90,6 +114,29 @@ async fn has_secret_service() -> zbus::Result<bool> {
     Ok(bus.list_activatable_names().await?.iter().any(|name| name.as_str() == NAME))
 }
 
+/// https://specifications.freedesktop.org/secret-service/latest/lookup-attributes.html
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn names_by_bus(service: &str) -> zbus::Result<Vec<String>> {
+    use std::collections::HashMap;
+    use zbus::{OwnedObjectPath, OwnedVariant};
+    const NAME: &str = "org.freedesktop.secrets";
+    let bus = zbus::Connection::session().await?;
+    let wanted = HashMap::from([("service", service)]);
+    let place = "/org/freedesktop/secrets";
+    let interface = Some("org.freedesktop.Secret.Service");
+    let found = bus.call_method(Some(NAME), place, interface, "SearchItems", &(wanted,)).await?;
+    let (open, locked): (Vec<OwnedObjectPath>, Vec<OwnedObjectPath>) = found.body().deserialize()?;
+    let mut names = Vec::new();
+    for item in open.iter().chain(&locked) {
+        let asks = ("org.freedesktop.Secret.Item", "Attributes");
+        let interface = Some("org.freedesktop.DBus.Properties");
+        let said = bus.call_method(Some(NAME), item, interface, "Get", &asks).await?;
+        let said: OwnedVariant = said.body().deserialize()?;
+        names.extend(HashMap::<String, String>::try_from(said)?.remove("username"));
+    }
+    Ok(names)
+}
+
 /// What one entry takes, in units of UTF-16.
 #[cfg(target_os = "macos")]
 const MOST: usize = system::MOST;
@@ -125,6 +172,10 @@ impl Keychain for SystemKeychain {
         #[cfg(windows)]
         let _alone = alone();
         long_secret::remove(self, account)
+    }
+
+    fn names(&self) -> Result<Option<Vec<String>>, String> {
+        stand_in::here().map_or_else(system::names, |instead| instead.names().map(Some))
     }
 }
 

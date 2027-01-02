@@ -17,9 +17,10 @@ fn is_empty_folder(path: &Path) -> bool {
     fs::read_dir(path).is_ok_and(|mut inside| inside.next().is_none())
 }
 
-/// Whether something of somebody's is there, also a link that leads nowhere.
+/// Whether something of somebody's is there, also a link that leads nowhere, or where nobody may look yet.
 pub(crate) fn is_there(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() || !is_empty_folder(path))
+    let is_shut = |meta: &fs::Metadata| meta.is_symlink() && away(path).is_some();
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() || is_shut(&meta) || !is_empty_folder(path))
 }
 
 /// What tells that a file changed.
@@ -270,6 +271,18 @@ pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
         return Ok(PathBuf::from(short));
     }
     Ok(path)
+}
+
+/// Said of what [`away`] finds.
+pub(crate) const AWAY: &str = "It counts once you trust this folder.";
+
+/// Where a path leads on another computer. To look there is to go there, so nothing of a project is followed to such a
+/// place before the person trusts the folder.
+pub(crate) use blinkcode_protocol::away;
+
+/// Whether a file is there, or may be there because nobody may look.
+pub(crate) fn may_be_file(path: &Path) -> bool {
+    away(path).is_some() || path.is_file()
 }
 
 /// SHA-256 as text.

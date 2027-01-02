@@ -412,10 +412,7 @@ impl Story {
             Stopped::Interrupted | Stopped::Unknown => TurnOutcome::Interrupted,
             Stopped::UsageLimit | Stopped::Error(_) => TurnOutcome::Failed,
         };
-        end_turn(builder, at, (turn, turn_began), outcome)?;
-        let text = format!("Brought in from {}. The original is unchanged.", from.agent);
-        builder.add(at, None, EventBody::Notice { text })?;
-        Ok(())
+        end_turn(builder, at, (turn, turn_began), outcome)
     }
 }
 

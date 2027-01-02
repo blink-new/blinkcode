@@ -321,7 +321,10 @@ pub(crate) fn missing(
         (Some(rest), Some(home)) => home.join(rest),
         _ => folder.join(&script.text),
     };
-    let is_gone = || path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let is_gone = || {
+        files::away(&path).is_none()
+            && path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
     (is_path && !script.text.starts_with('-') && is_gone()).then_some(path)
 }
 
@@ -732,7 +735,7 @@ impl Finder<'_> {
             let value = arg.text.rsplit_once('=').map_or(arg.text.as_str(), |(_, value)| value);
             for value in [arg.text.as_str(), value] {
                 let path = self.place(folder, value);
-                if !value.starts_with('-') && path.is_file() && holds_code(&path) {
+                if !value.starts_with('-') && files::may_be_file(&path) && holds_code(&path) {
                     self.file(&path, folder, depth);
                 }
             }
@@ -1130,11 +1133,11 @@ impl Finder<'_> {
             .into_iter()
             .rev()
             .map(|at| at.join("package.json"))
-            .find(|file| file.is_file())
+            .find(|file| files::may_be_file(file))
         else {
             return true;
         };
-        let Some(script) = script else {
+        let Some(script) = script.filter(|_| files::away(&package).is_none()) else {
             self.take(&package);
             return true;
         };
@@ -1156,7 +1159,8 @@ impl Finder<'_> {
                 found = true;
                 self.shell(line, &place, depth + 1, Reads::default());
                 let program = line.split_whitespace().next().unwrap_or_default();
-                if place.join("node_modules/.bin").join(program).exists() {
+                let program_file = place.join("node_modules/.bin").join(program);
+                if files::away(&program_file).is_some() || program_file.exists() {
                     self.unclear(format!("`{}` comes from the project's packages", clean(program)));
                 }
             }
@@ -1173,7 +1177,7 @@ impl Finder<'_> {
 
     fn file_or_import(&mut self, text: &str, folder: &Path, depth: usize) {
         let path = self.place(folder, text);
-        if path.is_file() {
+        if files::may_be_file(&path) {
             self.file(&path, folder, depth)
         } else {
             self.import(text, folder, folder, depth)
@@ -1213,7 +1217,8 @@ impl Finder<'_> {
             let mut file = path.clone().into_os_string();
             file.push(end);
             let file = PathBuf::from(file);
-            if self.is_ours(&file) || self.is_elsewhere && file.is_file() {
+            let is_there = || files::away(&file).is_none() && file.is_file();
+            if self.is_ours(&file) || self.is_elsewhere && is_there() {
                 self.file(&file, folder, depth);
                 return;
             }
@@ -1232,16 +1237,19 @@ impl Finder<'_> {
     /// A normal file that belongs to the project or the plugin, by its name or where it leads.
     fn is_ours(&self, path: &Path) -> bool {
         let path = normal(path);
-        if !path.is_file() {
-            return false;
-        }
         let inside = |path: &Path| {
             [Some(self.project.root.as_path()), Some(self.project.main.as_path()), self.plugin]
                 .into_iter()
                 .flatten()
                 .any(|root| path.starts_with(root))
         };
-        inside(&path) || files::canonical(&path).is_ok_and(|real| inside(&real))
+        // Where it leads on another computer nobody knows yet, so there only its name says it.
+        match files::away(&path) {
+            Some(_) => inside(&path),
+            None => {
+                path.is_file() && (inside(&path) || files::canonical(&path).is_ok_and(|real| inside(&real)))
+            }
+        }
     }
 
     fn take(&mut self, path: &Path) -> bool {
@@ -1250,7 +1258,7 @@ impl Finder<'_> {
             return false;
         }
         // Where case doesn't count, `makefile` and `Makefile` are one file with one name.
-        let real = files::canonical(&path).ok();
+        let real = files::away(&path).is_none().then(|| files::canonical(&path).ok()).flatten();
         if let Some(name) = real.as_ref().and_then(|real| real.file_name())
             && path.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name))
         {
@@ -1270,7 +1278,8 @@ impl Finder<'_> {
         if is_ours {
             self.take(path);
         }
-        if path.is_file() && self.read.insert((normal(path), folder.to_owned())) {
+        let may_look = files::away(path).is_none();
+        if may_look && path.is_file() && self.read.insert((normal(path), folder.to_owned())) {
             // What is the person's own needs no yes, and what it starts may be the project's.
             let outer = self.is_elsewhere;
             self.is_elsewhere |= !is_ours;
@@ -1385,6 +1394,9 @@ fn imports_of(language: &str, text: &str) -> BTreeSet<String> {
 
 /// Whether a script of Python says in its head which packages it needs: `# /// script`.
 fn has_own_packages(script: &Path) -> bool {
+    if files::away(script).is_some() {
+        return false;
+    }
     let Ok(content) = files::read(script, SEARCHED) else { return false };
     String::from_utf8_lossy(&content.bytes).lines().any(|line| line.trim_end() == "# /// script")
 }
@@ -1422,6 +1434,10 @@ fn quoted(code: &str) -> Vec<String> {
 }
 
 fn holds_code(path: &Path) -> bool {
+    // Nobody may look, so it can be.
+    if files::away(path).is_some() {
+        return true;
+    }
     if path.extension().is_some_and(|end| CODE.iter().any(|code| end.eq_ignore_ascii_case(code))) {
         return true;
     }

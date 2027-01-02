@@ -10,7 +10,7 @@ use std::{
 use blinkcode_api::{
     CommandRequest, CommandRunner, Confinement, FileChange, Stream, ToolContext, ToolOutput,
 };
-use blinkcode_protocol::ToolContent;
+use blinkcode_protocol::{ToolContent, away};
 use tokio::{sync::mpsc, time::timeout};
 
 use super::{diff::Diff, edit::with_anchors, errors::Changed, open};
@@ -163,7 +163,8 @@ impl Around<'_> {
     /// The nearest file of this name with these words in it.
     fn holds(&self, name: &str, words: &str) -> Option<PathBuf> {
         self.folders().map(|folder| folder.join(name)).find(|path| {
-            path.is_file()
+            away(path).is_none()
+                && path.is_file()
                 && (words.is_empty() || std::fs::read_to_string(path).is_ok_and(|text| text.contains(words)))
         })
     }
@@ -178,13 +179,15 @@ impl Around<'_> {
         own.into_iter()
             .chain(std::env::split_paths(&path))
             .map(|folder| folder.join(name))
-            .find(|path| path.is_absolute() && path.is_file())
+            .find(|path| path.is_absolute() && away(path).is_none() && path.is_file())
     }
 
     /// In a workspace the outer `Cargo.toml` says it.
     fn edition(&self) -> String {
         self.folders()
-            .filter_map(|folder| std::fs::read_to_string(folder.join("Cargo.toml")).ok())
+            .map(|folder| folder.join("Cargo.toml"))
+            .filter(|file| away(file).is_none())
+            .filter_map(|file| std::fs::read_to_string(file).ok())
             .find_map(|text| {
                 let line = text.lines().find(|line| {
                     line.trim_start()

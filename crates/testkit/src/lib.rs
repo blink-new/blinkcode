@@ -7,11 +7,15 @@
 mod destructive;
 mod fake_model;
 pub mod look;
+#[cfg(target_os = "linux")]
+mod opened;
 mod pdf;
 mod terminal;
 
 pub use destructive::DESTRUCTIVE;
 pub use fake_model::{FakeModel, RecordedRequest, Reply};
+#[cfg(target_os = "linux")]
+pub use opened::Opened;
 pub use pdf::pdf;
 pub use terminal::{Answers, Key, Terminal, TerminalOptions};
 

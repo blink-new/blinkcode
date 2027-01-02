@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_protocol::{Access, EventBody, ToolCall};
+use blinkcode_protocol::{Access, EventBody, ToolCall, may_look};
 use serde_json::Value;
 
 /// Larger files aren't read for a glance.
@@ -24,14 +24,15 @@ pub struct Change {
 }
 
 /// The question's id, the file and the change. `None` when this isn't about
-/// one file, or when the edit can't be found in it: then the question shows what was asked for.
+/// one file, when the edit can't be found in it, or when the file is on another computer: whether we go there is what is
+/// being asked. Then the question shows what was asked for.
 pub async fn of(body: &EventBody) -> Option<(String, String, Change)> {
     let EventBody::PermissionRequested { request_id, call, access: Access::Write { paths }, .. } = body
     else {
         return None;
     };
     // Behind a link the place it leads to stands last, and that is the one a yes is for.
-    let (name, place) = (paths.first()?, paths.last()?);
+    let (name, place) = (paths.first()?, paths.last().filter(|place| may_look(place))?);
     let (name, place, call) = (name.display().to_string(), place.clone(), call.clone());
     let work = tokio::task::spawn_blocking(move || change(&place, &call));
     let change = tokio::time::timeout(PATIENCE, work).await.ok()?.ok()??;

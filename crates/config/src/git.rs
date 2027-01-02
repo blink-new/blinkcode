@@ -31,6 +31,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Output},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -55,6 +56,15 @@ pub struct Failed {
     pub is_silent: bool,
     /// In words for a person.
     pub why: String,
+}
+
+static WAITS: AtomicBool = AtomicBool::new(false);
+
+/// `true` while the person is asked whether they trust the folder: until their yes no Git of ours is started at all. Who
+/// asks it something hears that it didn't answer, and takes the strict side, so the settings are loaded once more
+/// afterwards.
+pub fn wait_for_a_yes(waits: bool) {
+    WAITS.store(waits, Ordering::SeqCst);
 }
 
 /// Git that only reads what is in this folder, whoever made it. It never goes online.
@@ -226,6 +236,9 @@ fn as_stored(
 /// Waits for the end, but not longer than this.
 pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> Result<Vec<u8>, Failed> {
     let not_done = |why: String| Failed { code: None, is_silent: true, why };
+    if WAITS.load(Ordering::SeqCst) {
+        return Err(not_done("Git isn't started before you say yes to this folder.".into()));
+    }
     let Output { status, stdout, stderr } = match output_within(&mut command, input, time) {
         Ok(Some(output)) => output,
         Ok(None) => {

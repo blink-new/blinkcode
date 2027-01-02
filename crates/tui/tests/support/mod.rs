@@ -114,5 +114,6 @@ pub fn allowed(id: &str) -> Vec<Command> {
 pub fn of_any_version(text: &str) -> String {
     // As wide as it was, so that nothing else moves.
     let version = concat!("v", env!("CARGO_PKG_VERSION"));
-    text.replace(version, &"v".repeat(version.len()))
+    // It ends at the edge, so a longer one begins further left. The picture stays the same.
+    text.replace(version, &format!("{:>1$}", "vvvvvv", version.len()))
 }

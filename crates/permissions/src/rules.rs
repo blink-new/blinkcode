@@ -411,8 +411,7 @@ fn of_places<'c>(
     tool: &'c str,
 ) -> impl Iterator<Item = Rule> + 'c {
     let root = &config.project().root;
-    let is_one =
-        |text: &str| is_pattern(text) && config.paths().resolve(root, text).symlink_metadata().is_err();
+    let is_one = |text: &str| is_pattern(text) && !paths::is_named(&config.paths().resolve(root, text));
     let all = config.explain_at(&["sandbox", name]).into_iter().flat_map(|found| {
         let texts = found.value.as_array().cloned().unwrap_or_default();
         texts.into_iter().filter_map(move |text| Some((text.as_str()?.to_owned(), found.origin.clone())))

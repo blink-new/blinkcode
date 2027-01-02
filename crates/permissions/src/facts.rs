@@ -1391,7 +1391,7 @@ impl Walk<'_> {
                     _ => Cwds(None),
                 };
                 // Into a folder that is there it goes, unless something before could remove it.
-                let there = |folders: &Vec<PathBuf>| folders.iter().all(|folder| folder.join(".").is_dir());
+                let there = |folders: &Vec<PathBuf>| folders.iter().all(|folder| paths::is_dir(folder));
                 let sure = done.0.as_ref().is_some_and(|folders| !folders.is_empty() && there(folders));
                 let failed = if sure && !has_files && self.only_reads_so_far() {
                     Cwds(Some(Vec::new()))

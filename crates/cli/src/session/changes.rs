@@ -335,7 +335,7 @@ fn new_file(path: &Path, name: &str) -> String {
         || last.ends_with(".key");
     let is_short =
         std::fs::symlink_metadata(path).is_ok_and(|about| about.is_file() && about.len() <= LONGEST_NEW);
-    let text = std::fs::read_to_string(path).ok().filter(|_| is_short && !is_private);
+    let text = (is_short && !is_private).then(|| std::fs::read_to_string(path).ok()).flatten();
     match text {
         Some(text) => {
             let lines: Vec<String> = text.lines().map(|line| format!("+{line}\n")).collect();

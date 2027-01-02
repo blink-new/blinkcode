@@ -740,7 +740,7 @@ async fn finish(
         }
         printer.line(result.to_string()).await;
     } else if exit.is_done() {
-        printer.line(answer).await;
+        printer.line(out::fit(&std::io::stdout(), &answer).into_owned()).await;
     }
     if run.format == OutputFormat::Text {
         report.receipt.iter().flat_map(receipt::lines).for_each(|line| out::literal_note(&line));

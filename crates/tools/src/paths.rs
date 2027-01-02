@@ -7,10 +7,12 @@ use std::{
 };
 
 use blinkcode_api::{Confinement, ToolContext, ToolError, holds_a_home};
+use blinkcode_protocol::{away, within_reach};
 
 use crate::{
     place::{Folder, Place},
     tool::{CallOfAgent, Shared, lock},
+    walk::PassedBy,
 };
 
 /// Looking for a similar name must not take longer than being told that there is none.
@@ -132,10 +134,11 @@ fn tidy(path: &Path) -> PathBuf {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                if out.is_symlink()
-                    && let Ok(real) = out.canonicalize()
-                {
-                    out = plain(real);
+                // Behind a link to another computer it is the folder above that place, and nobody has to go there.
+                if let Some(place) = away(&out) {
+                    out = place;
+                } else if out.is_symlink() {
+                    out = real(&out);
                 }
                 out.pop();
             }
@@ -145,8 +148,12 @@ fn tidy(path: &Path) -> PathBuf {
     out
 }
 
-/// Where a path leads, also when its end does not exist yet.
+/// Where a path leads, also when its end does not exist yet. A path to another computer stays as it is: this is asked
+/// before anybody has said yes, and to look there is to go there.
 pub fn real(path: &Path) -> PathBuf {
+    if let Some(away) = away(path) {
+        return away;
+    }
     let mut rest = Vec::new();
     let mut at = path;
     loop {
@@ -233,7 +240,8 @@ fn similar(path: &Place, folder: &Path, project: &Path, confinement: &Confinemen
     let relative: PathBuf =
         relative.components().filter(|part| matches!(part, Component::Normal(_))).collect();
     let mut found: Vec<PathBuf> =
-        [project.join(&relative), folder.join(&relative)].into_iter().filter(|p| p.exists()).collect();
+        [project.join(&relative), folder.join(&relative)].into_iter().filter_map(within_reach).collect();
+    found.retain(|path| path.exists());
 
     let beside = path.real().parent().and_then(|folder| Folder::open(folder).ok()?.names().ok());
     if let (Some(names), Some(folder)) = (beside, path.parent()) {
@@ -243,15 +251,19 @@ fn similar(path: &Place, folder: &Path, project: &Path, confinement: &Confinemen
     if found.is_empty() && !holds_a_home(project) {
         let until = Instant::now() + TIME_TO_LOOK;
         let wanted = squeeze(name);
-        let mut elsewhere: Vec<PathBuf> =
-            crate::walk::files(&Place::of(project.to_owned()), confinement, Box::new(|_| false))
-                .build()
-                .take_while(|_| Instant::now() < until)
-                .flatten()
-                .filter(|entry| squeeze(entry.file_name()) == wanted)
-                .map(ignore::DirEntry::into_path)
-                .take(200)
-                .collect();
+        let mut elsewhere: Vec<PathBuf> = crate::walk::files(
+            &Place::of(project.to_owned()),
+            confinement,
+            Box::new(|_| false),
+            &PassedBy::default(),
+        )
+        .build()
+        .take_while(|_| Instant::now() < until)
+        .flatten()
+        .filter(|entry| squeeze(entry.file_name()) == wanted)
+        .map(ignore::DirEntry::into_path)
+        .take(200)
+        .collect();
         // The one that shares the most folders with the wrong path comes first.
         elsewhere.sort_by_cached_key(|found| (std::cmp::Reverse(shared_ending(found, path)), found.clone()));
         found.extend(elsewhere);

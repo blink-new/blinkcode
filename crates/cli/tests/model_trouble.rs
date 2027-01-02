@@ -299,35 +299,61 @@ async fn a_server_here_that_was_not_started_is_named_at_once() {
     assert!(!ended.stderr.contains("Trying again"), "{}", ended.stderr);
 }
 
-/// 3N6: the start page says that Ollama isn't running, before anybody has asked in vain, and no longer as soon as
-/// it runs.
+/// 3N6: the start page says that Ollama isn't running, before anybody has asked in vain, and no longer when
+/// somebody has started it and comes back. Not every terminal says that they do, so a key counts as well.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_start_page_says_that_a_server_here_is_not_running() {
-    let stage = Stage::new([]).await;
-    // No system gives such a port to a connection of its own, so nobody else is there meanwhile.
-    let port = 20_000 + std::process::id() % 10_000;
-    let place = format!("127.0.0.1:{port}");
-    let terminal = open(&stage, &["--model", "ollama:qwen3.5"], &[("OLLAMA_HOST", &place)]);
-    terminal
-        .wait_until("the start page with the line", |screen| {
-            is_idle(screen) && screen.contains(&format!("Ollama isn't running at http://{place}"))
-        })
-        .unwrap();
-    wait_for_words(&terminal, "Start it with ollama serve, or open the app.");
+    for (number, comes_back) in [&b"\x1b[O\x1b[I"[..], b"x"].into_iter().enumerate() {
+        let stage = Stage::new([]).await;
+        // No system gives such a port to a connection of its own, so nobody else is there meanwhile.
+        let port = 10_000 * (number + 1) + std::process::id() as usize % 10_000;
+        let place = format!("127.0.0.1:{port}");
+        let terminal = open(&stage, &["--model", "ollama:qwen3.5"], &[("OLLAMA_HOST", &place)]);
+        terminal
+            .wait_until("the start page with the line", |screen| {
+                is_idle(screen) && screen.contains(&format!("Ollama isn't running at http://{place}"))
+            })
+            .unwrap();
+        wait_for_words(&terminal, "Start it with ollama serve, or open the app.");
 
-    let server = TcpListener::bind(&place).await.unwrap();
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = server.accept().await {
-            if stream.read(&mut [0; 4_096]).await.is_ok_and(|read| read == 0) {
-                continue;
+        let server = TcpListener::bind(&place).await.unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = server.accept().await {
+                if stream.read(&mut [0; 4_096]).await.is_ok_and(|read| read == 0) {
+                    continue;
+                }
+                let body = r#"{"data": [{"id": "qwen3.5"}]}"#;
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
+                let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
+                stream.write_all(answer.as_bytes()).await.ok();
             }
-            let body = r#"{"data": [{"id": "qwen3.5"}]}"#;
-            let head = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nconnection: close";
-            let answer = format!("{head}\r\ncontent-length: {}\r\n\r\n{body}", body.len());
-            stream.write_all(answer.as_bytes()).await.ok();
-        }
-    });
-    terminal.wait_until("the line to go", |screen| !screen.contains("isn't running")).unwrap();
+        });
+        terminal.send(comes_back).unwrap();
+        terminal.wait_until("the line to go", |screen| !screen.contains("isn't running")).unwrap();
+    }
+}
+
+/// A laptop that was just opened has no network yet, and nobody opens the list later. The first answer shows that the
+/// provider can be reached: the list is asked for once more, and never again by itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_could_not_be_fetched_comes_after_the_first_answer() {
+    const LIST: &str = "/api/v1/ai/models";
+    let stage = Stage::new(["One.", "Two.", "Three."].map(Reply::text)).await;
+    stage.model.route(LIST, Reply::error(503, json!("Later.")));
+    let terminal = open(&stage, ASKS, &[]);
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    let asked = || stage.model.requests().iter().filter(|one| one.path == LIST).count();
+    terminal.wait_until("the session and its list to ask", |_| asked() >= 2).unwrap();
+    let before = asked();
+    say(&terminal, "first");
+    terminal.wait_for("One.").unwrap();
+    terminal.wait_until("one more question", |_| asked() == before + 1).unwrap();
+    for (words, answer) in [("second", "Two."), ("third", "Three.")] {
+        terminal.wait_until("the turn to end", |screen| !screen.contains("esc stop")).unwrap();
+        say(&terminal, words);
+        terminal.wait_for(answer).unwrap();
+    }
+    assert_eq!(asked(), before + 1, "once, whatever came of it");
     assert_eq!(leave(terminal), 0);
 }
 

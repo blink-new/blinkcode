@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use blinkcode_protocol::{Access, EventBody, Part, ToolContent};
+use blinkcode_protocol::{Access, EventBody, Part, ToolContent, away};
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 
@@ -24,6 +24,9 @@ use crate::{
 const MOST: usize = 50;
 /// Said to the model of a file that a skill names and that isn't attached.
 const LATER: &str = "Read it if you need it.";
+/// A name can come from a text that somebody pasted, so it is no yes to go there.
+const AWAY: &str = "It is on another computer, and looking there can send it your sign-in, so it wasn't attached. The agent can \
+                    ask you to read it.";
 /// What a name may not end with when it is only the end of a sentence.
 const ENDS: [char; 10] = ['.', ',', ';', ':', '!', '?', ')', ']', '}', '\''];
 
@@ -100,6 +103,8 @@ fn split_lines(whole: &str) -> (String, Option<(u64, u64)>) {
 enum Place {
     File(PathBuf),
     Folder(PathBuf),
+    /// On another computer, where nobody looks before the person said yes.
+    Away,
     /// A device, a pipe or a socket, which could be read for ever.
     Other,
 }
@@ -114,6 +119,9 @@ fn look(cwd: &Path, home: Option<&Path>, mention: &Mention) -> Option<(Place, Op
         // Windows finds `a.rs` under the name `a.rs.` too, and the dot belongs to the sentence.
         if cfg!(windows) && path.file_name().is_some_and(|name| name.to_string_lossy().ends_with('.')) {
             return None;
+        }
+        if away(&path).is_some() {
+            return Some(Place::Away);
         }
         let meta = std::fs::metadata(&path).ok()?;
         Some(if meta.is_file() {
@@ -182,7 +190,7 @@ impl AgentHost {
             let place = spawn_blocking(move || look(&cwd, home.as_deref(), &mention)).await.ok().flatten();
             let parts = match place {
                 Some((Place::File(path), _)) => self.attach_read("file", &path, None, false).await,
-                Some((Place::Folder(_), _)) => Err(LATER.into()),
+                Some((Place::Folder(_) | Place::Away, _)) => Err(LATER.into()),
                 _ => Err("It isn't there.".into()),
             };
             attached.extend(parts.unwrap_or_else(|why| {
@@ -204,6 +212,7 @@ impl AgentHost {
         match place {
             Some((Place::File(path), lines)) => return self.attach_read("file", &path, lines, true).await,
             Some((Place::Folder(path), _)) => return self.attach_read("folder", &path, None, true).await,
+            Some((Place::Away, _)) => return Err(AWAY.into()),
             Some((Place::Other, _)) => return Err("It is a device, a pipe or a socket, not a file.".into()),
             None => {}
         }
@@ -319,7 +328,7 @@ mod tests {
                 Place::File(path) | Place::Folder(path) => {
                     (path.file_name().unwrap().to_string_lossy().into_owned(), lines)
                 }
-                Place::Other => panic!("none of these is a device"),
+                Place::Other | Place::Away => panic!("none of these is a device, and all are here"),
             })
         };
         assert_eq!(find("@a.rs#3-5"), Some(("a.rs".into(), Some((3, 5)))));
@@ -330,6 +339,14 @@ mod tests {
         assert!(is_probably_a_file(root, "nothing.rs") && !is_probably_a_file(root, "types/node"));
         assert!(!is_probably_a_file(root, "Injectable"));
         #[cfg(unix)]
-        assert!(matches!(look(root, None, &mentions("@/dev/zero")[0]), Some((Place::Other, _))));
+        for (name, is_away) in [("@/dev/zero", false), ("@/net/fileserver.invalid/x.md", true)] {
+            let found = look(root, None, &mentions(name)[0]);
+            let is_right = if is_away {
+                matches!(found, Some((Place::Away, _)))
+            } else {
+                matches!(found, Some((Place::Other, _)))
+            };
+            assert!(is_right, "{name}");
+        }
     }
 }

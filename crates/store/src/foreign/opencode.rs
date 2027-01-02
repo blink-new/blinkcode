@@ -12,7 +12,7 @@ use rusqlite::{Connection, OpenFlags, params};
 use serde_json::{Value, json};
 
 use super::{
-    Agent, ForeignSession, Stopped, belongs, newest, open,
+    Agent, ForeignSession, Stopped, Wanted, belongs, newest, open,
     story::{Step, Story, our_call, picture, stopped_by},
     text,
 };
@@ -22,7 +22,7 @@ const DATABASE: &str = "opencode.db";
 
 pub(super) fn sessions(
     home: &Path,
-    project: Option<&Path>,
+    project: Option<&Wanted>,
     limit: usize,
     scratch: Option<&Path>,
 ) -> Vec<ForeignSession> {
@@ -139,7 +139,7 @@ fn failed(path: &Path) -> impl Fn(rusqlite::Error) -> StoreError {
 
 fn in_database(
     path: &Path,
-    project: Option<&Path>,
+    project: Option<&Wanted>,
     limit: usize,
     scratch: Option<&Path>,
 ) -> Result<Vec<ForeignSession>> {
@@ -177,7 +177,7 @@ fn json_file(path: &Path) -> Option<Value> {
 }
 
 /// `storage/session/<project>/<id>.json`.
-fn in_files(home: &Path, project: Option<&Path>, limit: usize) -> Vec<ForeignSession> {
+fn in_files(home: &Path, project: Option<&Wanted>, limit: usize) -> Vec<ForeignSession> {
     let named = |name: &str| name.ends_with(".json");
     let files = newest(&home.join("storage/session"), 1, &named).into_iter();
     let read = files.filter_map(|(used_at, path)| {

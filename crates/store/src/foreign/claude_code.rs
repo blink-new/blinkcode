@@ -10,35 +10,40 @@ use blinkcode_protocol::{Part, Role, ToolContent, ToolResult};
 use serde_json::Value;
 
 use super::{
-    Agent, ForeignSession, MOST_FILES, Stopped, belongs, each_line, ends, newest, open,
+    Agent, ForeignSession, MOST_FILES, Stopped, Wanted, belongs, each_line, ends, newest, open,
     story::{Step, Story, our_call, stopped_by},
     text, time,
 };
 use crate::{Result, StoreError, fsio};
 
-pub(super) fn sessions(home: &Path, project: Option<&Path>, limit: usize) -> Vec<ForeignSession> {
-    // The folder is the path with everything but letters and digits replaced, so it says
-    // where to look, but not for sure: `a-b` and `a/b` are the same.
-    let folder = |path: &Path| {
-        path.to_string_lossy()
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-    };
-    let start = project.map(folder);
+pub(super) fn sessions(home: &Path, project: Option<&Wanted>, limit: usize) -> Vec<ForeignSession> {
     let named = |name: &str| name.ends_with(".jsonl") && !name.starts_with("agent-");
     newest(&home.join("projects"), 1, &named)
         .into_iter()
         .take(MOST_FILES)
         .filter(|(_, path)| {
-            let parent = path.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy();
-            // Very long names are cut, and end in something else.
-            start.as_ref().is_none_or(|start| parent.starts_with(start.get(..180).unwrap_or(start)))
+            let parent = path.parent().and_then(Path::file_name).unwrap_or_default();
+            project.is_none_or(|wanted| may_be_in(wanted, Path::new(parent)))
         })
         .filter_map(|(used_at, path)| describe(path, used_at))
         .filter(|session| belongs(session.cwd.as_deref(), project))
         .take(limit)
         .collect()
+}
+
+/// Claude Code names a folder after the path, with everything but letters and digits replaced. So the name says where to
+/// look, but not for sure: `a-b` and `a/b` are the same.
+fn may_be_in(wanted: &Wanted, name: &Path) -> bool {
+    let name_of = |path: &Path| {
+        let letters = path.to_string_lossy();
+        letters.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>()
+    };
+    let name = wanted.comparable(name);
+    wanted.forms.iter().any(|form| {
+        let start = name_of(form);
+        // Very long names are cut, and end in something else.
+        name.to_string_lossy().starts_with(start.get(..180).unwrap_or(&start))
+    })
 }
 
 fn describe(path: PathBuf, used_at: u64) -> Option<ForeignSession> {
@@ -101,13 +106,18 @@ pub(super) fn is_open(home: &Path, id: &str) -> Option<bool> {
 }
 
 /// After a crash the file stays, and the number may belong to another program by now. Linux
-/// tells when a process began, in the same clock that the file has.
+/// tells when a process began, in the same clock that the file has. It also keeps the number of one that has ended
+/// until its parent asks for it, and in a container often nobody does.
 fn is_same(process: i64, began: Option<&str>) -> bool {
-    let Some(began) = began.filter(|began| began.bytes().all(|b| b.is_ascii_digit())) else { return true };
     let Ok(stat) = std::fs::read_to_string(format!("/proc/{process}/stat")) else { return true };
     // The name of the program, in brackets, can have spaces in it.
-    let now = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19));
-    now.is_none_or(|now| now == began)
+    let Some((_, rest)) = stat.rsplit_once(')') else { return true };
+    let mut fields = rest.split_whitespace();
+    if fields.next().is_some_and(|state| matches!(state, "Z" | "X")) {
+        return false;
+    }
+    let Some(began) = began.filter(|began| began.bytes().all(|b| b.is_ascii_digit())) else { return true };
+    fields.nth(18).is_none_or(|now| now == began)
 }
 
 pub(super) fn read(path: &Path) -> Result<Story> {
@@ -344,5 +354,32 @@ fn add_system(story: &mut Story, at: u64, line: &Value) {
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On Windows a folder comes as somebody typed it. Each form of it finds what Claude Code wrote down, and elsewhere
+    /// two folders whose names differ only in their capital letters stay two.
+    #[test]
+    fn a_folder_is_found_in_each_form_of_its_name() {
+        let wanted = |any_case| {
+            let forms = ["c:/Homes/RUNNER~1/Orders", "C:/Homes/runneradmin/Orders"];
+            Wanted::of(forms.map(PathBuf::from), any_case)
+        };
+        for (cwd, name, fits) in [
+            ("C:/Homes/runneradmin/Orders", "C--Homes-runneradmin-Orders", true),
+            ("C:/Homes/RUNNER~1/Orders/src", "C--Homes-RUNNER-1-Orders-src", true),
+            ("c:/homes/Runneradmin/orders", "c--homes-Runneradmin-orders", true),
+            ("C:/Homes/runneradmin/Other", "C--Homes-runneradmin-Other", false),
+        ] {
+            let found = (wanted(true).has(Path::new(cwd)), may_be_in(&wanted(true), Path::new(name)));
+            assert_eq!(found, (fits, fits), "{cwd}");
+        }
+        let other = (Path::new("C:/Homes/runneradmin/orders"), Path::new("C--Homes-runneradmin-orders"));
+        assert!(!wanted(false).has(other.0) && !may_be_in(&wanted(false), other.1));
+        assert!(wanted(false).has(Path::new("C:/Homes/runneradmin/Orders")));
     }
 }

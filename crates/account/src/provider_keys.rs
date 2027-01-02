@@ -4,7 +4,7 @@ use std::{
     path::{Path, PathBuf},
     process::Stdio,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use blinkcode_api::{Start as _, output_of};
@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::{
     Environment, Keychain, SECRET_VARIABLES, SystemKeychain,
-    keychain::{ask, keep},
+    keychain::{NO_KEYCHAIN, ask, keep},
     long_secret::DAMAGED,
     profiles::{lock, save_private},
 };
@@ -54,6 +54,11 @@ pub enum ProviderKeySource {
 pub enum ProviderKeyError {
     #[error("No key for {provider}. Set {variable} or save a key with `blinkcode login {provider}`.")]
     Missing { provider: String, variable: String },
+    /// It may well hold the key.
+    #[error(
+        "The key for {provider} can't be read. System keychain unavailable: {why}. You can set {variable} instead."
+    )]
+    Unread { provider: String, variable: String, why: String },
     #[error("Environment variable {0} isn't set")]
     NoVariable(String),
     #[error("System keychain unavailable: {0}. Use an environment variable, a command or a private file.")]
@@ -67,6 +72,8 @@ pub enum ProviderKeyError {
     Held { provider: String, question: Box<HeldBack> },
     #[error("Couldn't use {}: {reason}", path.display())]
     File { path: PathBuf, reason: String },
+    #[error("{0} has moved to another address. Start Blink Code again to use it.")]
+    Moved(String),
     #[error("That's a Blink key. Blink Code never sends it to {0}.")]
     BlinkKey(String),
     #[error("\"{0}\" can't be the name of a provider. Use letters, digits, - and _.")]
@@ -97,7 +104,55 @@ impl ProviderKey {
     }
 }
 
+/// What the keychain and the file have said so far. One for the whole program, however many ask: on a Mac each question
+/// for a key can be a window.
+#[derive(Default)]
+pub struct Looked {
+    /// `None` until a list needs them.
+    names: tokio::sync::Mutex<Option<Names>>,
+    answers: Mutex<HashMap<String, Answer>>,
+    file: Mutex<Option<(Stamp, BTreeMap<String, String>)>>,
+}
+
+/// As the keychain gave them. The error counts for all names.
+type Names = Result<Option<Vec<String>>, String>;
+/// Held while the keychain is asked, so that nobody else asks the same.
+type Answer = Arc<tokio::sync::Mutex<Option<Result<Option<Secret>, String>>>>;
+/// Another program may have written the file since.
+type Stamp = (PathBuf, Option<(SystemTime, u64)>);
+
+impl Looked {
+    /// A list that was shown before is fetched again. Keys may have come and gone in other windows, and what was read
+    /// stays read.
+    pub async fn again(&self) {
+        *self.names.lock().await = None;
+    }
+
+    fn answer(&self, provider: &str) -> Answer {
+        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(answers.entry(provider.to_owned()).or_default())
+    }
+
+    async fn forget(&self, provider: &str) {
+        self.answers.lock().unwrap_or_else(PoisonError::into_inner).remove(provider);
+        *self.names.lock().await = None;
+        *self.file.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+/// What a key is wanted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wanted {
+    /// A request of the person's. One that wasn't there before may have been saved in another window.
+    Now,
+    /// A list of what there is. Whoever has no key isn't asked about.
+    ForList,
+}
+
 type Printed = Arc<tokio::sync::Mutex<Option<(Secret, Instant)>>>;
+
+/// Whether this provider is at this address now.
+type IsAt = dyn Fn(&str, &Url) -> bool + Send + Sync;
 
 /// Asks `config` for one start of a key command.
 type Clear = dyn Fn(&str) -> Result<Cleared, blinkcode_config::Refusal> + Send + Sync;
@@ -107,23 +162,49 @@ pub struct ProviderKeys {
     environment: Environment,
     keychain: Arc<dyn Keychain>,
     file: PathBuf,
+    is_at: Box<IsAt>,
     printed: Mutex<HashMap<String, Printed>>,
+    looked: Arc<Looked>,
+    wanted: Wanted,
     clear: Option<Box<Clear>>,
 }
 
 impl ProviderKeys {
     /// `file` is the private file for people who choose one, such as
     /// `~/.local/share/blinkcode/provider-keys.json`. Keep it where no command can read.
-    pub fn new(environment: Environment, file: impl Into<PathBuf>) -> Self {
-        Self::with_keychain(environment, file, Arc::new(SystemKeychain))
+    ///
+    /// `is_at` says whether a provider is at this address by the settings as they are now. It is asked after each look at
+    /// a saved key, because another window may have moved the provider and saved its new key a moment before.
+    pub fn new(
+        environment: Environment,
+        file: impl Into<PathBuf>,
+        is_at: impl Fn(&str, &Url) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Self::with_keychain(environment, file, Arc::new(SystemKeychain), is_at)
     }
 
     pub fn with_keychain(
         environment: Environment,
         file: impl Into<PathBuf>,
         keychain: Arc<dyn Keychain>,
+        is_at: impl Fn(&str, &Url) -> bool + Send + Sync + 'static,
     ) -> Self {
-        Self { environment, keychain, file: file.into(), printed: Mutex::default(), clear: None }
+        Self {
+            environment,
+            keychain,
+            file: file.into(),
+            is_at: Box::new(is_at),
+            printed: Mutex::default(),
+            looked: Arc::default(),
+            wanted: Wanted::Now,
+            clear: None,
+        }
+    }
+
+    /// Takes part in what others of this program have read already.
+    pub fn sharing(mut self, looked: &Arc<Looked>, wanted: Wanted) -> Self {
+        (self.looked, self.wanted) = (Arc::clone(looked), wanted);
+        self
     }
 
     /// Lets commands print keys. `clear` is `Config::clear_to_start` with the line, asked right
@@ -204,7 +285,17 @@ impl ProviderKeys {
                                 {
                                     return Err(ProviderKeyError::Keychain(trouble.unwrap_or_default()));
                                 }
-                                (None, None) => return Err(missing(provider, &variable)),
+                                (None, None) => {
+                                    return Err(match trouble {
+                                        // Most servers have none, and nobody misses it there.
+                                        Some(why) if why != NO_KEYCHAIN => ProviderKeyError::Unread {
+                                            provider: provider.into(),
+                                            variable,
+                                            why,
+                                        },
+                                        _ => missing(provider, &variable),
+                                    });
+                                }
                             };
                             note = trouble.map(|why| {
                                 format!("System keychain unavailable: {why}. Using {name} for {provider}.")
@@ -215,6 +306,10 @@ impl ProviderKeys {
                 }
             }
         };
+        // A saved key goes only to the address it was saved for. This is the one place that reads them.
+        if matches!(&*source, "keychain" | "file") && !(self.is_at)(provider, home) {
+            return Err(ProviderKeyError::Moved(provider.into()));
+        }
         if secret.expose().starts_with("blnk_") {
             return Err(ProviderKeyError::BlinkKey(home.host_str().unwrap_or(provider).to_owned()));
         }
@@ -222,13 +317,43 @@ impl ProviderKeys {
     }
 
     /// The provider refused this key. A command runs again at the next [`ProviderKeys::get`], once
-    /// for all agents that were refused. Nothing that is saved is ever deleted for a refusal.
+    /// for all agents that were refused, and what is saved is read again. Nothing that is saved is ever deleted for
+    /// a refusal.
     pub async fn refused(&self, provider: &str, key: &ProviderKey) {
         let slot = self.slot(provider);
         let mut kept = slot.lock().await;
         if kept.as_ref().is_some_and(|(secret, _)| *secret == key.secret) {
             *kept = None;
         }
+        drop(kept);
+        let answer = self.looked.answer(provider);
+        let mut answer = answer.lock().await;
+        // Whoever was refused with the one before finds the new one here.
+        if matches!(&*answer, Some(Ok(Some(secret))) if *secret == key.secret) {
+            *answer = None;
+        }
+    }
+
+    /// Which of these have a saved key, in the same order. No key is read for it, unless the system can't tell the
+    /// names alone.
+    pub async fn saved(&self, among: &[&str]) -> Vec<String> {
+        let mut saved = Vec::new();
+        for provider in among {
+            let has =
+                |names: Option<&Vec<String>>| names.map(|names| names.iter().any(|name| name == provider));
+            let in_keychain = match &*self.names().await {
+                Some(Ok(names)) => has(names.as_ref()),
+                _ => Some(false),
+            };
+            let is_saved = match in_keychain {
+                Some(is_there) => is_there,
+                None => matches!(self.in_keychain(provider).await, Ok(Some(_))),
+            };
+            if is_saved || matches!(self.in_file(provider), Ok(Some(_))) {
+                saved.push((*provider).to_owned());
+            }
+        }
+        saved
     }
 
     /// Saves a key in the system keychain and reads it back, because some keychains cut long ones.
@@ -245,7 +370,9 @@ impl ProviderKeys {
                 |why| why == DAMAGED,
             )
         });
-        if kept.await.map_err(ProviderKeyError::Keychain)? { Ok(()) } else { Err(ProviderKeyError::NotKept) }
+        let kept = kept.await;
+        self.looked.forget(provider).await;
+        if kept.map_err(ProviderKeyError::Keychain)? { Ok(()) } else { Err(ProviderKeyError::NotKept) }
     }
 
     /// Saves a key in the plain file, readable by this person only. Call it only after they chose it.
@@ -265,7 +392,9 @@ impl ProviderKeys {
             self.change_file(|keys| keys.remove(provider).is_some())?;
         }
         let account = provider.to_owned();
-        match ask(&self.keychain, WRITE_PATIENCE, move |keychain| keychain.delete(&account)).await {
+        let gone = ask(&self.keychain, WRITE_PATIENCE, move |keychain| keychain.delete(&account)).await;
+        self.looked.forget(provider).await;
+        match gone {
             // Who keeps keys in the file often has no keychain at all.
             Err(_) if was_in_file => Ok(()),
             result => result.map_err(ProviderKeyError::Keychain),
@@ -277,8 +406,41 @@ impl ProviderKeys {
     }
 
     async fn in_keychain(&self, provider: &str) -> Result<Option<Secret>, String> {
+        let is_for_list = self.wanted == Wanted::ForList;
+        if is_for_list {
+            match &*self.names().await {
+                Some(Ok(Some(names))) if !names.iter().any(|name| name == provider) => return Ok(None),
+                Some(Err(why)) => return Err(why.clone()),
+                _ => {}
+            }
+        }
+        let answer = self.looked.answer(provider);
+        let mut answer = answer.lock().await;
+        match &*answer {
+            Some(Ok(Some(secret))) => return Ok(Some(secret.clone())),
+            Some(Err(why)) if is_for_list => return Err(why.clone()),
+            // Where the system tells the names, this one has come since.
+            Some(Ok(None)) if is_for_list && !self.has_names().await => return Ok(None),
+            _ => {}
+        }
         let account = provider.to_owned();
-        ask(&self.keychain, READ_PATIENCE, move |keychain| keychain.read(&account)).await
+        let said = ask(&self.keychain, READ_PATIENCE, move |keychain| keychain.read(&account)).await;
+        *answer = Some(said.clone());
+        said
+    }
+
+    /// Asked for once, by whoever comes first.
+    async fn names(&self) -> tokio::sync::MutexGuard<'_, Option<Names>> {
+        let mut names = self.looked.names.lock().await;
+        if names.is_none() {
+            *names = Some(ask(&self.keychain, READ_PATIENCE, |keychain| keychain.names()).await);
+        }
+        names
+    }
+
+    /// The system can tell the names alone.
+    async fn has_names(&self) -> bool {
+        matches!(&*self.names().await, Some(Ok(Some(_))))
     }
 
     fn slot(&self, provider: &str) -> Printed {
@@ -321,7 +483,14 @@ impl ProviderKeys {
     }
 
     fn in_file(&self, provider: &str) -> Result<Option<Secret>, ProviderKeyError> {
-        Ok(read_file(&self.file)?.remove(provider).filter(|key| !key.is_empty()).map(Secret::new))
+        let about = fs::metadata(&self.file).ok();
+        let stamp = (self.file.clone(), about.and_then(|about| Some((about.modified().ok()?, about.len()))));
+        let mut read = self.looked.file.lock().unwrap_or_else(PoisonError::into_inner);
+        if read.as_ref().is_none_or(|(before, _)| *before != stamp) {
+            *read = Some((stamp, read_file(&self.file)?));
+        }
+        let key = read.as_ref().and_then(|(_, keys)| keys.get(provider));
+        Ok(key.filter(|key| !key.is_empty()).map(Secret::new))
     }
 
     fn change_file(

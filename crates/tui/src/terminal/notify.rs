@@ -1,6 +1,6 @@
 //! Telling a person who looks at another window that something waits for them.
 
-use crate::app::Attention;
+use crate::{app::Attention, text};
 
 /// The way this terminal shows a notice, or a bell, which every terminal knows.
 pub fn notice(text: &str, how: Attention, variable: &dyn Fn(&str) -> String) -> Vec<u8> {
@@ -37,10 +37,7 @@ pub fn title(text: &str) -> Vec<u8> {
 
 /// Names of folders and sessions may hold anything, also codes.
 fn plain(text: &str, most: usize) -> String {
-    text.chars()
-        .filter(|letter| !letter.is_control() && !('\u{202a}'..='\u{202e}').contains(letter))
-        .take(most)
-        .collect()
+    text.chars().filter(|letter| !text::is_order(*letter)).take(most).collect()
 }
 
 #[cfg(test)]

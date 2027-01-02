@@ -1534,7 +1534,8 @@ fn the_strictest_reason_says_who_may_answer() {
             assert!(reason.contains(told), "{mode:?} {line}: {reason}");
         }
     }
-    // Two files that say who decides differently, in one command.
+    // Two files that say who decides differently, in one command. Such a link is a question of its own.
+    std::fs::remove_file(world.root.join("here")).unwrap();
     let world_open = world.engine(RuleSet::new(), false);
     let got = world.run(&world_open, AcceptEdits, "cp README.md .git/hooks/pre-commit");
     assert_eq!((got.action, got.answered_by), (Ask, AnsweredBy::Hook), "{}", got.reason);

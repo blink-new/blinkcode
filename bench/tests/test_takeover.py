@@ -1,4 +1,4 @@
-"""Claude Code, Codex and OpenCode, their real releases, stop halfway. Blink Code goes on in the folder.
+"""Claude Code, Codex and OpenCode, their real releases, stop halfway. Blink Code opens what they left.
 
 uv run pytest -m real
 """
@@ -21,7 +21,7 @@ from blinkcode_bench.speed import run
 from blinkcode_bench.speed.screen import Replay
 
 TASK = "The function total in prices.py is wrong: discount is a percentage. Make test_prices.py pass."
-GOES_ON = "Go on with this task"
+GOES_ON = "Go on with this task and finish it"
 LAST_WORDS = "TAKEN-OVER-AND-DONE"
 FILES = {
     "prices.py": "def total(prices, discount):\n    return sum(prices) - discount\n",
@@ -103,7 +103,7 @@ def job_of(program: run.Program, ours: run.Program, url: str) -> tuple[dict, dic
         "ours": ["/opt/blinkcode", *(fill(word) for word in ours.args)],
         "ours_env": {**common, **ours.env},
         "cwd": run.PROJECT, "uid": 4242, "server": url, "prompt": TASK, "start_limit": 30,
-        "files": FILES, "goes_on": GOES_ON,
+        "files": FILES, "goes_on": GOES_ON, "from": program.key,
     }  # fmt: skip
     files = {name: fill(text) for name, text in {**ours.files, **program.files}.items()}
     if settings := files.get(".claude/settings.json"):
@@ -172,8 +172,8 @@ def what_happened(result: dict, records: list[dict]) -> str:
 @pytest.mark.real
 @pytest.mark.parametrize("name", ["claude-code", "codex", "opencode"])
 def test_a_job_that_another_program_left_is_finished(name, monkeypatch):
-    """F-0519, F-0520: files that its real release wrote. One Enter, nothing sent before it, and none
-    of its files changed."""
+    """F-0519, F-0520: files that its real release wrote. It opens by its ID, nothing is sent before the
+    first prompt, and none of its files changed."""
     monkeypatch.setattr(model_server, "play", play)
     programs = run.programs()
     program, ours = programs[name], programs["blinkcode"]
@@ -189,9 +189,8 @@ def test_a_job_that_another_program_left_is_finished(name, monkeypatch):
     asked = [
         record for record in records if record.get("method") == "POST" and record["at"] > result["began_at"]
     ]
-    assert asked and all(record["at"] >= result["entered_at"] for record in asked), "sent before the yes"
+    assert asked and all(record["at"] >= result["entered_at"] for record in asked), "sent before the prompt"
     first = json.dumps(asked[0]["body"])
     assert TASK in first and "python3 test_prices.py" in first, first[:2000]
-    card = result["ours"].screen_at(int(result["entered_at"] * 1e9))
-    assert program.label.removesuffix(" CLI") in card and "stopped here" in card, card
-    assert "usage limit" in card.lower(), card
+    opened = result["ours"].screen_at(int(result["entered_at"] * 1e9))
+    assert f"From {program.label.removesuffix(' CLI')}" in opened and "Nothing was sent" in opened, opened

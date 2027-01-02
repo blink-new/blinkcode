@@ -85,6 +85,11 @@ impl Trust {
         }
     }
 
+    /// Whether the person said yes to this folder. Before that nothing in it leads anybody to another computer.
+    pub fn has_a_yes(&self) -> bool {
+        self.trusted
+    }
+
     /// Whether something about this folder is written down.
     pub fn is_kept(&self) -> bool {
         self.trusted || !self.approved.is_empty() || !self.files.is_empty()

@@ -9,7 +9,7 @@ use std::{
 };
 
 use blinkcode_engine::{Does, Lending, Loan, PermissionCheck, Permissions, Verdict};
-use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
+use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum, away};
 
 use super::Ground;
 
@@ -109,6 +109,10 @@ impl MainFolder {
 
 /// The part of a path that exists, with its links followed.
 fn real_part(path: &Path) -> Option<PathBuf> {
+    // No main folder lies where nobody may look.
+    if away(path).is_some() {
+        return None;
+    }
     path.ancestors().find(|part| part.symlink_metadata().is_ok())?.canonicalize().ok()
 }
 

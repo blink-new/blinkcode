@@ -24,6 +24,7 @@ use crate::{
     areas::Hit,
     connect::{Connect, Page, Picked},
     input::{Code, Input, Key, MouseKind},
+    text,
     theme::Wish,
 };
 
@@ -315,7 +316,7 @@ impl Hall {
 
     fn say(&self, words: &str) -> io::Result<()> {
         // Raw mode moves down without going back to the left.
-        system::write_all(format!("{}\r\n", words.replace('\n', "\r\n")).as_bytes())
+        system::write_all(format!("{}\r\n", text::prose(words).replace('\n', "\r\n")).as_bytes())
     }
 
     fn draw(&mut self) -> io::Result<()> {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use blinkcode_testkit::{FakeModel, Reply};
 use serde_json::{Value, json};
-use support::*;
+use support::{person::*, *};
 
 /// Longer than any test.
 const NEVER: std::time::Duration = std::time::Duration::from_secs(3_600);
@@ -88,6 +88,23 @@ async fn the_answer_goes_to_stdout_and_everything_else_to_stderr() {
     assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "It says one.\n"));
     for said in ["modle", "Trying again", "Read"] {
         assert!(ended.stderr.contains(said), "{said}: {}", ended.stderr);
+    }
+}
+
+/// F-0033: a terminal shows an answer as text, whatever script it is in, and a pipe gets every letter as it came.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_is_whole_in_a_terminal_and_in_a_pipe() {
+    let answer = "one\rtwo\tthree\nمرحبا 漢字 👩‍👩‍👧 é";
+    let stage = Stage::new([Reply::text(answer), Reply::text(answer)]).await;
+    assert_eq!(stage.run(&["-p", "go"]).await.stdout, format!("{answer}\n"));
+    let mut terminal = open(&stage, &["-p", "go"], &[]);
+    terminal.wait_for("two     three").unwrap();
+    assert_eq!(terminal.wait_for_exit().unwrap(), 0);
+    assert!(terminal.screen().contains("one"), "{}", terminal.screen());
+    #[cfg(unix)]
+    {
+        let all = String::from_utf8(terminal.raw_output()).unwrap();
+        assert!(all.contains("one\r\ntwo\tthree\r\nمرحبا 漢字 👩‍👩‍👧 é\r\n"), "{all:?}");
     }
 }
 

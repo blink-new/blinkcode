@@ -98,7 +98,7 @@ pub use servers::{
     MoreServers, OtherServer, Server, ServerOrder, ServerState, ServerTool, counted as servers_counted,
 };
 pub use terminal::{
-    AGAIN, Door, Ended, Entrance, Host, Inbox, Sessions, Setup, end_by, end_now, run, window,
+    AGAIN, Door, Ended, Entrance, Host, Inbox, LookedAt, Looks, Sessions, Setup, end_by, end_now, run, window,
 };
 pub use text::{exact, prose};
 pub use theme::{Depth, Ground, Rgb, Theme};

@@ -10,12 +10,13 @@ use blinkcode_config::Paths;
 use blinkcode_store::{
     ExportFormat, ExportOptions, ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary,
     Store, StoreError,
+    foreign::{Agent, ForeignSession, Homes},
 };
 use blinkcode_tui::{AGAIN, SessionReply, SessionWish};
-use clap::builder::TypedValueParser;
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use serde_json::{Value, json};
 
-use crate::{exit::Exit, out};
+use crate::{elsewhere, exit::Exit, out};
 
 #[derive(Debug, clap::Args)]
 pub struct Arguments {
@@ -38,6 +39,9 @@ enum What {
         /// The deleted ones that can still be brought back
         #[arg(long, conflicts_with = "archived")]
         deleted: bool,
+        /// Those of another program. `blinkcode --resume` opens one by its id or its title
+        #[arg(long, value_name = "PROGRAM", value_parser = a_program(), conflicts_with_all = ["archived", "deleted"])]
+        from: Option<Agent>,
         /// So many at most
         #[arg(long, default_value_t = 50, value_parser = at_least_one())]
         limit: usize,
@@ -113,7 +117,10 @@ pub fn open() -> Result<(Store, PathBuf), Failure> {
 
 fn act(what: What, store: &Store, here: &Path) -> Result<Exit, Failure> {
     match what {
-        What::List { words, all, archived, deleted, limit, json } => {
+        What::List { words, all, from: Some(agent), limit, json, .. } => {
+            show_theirs(agent, (!all).then_some(here), &words.join(" "), limit, json);
+        }
+        What::List { words, all, archived, deleted, from: None, limit, json } => {
             let project = if all { None } else { Some(store.project(here).map_err(failed)?.id) };
             if all || !words.is_empty() {
                 // Also those whose program was killed. The list of one folder looks for them itself.
@@ -222,6 +229,55 @@ pub fn at_least_one() -> impl TypedValueParser<Value = usize> {
     clap::value_parser!(u32).range(1..).map(|limit| limit as usize)
 }
 
+/// For `--from`, by the names that stand in front of an ID.
+fn a_program() -> impl TypedValueParser<Value = Agent> {
+    let name = |one: Agent| match one {
+        // As its makers write it.
+        Agent::OpenCode => PossibleValue::new(one.id()).alias("opencode"),
+        one => PossibleValue::new(one.id()),
+    };
+    let names = Agent::ALL.map(name);
+    PossibleValuesParser::new(names).try_map(|name| elsewhere::program(&name).ok_or("no such program"))
+}
+
+/// The conversations of one other program, by their titles. One that is open over there isn't offered.
+fn show_theirs(agent: Agent, folder: Option<&Path>, words: &str, limit: usize, as_json: bool) {
+    let words = words.to_lowercase();
+    let fits = |one: &ForeignSession| {
+        let title = elsewhere::title(one).to_lowercase();
+        words.split_whitespace().all(|word| title.contains(word))
+    };
+    let homes = Homes::of_this_person();
+    let is_free = |one: &ForeignSession| !homes.is_being_written(one);
+    let mut all = elsewhere::of(agent, folder).into_iter().filter(|one| fits(one) && is_free(one));
+    let list: Vec<ForeignSession> = all.by_ref().take(limit).collect();
+    let has_more = all.next().is_some();
+    if as_json {
+        let in_json = |one: &ForeignSession| {
+            let title = elsewhere::title(one);
+            json!({ "id": one.key(), "title": title, "folder": one.cwd, "used_at": one.used_at })
+        };
+        let list: Vec<Value> = list.iter().map(in_json).collect();
+        return out::line(&json!({ "sessions": list, "more": has_more }).to_string());
+    }
+    let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
+    for one in &list {
+        let ago = crate::interactive::ago(now.saturating_sub(one.used_at));
+        out::line(&format!("{}  {:<14}  {}", one.key(), ago, elsewhere::title(one)));
+    }
+    if has_more {
+        say_there_are_more(list.len());
+    }
+    match list.first() {
+        Some(one) => out::note(&format!("To open one: blinkcode --resume {}", one.key())),
+        None => {
+            let what = if words.is_empty() { "" } else { " with these words in its title" };
+            let more = if folder.is_some() { " here. --all looks in every folder" } else { "" };
+            out::note(&format!("No conversation from {agent}{what}{more}."));
+        }
+    }
+}
+
 /// Nobody takes the beginning of a list for all of it.
 pub fn say_there_are_more(limit: usize) {
     out::note(&format!(
@@ -296,6 +352,18 @@ pub fn find(store: &Store, text: &str, here: &Path) -> Result<SessionId, Failure
     }
 }
 
+/// The same for whoever wants to open it, and for nobody else: one of another program becomes one of ours then. Ours go
+/// first.
+pub fn find_to_open(store: &Store, text: &str, here: &Path) -> Result<SessionId, Failure> {
+    let ours = find(store, text, here);
+    let Err((Exit::Usage, why)) = &ours else { return ours };
+    // Several of ours fit, and that is what the person hears.
+    if why.contains('\n') {
+        return ours;
+    }
+    elsewhere::bring_in(store, text, here).map_err(|why| (Exit::Usage, why))?.map_or(ours, Ok)
+}
+
 /// Said where a list isn't whole.
 const SOME_UNREAD: &str = "Some sessions can't be read right now. Try again in a moment.";
 
@@ -339,10 +407,11 @@ pub fn has_none(here: &Path) -> bool {
     })
 }
 
-/// Before the screen opens: without this session it is of no use to anybody.
-pub fn look_for(text: &str, here: &Path) -> Result<(), String> {
-    let found = open().and_then(|(store, _)| find(&store, text, here));
-    found.map(drop).map_err(|(_, why)| match why.contains('\n') {
+/// Before the screen opens: without this session it is of no use to anybody. Whoever opens it after this does so by the
+/// ID that comes back.
+pub fn look_for(text: &str, here: &Path) -> Result<SessionId, String> {
+    let found = open().and_then(|(store, _)| find_to_open(&store, text, here));
+    found.map_err(|(_, why)| match why.contains('\n') {
         true => why,
         false => format!("{why}. Run `blinkcode` to start a new session."),
     })
@@ -368,10 +437,11 @@ pub fn fulfil(wish: &SessionWish, session: Option<&str>, here: &Path) -> Result<
     };
     match wish {
         SessionWish::Open(text) => {
-            let id = find(&store, text, here).map_err(words).map_err(|why| match why.contains('\n') {
-                true => why,
-                false => format!("{why}. /resume and a space lists them"),
-            })?;
+            let id =
+                find_to_open(&store, text, here).map_err(words).map_err(|why| match why.contains('\n') {
+                    true => why,
+                    false => format!("{why}. /resume and a space lists them"),
+                })?;
             if session == Some(id.to_string().as_str()) {
                 return Err("That is this session".into());
             }

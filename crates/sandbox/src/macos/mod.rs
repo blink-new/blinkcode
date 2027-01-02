@@ -14,6 +14,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_protocol::OTHER_COMPUTERS;
 use patterns::{exactly, itself};
 use tokio::net::TcpSocket;
 
@@ -160,7 +161,8 @@ pub async fn launch(confined: &mut Confined<'_>) -> Result<(Launch, Setup), Stri
         lookup: &Lookup::default(),
     })?;
     let mut policy = Policy::default();
-    policy.folders(&plan, &homes().iter().map(|home| real(home)).collect());
+    let homes = homes().iter().map(|home| real(home)).collect();
+    policy.folders(&plan, &homes, &OTHER_COMPUTERS.map(|folder| real(Path::new(folder))));
     policy.sockets(confined);
     if let Some(terminal) = confined.terminal {
         let name = crate::spawn::name_of_terminal(terminal).map_err(|error| error.to_string())?;
@@ -224,10 +226,14 @@ impl Policy {
         format!("(param \"{name}\")")
     }
 
-    fn folders(&mut self, plan: &Plan, homes: &BTreeSet<PathBuf>) {
+    /// `mounting`: where the system mounts another computer as soon as somebody looks up its name.
+    fn folders(&mut self, plan: &Plan, homes: &BTreeSet<PathBuf>, mounting: &[PathBuf]) {
         let mut hidden = Vec::new();
         for (path, rule) in &plan.rules {
             if *rule == Rule::Hidden {
+                if mounting.contains(path) {
+                    self.look_up(false, &[], path);
+                }
                 hidden.push(path.as_path());
                 continue;
             }
@@ -239,6 +245,10 @@ impl Policy {
             for folder in way {
                 let folder = self.path(folder);
                 let _ = writeln!(self.rules, "(allow file-read-metadata (literal {folder}))");
+            }
+            if mounting.iter().any(|folder| path.starts_with(folder)) {
+                let way: Vec<&Path> = path.ancestors().skip(1).collect();
+                self.look_up(true, &way, path);
             }
             let name = self.path(path);
             let _ = match rule {
@@ -271,6 +281,18 @@ impl Policy {
             let name = self.path(path);
             let _ = writeln!(self.rules, "(allow file-write* (subpath {name}))");
         }
+    }
+
+    /// Whether a name below this folder may be looked up. The other rules only count when that is done, and by then the
+    /// system has been at the other computer. A macOS that doesn't know the word leaves the rule out.
+    fn look_up(&mut self, may: bool, way: &[&Path], path: &Path) {
+        let (what, below) = if may { ("allow", "(/|$)") } else { ("deny", "/") };
+        let way: String = way.iter().map(|folder| format!(" (literal {})", self.path(folder))).collect();
+        let path = exactly(&path.to_string_lossy());
+        let _ = writeln!(
+            self.rules,
+            "(when (defined? 'file-test-existence) ({what} file-test-existence{way} (regex #\"^{path}{below}\")))"
+        );
     }
 
     /// A hundred paths in a few patterns take a tenth of the time of a hundred rules.
@@ -431,7 +453,7 @@ mod tests {
         let mut policy = Policy::default();
         let mut plan = Plan { rules: hidden.clone(), ..Plan::default() };
         plan.rules.sort();
-        policy.folders(&plan, &homes);
+        policy.folders(&plan, &homes, &[]);
         let done = std::process::Command::new(SANDBOX_EXEC)
             .args(["-p".into(), format!("(version 1)\n(allow default)\n{}", policy.rules)])
             .args(policy.values)

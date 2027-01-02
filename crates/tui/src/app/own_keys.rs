@@ -22,6 +22,8 @@ pub(super) struct Running {
     /// When it last printed something.
     pub heard: u64,
     pub is_stopping: bool,
+    /// It ran when the person chose another session, and may be stopped for that.
+    pub is_left: bool,
 }
 
 /// Tab was pressed, and the files are being looked for.
@@ -109,7 +111,7 @@ impl App {
         self.own_count = self.own_count.max(number.unwrap_or(0));
         let now = self.now;
         self.transcript_of(None).own_started(&id, &command, now);
-        self.own.push(Running { id, command, since: now, heard: now, is_stopping: false });
+        self.own.push(Running { id, command, since: now, heard: now, is_stopping: false, is_left: false });
     }
 
     pub(super) fn own_finished(

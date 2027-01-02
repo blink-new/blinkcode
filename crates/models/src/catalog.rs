@@ -17,6 +17,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::{Prices, json::Read, price::Rates, price::Tier};
 
@@ -299,6 +300,8 @@ struct Inner {
     /// Which of those the list is from. Held until the list is on disk and in use, so that two answers never
     /// mix.
     answered: Mutex<u64>,
+    /// Somebody waits for a newer list.
+    news: watch::Sender<()>,
 }
 
 /// One question to the provider for its list, from [`Catalog::ask`].
@@ -318,6 +321,7 @@ impl Catalog {
             loaded: OnceLock::new(),
             asked: AtomicU64::default(),
             answered: Mutex::default(),
+            news: watch::Sender::default(),
         }))
     }
 
@@ -384,6 +388,11 @@ impl Catalog {
         Some(Duration::from_secs(seconds(SystemTime::now()).saturating_sub(fetched)))
     }
 
+    /// Tells of each new list of the provider, so that nobody has to look again and again.
+    pub fn news(&self) -> watch::Receiver<()> {
+        self.0.news.subscribe()
+    }
+
     /// Call it before `GET /models` goes out.
     pub fn ask(&self) -> Asked {
         Asked(self.0.asked.fetch_add(1, Ordering::SeqCst) + 1)
@@ -409,6 +418,8 @@ impl Catalog {
         state.fetched = Some(file.fetched);
         // The provider's list is the whole truth: a model that left it is gone.
         state.listed = index(file.models);
+        drop(state);
+        self.0.news.send_replace(());
         saved.map(|()| count).map_err(CatalogError::NotSaved)
     }
 

@@ -64,7 +64,7 @@ impl SecretField {
 
 fn above(text: &str) {
     // Raw mode moves down without going back to the left.
-    let _ = write!(io::stderr(), "\r\x1b[K{}\r\n", text.replace('\n', "\r\n"));
+    let _ = write!(io::stderr(), "\r\x1b[K{}\r\n", blinkcode_tui::prose(text).replace('\n', "\r\n"));
 }
 
 impl Drop for SecretField {

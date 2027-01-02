@@ -346,7 +346,7 @@ fn hosts(part: &Judged, folder: Option<&Path>, places: &Places) -> Vec<Name> {
             for text in arguments.iter().filter(|text| !text.contains("://")) {
                 let host = host(&format!("x://{text}")).unwrap_or_default();
                 let looks_like_one = host.contains('.') || host == "localhost";
-                if looks_like_one && !folder.is_some_and(|folder| folder.join(text).exists()) {
+                if looks_like_one && !folder.is_some_and(|folder| paths::exists(&folder.join(text))) {
                     add(host, true);
                 }
             }
@@ -404,7 +404,7 @@ pub(crate) fn list_of(program: &str, folder: &Path) -> Option<PathBuf> {
         "just" => &["justfile", "Justfile", ".justfile"],
         _ => return None,
     };
-    names.iter().map(|name| folder.join(name)).find(|path| path.is_file())
+    names.iter().map(|name| folder.join(name)).find(|path| paths::is_file(path))
 }
 
 fn scripts(part: &Judged, folder: &Path) -> Vec<Script> {
@@ -413,7 +413,7 @@ fn scripts(part: &Judged, folder: &Path) -> Vec<Script> {
         let path = paths::real(&path);
         Script { hash: hash(&path), path: shown(&path) }
     };
-    let there = |text: &str| paths::join(folder, text).filter(|path| path.is_file());
+    let there = |text: &str| paths::join(folder, text).filter(|path| paths::is_file(path));
     let base = program.rsplit('/').next().unwrap_or(program);
     let mut found = Vec::new();
     if runs_a_file(base) {
@@ -441,7 +441,7 @@ fn hash(path: &Path) -> Option<String> {
 
 /// What is in a script, unless it is too large or can't be read.
 pub(crate) fn content(path: &Path) -> Option<Vec<u8>> {
-    let is_small = path.metadata().is_ok_and(|about| about.is_file() && about.len() <= LARGEST_SCRIPT);
+    let is_small = paths::about(path).is_some_and(|about| about.is_file() && about.len() <= LARGEST_SCRIPT);
     is_small.then(|| std::fs::read(path).ok()).flatten()
 }
 

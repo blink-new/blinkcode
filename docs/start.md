@@ -31,7 +31,7 @@ More about them: [models.md](models.md).
 ## What works today
 
 - Sessions in the terminal, another model or provider in the middle of one with `/model`, and single runs for scripts with `blinkcode -p "…"`.
-- **Going on where another agent stopped.** When Claude Code, Codex or OpenCode stopped halfway in a folder, `blinkcode` offers to continue there. You can read what would be sent first.
+- **Conversations from other agents.** `blinkcode sessions list --from claude-code` shows those of Claude Code in this folder, also from `codex` and `opencode`. `blinkcode --resume` opens one by its id or its title. Nothing is sent until you write something, and the original stays as it is. A plain `blinkcode` is always a new chat.
 - **Undo that you can test.** `blinkcode dare` makes a copy of your project, lets you destroy it, brings it back and compares every file.
 - Reading, searching and editing files. `/diff` shows what changed, and `/undo` takes back a turn, also what its commands changed in the project.
 - Commands in a sandbox that the system enforces, on macOS and Linux. They write only in the project and in temporary folders, can't read your keys, and have no network. One that needs more asks you first. [What it covers, and what not](sandbox.md).

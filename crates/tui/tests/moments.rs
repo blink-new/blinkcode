@@ -272,7 +272,8 @@ fn commands_during_a_turn_are_never_messages() {
         ("/model a/other", Some(Command::SetModel { model: "a/other".into() })),
         ("/mode plan", Some(Command::SetPermissionMode { mode: PermissionMode::Plan })),
         ("/usage", None),
-        ("/clear", None),
+        // Who wants a new chat doesn't wait for this answer. It is stopped, and then the new one opens.
+        ("/clear", Some(Command::Interrupt)),
         ("/exit", None),
     ] {
         let mut person = working();

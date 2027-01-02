@@ -42,7 +42,9 @@ pub use hosts::Hosts;
 pub use key::{KeyKind, PastedKeyProblem, clean_pasted_key};
 pub use keychain::{Keychain, SystemKeychain};
 pub use profiles::{Profile, Profiles};
-pub use provider_keys::{ProviderKey, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
+pub use provider_keys::{
+    Looked, ProviderKey, ProviderKeyError, ProviderKeySource, ProviderKeys, Wanted, usual_variable,
+};
 pub use secret_place::{Kept, NotKept, SecretPlace, Vault, VaultError};
 pub use service::Account;
 pub use sign_in::{KeyLife, PasteError, PasteField, Place, SignIn, SignInError, SignInKind, SignedIn};

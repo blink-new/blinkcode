@@ -4,6 +4,10 @@
 //! finished block is laid out once per width, and only the last, open one is read again
 //! when more text arrives.
 
+// A mistake here would end the program with each answer that has it, and each time the session is opened again. So no
+// place in a text is taken without asking: [`part`] has nothing where there is none.
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use pulldown_cmark::{Alignment, CodeBlockKind, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
@@ -12,7 +16,7 @@ use crate::{
     code::{self, Language, Open},
     look::{frame, signs},
     style::{FAINT, Ink, Paper, SOFT, Style, TEXT, WARN},
-    text::{self, Line, wrap},
+    text::{self, Line, part, wrap},
 };
 
 const OPTIONS: Options =
@@ -150,7 +154,7 @@ impl Document {
         if columns.is_some() {
             // The first time only to see how wide they are.
             for block in &self.blocks {
-                let source = text::prose(&self.source[block.source.clone()]);
+                let source = text::prose(part(&self.source, block.source.clone()));
                 render(&source, width, &self.links, columns.as_mut(), &mut Vec::new());
             }
         }
@@ -166,7 +170,7 @@ impl Document {
             if block.gap {
                 rows.push(Line::default());
             }
-            let source = text::prose(&self.source[block.source.clone()]);
+            let source = text::prose(part(&self.source, block.source.clone()));
             let is_open = !self.finished && index + 1 == count;
             let source = if is_open { close_marks(&source) } else { source.into_owned() };
             render(&source, width, &self.links, columns.as_mut(), &mut rows);
@@ -184,20 +188,21 @@ impl Document {
         self.collect_links();
         let complete = self.source.rfind('\n').map_or(0, |at| at + 1);
         if complete > self.sealed {
-            let mut found = find_blocks(&self.source[self.sealed..complete]);
+            let mut found = find_blocks(part(&self.source, self.sealed..complete));
             if let Some((last, _)) = found.pop() {
                 let base = self.sealed;
                 self.add(base, found);
                 self.sealed = base + last.start;
             }
         }
-        let mut open = find_blocks(&self.source[self.sealed..]);
+        let mut open = find_blocks(part(&self.source, self.sealed..));
         while let [.., (last, Kind::Text)] = open.as_slice()
             && last.len() > MAX_PARAGRAPH
         {
             let start = self.sealed + last.start;
             let Some(space) =
-                self.source[start..start + floor(&self.source[start..], MAX_PARAGRAPH / 2)].rfind(' ')
+                part(part(&self.source, start..), ..floor(part(&self.source, start..), MAX_PARAGRAPH / 2))
+                    .rfind(' ')
             else {
                 break;
             };
@@ -219,8 +224,8 @@ impl Document {
             return;
         };
         let start = block.source.start;
-        let Some(line_end) = self.source[start..].find('\n').map(|at| start + at) else { return };
-        let line = &self.source[start..line_end];
+        let Some(line_end) = part(&self.source, start..).find('\n').map(|at| start + at) else { return };
+        let line = part(&self.source, start..line_end);
         let (indent, text) = (line.len() - line.trim_start_matches(' ').len(), line.trim_start_matches(' '));
         let mark = text.bytes().next().unwrap_or(0);
         let length = text.bytes().take_while(|byte| *byte == mark).count();
@@ -232,7 +237,7 @@ impl Document {
             mark,
             length,
             indent,
-            language: Language::named(text[length..].trim()),
+            language: Language::named(part(text, length..).trim()),
             looked: after,
             drawn: after,
             width: 0,
@@ -250,11 +255,11 @@ impl Document {
         let ends = |line: &str| {
             let text = line.trim_start_matches(' ');
             let count = text.bytes().take_while(|byte| *byte == fence.mark).count();
-            line.len() - text.len() <= 3 && count >= fence.length && text[count..].trim().is_empty()
+            line.len() - text.len() <= 3 && count >= fence.length && part(text, count..).trim().is_empty()
         };
-        while let Some(length) = self.source[fence.looked..].find('\n') {
+        while let Some(length) = part(&self.source, fence.looked..).find('\n') {
             let line = fence.looked..fence.looked + length;
-            if ends(&self.source[line.clone()]) {
+            if ends(part(&self.source, line.clone())) {
                 block.source.end = line.end;
                 // Laid out once more as a finished block, together with what follows.
                 (block.rows, self.fence) = (None, None);
@@ -286,7 +291,7 @@ impl Document {
 
     fn last_needs_gap(&self, next: &Range<usize>) -> bool {
         self.blocks.last().is_some_and(|last| {
-            let text = &self.source[last.source.clone()];
+            let text = part(&self.source, last.source.clone());
             next.start > last.source.start && (text.starts_with(['#', '|']) || text.starts_with("```"))
         })
     }
@@ -294,7 +299,7 @@ impl Document {
     /// `[label]: address` lines, which may come long after the text that uses them.
     fn collect_links(&mut self) {
         let mut changed = false;
-        for line in self.source[self.sealed..].lines() {
+        for line in part(&self.source, self.sealed..).lines() {
             if let Some((label, address)) = line.strip_prefix('[').and_then(|line| line.split_once("]: "))
                 && !label.starts_with('^')
                 && let Some(address) = address.split_whitespace().next()
@@ -305,7 +310,7 @@ impl Document {
         }
         if changed {
             for block in
-                self.blocks.iter_mut().filter(|block| self.source[block.source.clone()].contains("]["))
+                self.blocks.iter_mut().filter(|block| part(&self.source, block.source.clone()).contains("]["))
             {
                 block.rows = None;
             }
@@ -319,7 +324,7 @@ impl Fence {
         let mut rows = block.rows.take().map(|(_, rows)| rows).unwrap_or_default();
         if self.width != width {
             let start = block.source.start;
-            self.drawn = start + source[start..].find('\n').map_or(0, |at| at + 1);
+            self.drawn = start + part(source, start..).find('\n').map_or(0, |at| at + 1);
             (self.width, self.open) = (width, Open::default());
             rows.clear();
             if block.gap {
@@ -328,14 +333,14 @@ impl Fence {
             self.rows = rows.len();
         }
         rows.truncate(self.rows);
-        while let Some(length) = source[self.drawn..].find('\n') {
-            let line = &source[self.drawn..self.drawn + length];
+        while let Some(length) = part(source, self.drawn..).find('\n') {
+            let line = part(source, self.drawn..self.drawn + length);
             let line = strip(line, self.indent);
             code_row(self.language, &mut self.open, line, width, &mut rows);
             self.drawn += length + 1;
         }
         self.rows = rows.len();
-        let rest = &source[self.drawn..];
+        let rest = part(source, self.drawn..);
         let may_be_the_end = rest.trim().bytes().all(|byte| byte == self.mark);
         if !may_be_the_end {
             let mut open = self.open;
@@ -347,7 +352,7 @@ impl Fence {
 
 /// Code in an indented block loses the spaces that the fence has too.
 fn strip(line: &str, indent: usize) -> &str {
-    &line[line.bytes().take(indent).take_while(|byte| *byte == b' ').count()..]
+    part(line, line.bytes().take(indent).take_while(|byte| *byte == b' ').count()..)
 }
 
 fn code_row(
@@ -415,8 +420,8 @@ fn find_blocks(source: &str) -> Vec<(Range<usize>, Kind)> {
 
 /// Is the line before the one that holds `at` blank, apart from quote marks?
 fn blank_before(source: &str, at: usize) -> bool {
-    let Some(line_start) = source[..at].rfind('\n') else { return false };
-    let before = source[..line_start].rsplit('\n').next().unwrap_or("");
+    let Some(line_start) = part(source, ..at).rfind('\n') else { return false };
+    let before = part(source, ..line_start).rsplit('\n').next().unwrap_or("");
     before.trim_matches([' ', '\t', '>', '\r']).is_empty()
 }
 
@@ -427,7 +432,7 @@ fn close_marks(source: &str) -> String {
     if source.contains("```") || source.contains("~~~") {
         return out;
     }
-    let paragraph = source.rfind("\n\n").map_or(source, |at| &source[at..]);
+    let paragraph = source.rfind("\n\n").map_or(source, |at| part(source, at..));
     for mark in ["`", "**"] {
         if paragraph.matches(mark).count() % 2 == 1 {
             if out.ends_with(mark) {
@@ -452,6 +457,13 @@ struct Table {
     rows: Vec<Vec<Line>>,
 }
 
+/// A link that is being drawn, or a picture, which can stand in one.
+struct Link {
+    address: Arc<str>,
+    /// Where its text begins, in `said` with the row that isn't drawn yet.
+    start: usize,
+}
+
 struct Renderer<'a> {
     source: &'a str,
     width: usize,
@@ -462,7 +474,9 @@ struct Renderer<'a> {
     prefixes: Vec<Prefix>,
     code: Option<(Option<&'static Language>, String)>,
     table: Option<Table>,
-    link: Option<(Arc<str>, usize)>,
+    links: Vec<Link>,
+    /// What the open links say in the rows that are drawn already.
+    said: String,
     /// Blocks drawn so far in each open container.
     drawn: Vec<usize>,
     /// How wide the columns of a page of our own are, as far as its tables have been seen.
@@ -491,7 +505,8 @@ fn render(
         prefixes: Vec::new(),
         code: None,
         table: None,
-        link: None,
+        links: Vec::new(),
+        said: String::new(),
         drawn: vec![0],
         columns,
     };
@@ -553,7 +568,7 @@ impl Renderer<'_> {
             Tag::List(_) => self.begin_block(&range),
             Tag::Item => {
                 self.begin_block(&range);
-                let marker = marker(&self.source[range.start..]);
+                let marker = marker(part(self.source, range.start..));
                 let indent = Line::new(&" ".repeat(text::width(&marker)), TEXT);
                 self.open(Line::new(&marker, SOFT), indent);
             }
@@ -570,7 +585,9 @@ impl Renderer<'_> {
             Tag::Emphasis => self.style.italic = true,
             Tag::Strong => self.style.bold = true,
             // A single `~` is somebody's home folder or "about", not crossed-out text.
-            Tag::Strikethrough if self.source[range.start..].starts_with("~~") => self.style.strike = true,
+            Tag::Strikethrough if part(self.source, range.start..).starts_with("~~") => {
+                self.style.strike = true
+            }
             Tag::Strikethrough => self.line.push("~", self.style),
             Tag::Link { dest_url, link_type, .. } => {
                 let address = if link_type == LinkType::Email {
@@ -578,12 +595,12 @@ impl Renderer<'_> {
                 } else {
                     dest_url.to_string()
                 };
-                self.link = Some((address.into(), self.line.text.len()));
+                self.begin_link(address.into());
                 self.style = self.style.underline();
             }
             Tag::Image { dest_url, .. } => {
-                self.link = Some((dest_url.to_string().into(), self.line.text.len()));
                 self.line.push("image ", SOFT);
+                self.begin_link(dest_url.to_string().into());
             }
             _ => {}
         }
@@ -613,8 +630,7 @@ impl Renderer<'_> {
                 }
             }
             TagEnd::Strikethrough if !self.style.strike => self.line.push("~", self.style),
-            TagEnd::Link => self.end_link(),
-            TagEnd::Image => self.link = None,
+            TagEnd::Link | TagEnd::Image => self.end_link(),
             _ => {}
         }
         if let Some(style) = self.styles.pop() {
@@ -622,18 +638,34 @@ impl Renderer<'_> {
         }
     }
 
-    /// Show the real address of a link whose text claims to be another one.
+    fn begin_link(&mut self, address: Arc<str>) {
+        if self.links.is_empty() {
+            self.said.clear();
+        }
+        self.links.push(Link { address, start: self.said.len() + self.line.text.len() });
+    }
+
+    /// Show the real address of a link whose text claims to be another one, in however many rows.
     fn end_link(&mut self) {
-        let Some((address, start)) = self.link.take() else { return };
-        let label = self.line.text[start..].trim();
-        let claims = label.contains("://") || label.starts_with("www.") || label.contains(".com");
-        let bare = |text: &str| {
-            text.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
-        };
-        if claims && bare(label) != bare(&address) {
+        let Some(Link { address, start }) = self.links.pop() else { return };
+        // Nobody writes pictures in pictures, and there each would read the text of all the others. So it's shown at once.
+        if self.links.len() > 1 || self.claims_another(start, &address) {
             let style = Style { ink: Ink::Soft, underline: false, ..self.style };
             self.line.push(&format!(" ({})", text::exact(&address)), style);
         }
+    }
+
+    /// Does the text from here on look like an address, and like another one than this?
+    fn claims_another(&self, start: usize, address: &str) -> bool {
+        let above = self.said.get(start..).unwrap_or_default();
+        let here = self.line.text.get(start.saturating_sub(self.said.len())..).unwrap_or_default();
+        let said = format!("{above}{here}");
+        let label = said.trim();
+        let bare = |text: &str| {
+            text.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
+        };
+        (label.contains("://") || label.starts_with("www.") || label.contains(".com"))
+            && bare(label) != bare(address)
     }
 
     fn text(&mut self, content: &str) {
@@ -641,7 +673,7 @@ impl Renderer<'_> {
             code.push_str(content);
             return;
         }
-        if let Some((address, _)) = &self.link {
+        if let Some(Link { address, .. }) = self.links.last() {
             let link = Arc::clone(address);
             self.line.push_link(content, self.style, Some(link));
             return;
@@ -650,7 +682,7 @@ impl Renderer<'_> {
         while let Some((before, address)) = find_address(rest) {
             self.line.push(before, self.style);
             self.line.push_link(address, self.style.underline(), Some(address.into()));
-            rest = &rest[before.len() + address.len()..];
+            rest = part(rest, before.len() + address.len()..);
         }
         self.line.push(rest, self.style);
     }
@@ -717,6 +749,10 @@ impl Renderer<'_> {
     fn end_text(&mut self) {
         if !self.line.is_empty() {
             let line = std::mem::take(&mut self.line);
+            if !self.links.is_empty() {
+                self.said.push_str(&line.text);
+                self.said.push(' ');
+            }
             self.put(&line);
         }
     }
@@ -777,14 +813,14 @@ impl Renderer<'_> {
             for at in 0..height {
                 let mut line = self.prefix(true);
                 line.skip = line.text.len();
-                for (column, width) in widths.iter().enumerate() {
+                for (column, (width, cell)) in widths.iter().zip(&cells).enumerate() {
                     let empty = Line::default();
-                    let cell = cells[column].get(at).unwrap_or(&empty);
+                    let cell = cell.get(at).unwrap_or(&empty);
                     let spare = width.saturating_sub(cell.width());
-                    let left = match table.alignments[column] {
-                        Alignment::Right => spare,
-                        Alignment::Center => spare / 2,
-                        Alignment::Left | Alignment::None => 0,
+                    let left = match table.alignments.get(column) {
+                        Some(Alignment::Right) => spare,
+                        Some(Alignment::Center) => spare / 2,
+                        Some(Alignment::Left | Alignment::None) | None => 0,
                     };
                     line.push(&" ".repeat(left), TEXT);
                     line.push_line(cell);
@@ -846,46 +882,48 @@ fn share(natural: &[usize], room: usize) -> Option<Vec<usize>> {
     if natural.iter().sum::<usize>() <= room {
         return Some(natural.to_vec());
     }
-    let mut order: Vec<usize> = (0..natural.len()).collect();
-    order.sort_by_key(|index| natural[*index]);
-    let mut widths = vec![0; natural.len()];
+    let mut widths: Vec<(usize, usize)> = natural.iter().copied().enumerate().collect();
+    widths.sort_by_key(|(_, natural)| *natural);
     let (mut left, mut count) = (room, natural.len());
-    for index in order {
-        widths[index] = natural[index].min(left / count);
-        if widths[index] < natural[index] && widths[index] < MIN_COLUMN {
+    for (_, width) in &mut widths {
+        let natural = *width;
+        *width = natural.min(left / count);
+        if *width < natural && *width < MIN_COLUMN {
             return None;
         }
-        left -= widths[index];
+        left -= *width;
         count -= 1;
     }
-    Some(widths)
+    widths.sort_by_key(|(index, _)| *index);
+    Some(widths.into_iter().map(|(_, width)| width).collect())
 }
 
 /// The first web address in `text`, and what stands before it.
 pub fn find_address(text: &str) -> Option<(&str, &str)> {
     let start = ["https://", "http://"].iter().filter_map(|scheme| text.find(scheme)).min()?;
-    let rest = &text[start..];
+    let rest = part(text, start..);
     let end = rest
         .find(|c: char| {
             c.is_whitespace() || c.is_control() || "<>\"`{}|\\^。、，；：！？）】」』".contains(c)
         })
         .unwrap_or(rest.len());
-    let mut address = &rest[..end];
+    let mut address = part(rest, ..end);
     // A full stop or bracket at the end belongs to the sentence, unless the bracket was opened inside.
     while let Some(last) = address.chars().next_back() {
         let unopened = |open: char, close: char| {
             last == close && address.matches(close).count() > address.matches(open).count()
         };
         if ".,;:!?'*_~".contains(last) || unopened('(', ')') || unopened('[', ']') {
-            address = &address[..address.len() - last.len_utf8()];
+            address = part(address, ..address.len() - last.len_utf8());
         } else {
             break;
         }
     }
-    (address.len() > "https://".len()).then(|| (&text[..start], address))
+    (address.len() > "https://".len()).then(|| (part(text, ..start), address))
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::string_slice, reason = "a test that reads too far should fail")]
 mod tests {
     use super::*;
 
@@ -1024,6 +1062,12 @@ mod tests {
         assert_eq!(
             draw("[https://github.com](https://evil.example)", 80),
             "https://github.com (https://evil.example)\n"
+        );
+        let rows = "image https://a.bc (b.png) and more (https://d.ef)\n";
+        assert_eq!(
+            draw("[![https://a.bc](b.png) and more](https://d.ef)", 80),
+            rows,
+            "a picture in it is part of it"
         );
         for (text, address) in [
             ("(see https://a.b/c_(d)).", "https://a.b/c_(d)"),

@@ -20,9 +20,9 @@ use std::{
 
 use blinkcode_protocol::{Command, Effort, Event};
 use blinkcode_tui::{
-    App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Model, Options,
-    Price, Screen, ServerOrder, SessionReply, SessionWish, Sessions, Setup, Since, Theme, Trusted, end_by,
-    picture, run, run_plain,
+    App, Choice, Code, Connect, Depth, Ended, Ground, HeldBack, Host, Inbox, Input, Key, Looks, Model,
+    Options, Price, Screen, ServerOrder, SessionReply, SessionWish, Sessions, Setup, Since, Theme, Trusted,
+    end_by, picture, run, run_plain,
 };
 
 struct Arguments {
@@ -172,7 +172,7 @@ fn draw(mut app: App, events: Vec<Event>, arguments: &Arguments) -> Result<(), S
     if arguments.agents {
         app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('t')) }));
     }
-    ThisFolder.models(&mut |models, more_come| app.set_models(models, more_come));
+    ThisFolder.models(&Looks::default(), &mut |models, more_come| app.set_models(models, more_come));
     app.set_payer(Some("Blink Max".to_owned()));
     app.suggest("how does src/orders.rs work?");
     if let Some(path) = &arguments.changes {
@@ -305,7 +305,7 @@ impl Host for ThisFolder {
         Ok(Trusted { said: format!("{} trusted", which.len()), left: HeldBack::default() })
     }
 
-    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
+    fn models(&self, _looks: &Looks, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let model = |value: &str, name: &str, price: [f64; 3], efforts: &[Effort]| Choice {
             value: value.into(),
             detail: format!("1M context   ${:.2} in, ${:.2} out", price[0], price[2]),

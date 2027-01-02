@@ -20,6 +20,7 @@ use std::{
     time::SystemTime,
 };
 
+use blinkcode_protocol::away;
 use ignore::{
     Match,
     gitignore::{Gitignore, GitignoreBuilder},
@@ -208,6 +209,10 @@ fn ignore_files(folder: &Path, above: Option<Arc<Ignored>>) -> Arc<Ignored> {
     let mut any = false;
     for name in [".gitignore", ".git/info/exclude"] {
         let path = folder.join(name);
+        // Nobody goes to another computer for a list.
+        if path.is_symlink() && away(&path).is_some() {
+            continue;
+        }
         // Never wait for a pipe that somebody put there.
         let Some(text) =
             read_some(&path, LONGEST_LIST).ok().filter(|text| (text.len() as u64) < LONGEST_LIST)

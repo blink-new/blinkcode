@@ -1,9 +1,13 @@
 //! Colors for code. A small scanner per family of languages: it never fails, never looks at
 //! a character twice, and can't change the text, because it only ever cuts it into pieces.
 
+// A mistake here would end the program with each answer that has it, and each time the session is opened again. So no
+// place in a text is taken without asking: [`part`] has nothing where there is none.
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
 use crate::{
     style::{Ink, Paper, Style},
-    text::Line,
+    text::{Line, part},
 };
 
 /// Lines longer than this are data, not code to read.
@@ -251,21 +255,22 @@ pub fn color(language: Option<&'static Language>, open: &mut Open, code: &str, p
         if at < code.len() || code.ends_with(end) {
             open.0 = None;
         }
-        out.push(&code[..at], style(if is_comment { Ink::Comment } else { Ink::Str }, paper));
+        out.push(part(code, ..at), style(if is_comment { Ink::Comment } else { Ink::Str }, paper));
     }
-    while at < code.len() {
-        let rest = &code[at..];
+    while let rest = part(code, at..)
+        && let Some(first) = rest.bytes().next()
+    {
         let (length, ink) = if let Some(quote) = quote.filter(|_| is_template) {
             let (length, has_hole) = template(rest, quote);
             // It ends here, or code comes, or it goes on in the next line.
-            is_template = !has_hole && !rest[..length].ends_with(quote);
+            is_template = !has_hole && !part(rest, ..length).ends_with(quote);
             holes.extend(has_hole.then_some(0));
             (length, Ink::Str)
         } else if quote.is_some_and(|quote| rest.starts_with(quote)) {
             is_template = true;
             (1, Ink::Str)
         } else {
-            match (holes.last_mut(), rest.as_bytes()[0]) {
+            match (holes.last_mut(), first) {
                 (Some(0), b'}') => {
                     holes.pop();
                     is_template = true;
@@ -279,10 +284,10 @@ pub fn color(language: Option<&'static Language>, open: &mut Open, code: &str, p
                     *braces += 1;
                     (1, Ink::Text)
                 }
-                _ => language.piece(rest, code[..at].chars().next_back(), open),
+                _ => language.piece(rest, part(code, ..at).chars().next_back(), open),
             }
         };
-        out.push(&code[at..at + length], style(ink, paper));
+        out.push(part(code, at..at + length), style(ink, paper));
         at += length;
     }
     if is_template || !holes.is_empty() {
@@ -357,7 +362,7 @@ impl Language {
                 '\\' => escaped = true,
                 _ if letter == quote => {
                     let end = at + letter.len_utf8();
-                    let is_key = self.keys && rest[end..].trim_start().starts_with([':', '=']);
+                    let is_key = self.keys && part(rest, end..).trim_start().starts_with([':', '=']);
                     return (end, if is_key { Ink::Type } else { Ink::Str });
                 }
                 _ => {}
@@ -392,7 +397,7 @@ impl Language {
 
 fn until(rest: &str, start: usize, end: &'static str, is_comment: bool, open: &mut Open) -> (usize, Ink) {
     let ink = if is_comment { Ink::Comment } else { Ink::Str };
-    match rest[start..].find(end) {
+    match part(rest, start..).find(end) {
         Some(at) => (start + at + end.len(), ink),
         None => {
             open.0 = Some((end, is_comment));
@@ -402,6 +407,7 @@ fn until(rest: &str, start: usize, end: &'static str, is_comment: bool, open: &m
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::string_slice, reason = "a test that reads too far should fail")]
 mod tests {
     use super::*;
 

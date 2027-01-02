@@ -34,6 +34,7 @@ pub use options::{
     ToolOptions, Variables, disk_has_room,
 };
 pub use shell::{Background, LeftRunning};
+pub use walk::{stay_here, stays_here};
 pub use web::{BlinkSearch, searches_of_this_person};
 
 /// Opens the place that a question is about, by its real path. A link that came there since is not followed.

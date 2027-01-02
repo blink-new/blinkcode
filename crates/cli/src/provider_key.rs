@@ -5,12 +5,15 @@ use std::{
     ffi::OsStr,
     io::{self, IsTerminal, Read},
     path::Path,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError},
 };
 
-use blinkcode_account::{Environment, ProviderKeyError, ProviderKeySource, ProviderKeys, usual_variable};
-use blinkcode_config::{Config, Edit, Level, Paths};
-use blinkcode_models::{Endpoint, Key};
+use blinkcode_account::{
+    Environment, Looked, ProviderKey, ProviderKeyError, ProviderKeySource, ProviderKeys, Wanted,
+    usual_variable,
+};
+use blinkcode_config::{Config, Edit, Level};
+use blinkcode_models::{Endpoint, Key, Renews};
 use blinkcode_protocol::Secret;
 use serde_json::json;
 use url::Url;
@@ -33,10 +36,27 @@ const ANOTHER: &str = "For another provider, set its name and `baseUrl` under `p
 /// The name of the file for people without a keychain.
 pub const FILE: &str = "provider-keys.json";
 
+/// What was read of them so far. Sessions, lists and pages of this program share it.
+static LOOKED: LazyLock<Arc<Looked>> = LazyLock::new(Arc::default);
+
+/// A list is fetched once more: keys may have been saved and removed in other windows.
+pub async fn look_again() {
+    LOOKED.again().await;
+}
+
 /// The saved keys. Their file lies in the data folder, which no command of a model can see. It was
 /// beside the settings before, and is moved from there. The words say why that did not work.
-pub fn saved(environment: &Environment, paths: &Paths) -> (ProviderKeys, Option<String>) {
-    let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE));
+pub fn saved(environment: &Environment, config: &Config) -> (ProviderKeys, Option<String>) {
+    let (paths, before) = (config.paths(), config.clone());
+    let is_at = move |provider: &str, home: &Url| {
+        // What can't be read now says nothing about where a key may go.
+        let Ok(new) = before.reload() else { return false };
+        let now = other_provider(new.as_ref().unwrap_or(&before), provider);
+        let place = now.and_then(|one| one.base_url.parse::<Url>().ok());
+        place.is_some_and(|place| place.origin() == home.origin())
+    };
+    let keys = ProviderKeys::new(environment.clone(), paths.data.join(FILE), is_at);
+    let keys = keys.sharing(&LOOKED, Wanted::Now);
     let trouble = keys.take_over(&paths.config.join(FILE)).err();
     (keys, trouble.map(|error| format!("Couldn't move saved keys to {}: {error}", paths.data.display())))
 }
@@ -57,7 +77,7 @@ pub async fn keep(here: &Here, provider: &str, key: &Secret) -> Result<(), Provi
 }
 
 fn keys(here: &Here) -> ProviderKeys {
-    let (keys, trouble) = saved(&here.environment, here.config.paths());
+    let (keys, trouble) = saved(&here.environment, &here.config);
     trouble.iter().for_each(|words| out::note(words));
     keys
 }
@@ -70,6 +90,8 @@ pub struct Found {
     pub source: String,
     /// Something to say once, such as that the keychain did not answer.
     pub note: Option<String>,
+    /// Where it is saved, for when it was refused.
+    pub reads: Option<Renews>,
 }
 
 /// The source of a key that nobody asks for.
@@ -77,7 +99,7 @@ pub const NONE_NEEDED: &str = "none needed";
 
 impl Found {
     fn new(key: Secret, source: impl Into<String>) -> Self {
-        Self { key: Some(key), source: source.into(), note: None }
+        Self { key: Some(key), source: source.into(), note: None, reads: None }
     }
 
     /// Behind the name of the key, in the middle of a sentence.
@@ -91,12 +113,18 @@ impl Found {
 }
 
 /// The key for a provider: a variable, else what was pasted or saved.
-pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint) -> Result<Found, Failure> {
-    let none_needed = || Ok(Found { key: None, source: NONE_NEEDED.into(), note: None });
+pub async fn of(
+    config: &Config,
+    environment: &Environment,
+    endpoint: &Endpoint,
+    wanted: Wanted,
+) -> Result<Found, Failure> {
+    let none = |source: &str| Ok(Found { key: None, source: source.into(), note: None, reads: None });
+    let none_needed = || none(NONE_NEEDED);
     let variables = match &endpoint.key {
         Key::Env(variables) => variables.as_slice(),
         // The client asks the command itself, whenever it needs the key.
-        Key::Command(_) => return Ok(Found { key: None, source: "apiKeyHelper".into(), note: None }),
+        Key::Command(_) => return none("apiKeyHelper"),
         // An address of the person's own: it may want a key, and then they have saved one.
         Key::None if Endpoint::preset(&endpoint.id).is_none() => &[],
         _ => return none_needed(),
@@ -112,41 +140,63 @@ pub async fn of(config: &Config, environment: &Environment, endpoint: &Endpoint)
     let home = endpoint.base_url.parse().map_err(|error| {
         Failure::new(format!("The address of {} can't be used: {error}", endpoint.title()), Exit::Usage)
     })?;
-    let (saved, _) = saved(environment, config.paths());
+    let (saved, _) = saved(environment, config);
+    let saved = saved.sharing(&LOOKED, wanted);
     match saved.get(&endpoint.id, &ProviderKeySource::Auto, &home).await {
-        Ok(key) => Ok(Found { note: key.note.clone(), ..Found::new(key.secret().clone(), key.source) }),
-        Err(error) if variables.is_empty() && !matches!(error, ProviderKeyError::BlinkKey(_)) => {
-            none_needed()
+        Ok(key) => {
+            let found = Found { note: key.note.clone(), ..Found::new(key.secret().clone(), &*key.source) };
+            let saved = saved.sharing(&LOOKED, Wanted::Now);
+            Ok(Found { reads: Some(reads_again(saved, endpoint.id.clone(), key, home)), ..found })
         }
+        // It may need none. Then it works, and otherwise this says why it doesn't.
+        Err(ProviderKeyError::Unread { why, .. }) if variables.is_empty() => {
+            let note =
+                format!("System keychain unavailable: {why}. Asking {} without a key.", endpoint.title());
+            Ok(Found { note: Some(note), ..none_needed()? })
+        }
+        Err(error @ (ProviderKeyError::BlinkKey(_) | ProviderKeyError::Moved(_))) => {
+            Err(Failure::new(error.to_string(), Exit::SignIn))
+        }
+        Err(_) if variables.is_empty() => none_needed(),
         Err(error) => Err(Failure::new(error.to_string(), Exit::SignIn)),
     }
 }
 
-/// Every provider whose key is saved on this computer, in the order of our list.
-pub async fn all_saved(config: &Config) -> Vec<(Endpoint, Found)> {
+/// Every provider whose key is saved on this computer, in the order of our list. None of the keys is read for it.
+pub async fn who_is_saved(config: &Config) -> Vec<Endpoint> {
     let own = config.settings().providers.keys().map(String::as_str);
     let known = first::providers().map(|one| one.id.as_str());
     let mut names: Vec<&str> = known.collect();
     names.extend(own.filter(|name| Endpoint::preset(name).is_none()));
-    names.retain(|name| config.policy().provider(name).is_ok());
-    // Without the variables: the question is what was saved.
-    let keys = Arc::new(ProviderKeys::new(Environment::default(), config.paths().data.join(FILE)));
-    // A keychain takes a moment for each question.
-    let mut asked = Vec::new();
-    for name in names {
-        let Some(endpoint) = other_provider(config, name) else { continue };
-        let Ok(home) = endpoint.base_url.parse::<Url>() else { continue };
-        let keys = Arc::clone(&keys);
-        asked.push(tokio::spawn(async move {
-            let key = keys.get(&endpoint.id, &ProviderKeySource::Auto, &home).await.ok()?;
-            Some((endpoint, Found::new(key.secret().clone(), key.source)))
-        }));
-    }
-    let mut found = Vec::new();
-    for one in asked {
-        found.extend(one.await.ok().flatten());
-    }
-    found
+    names.retain(|name| config.policy().provider(name).is_ok() && other_provider(config, name).is_some());
+    let (keys, _) = saved(&Environment::default(), config);
+    let there = keys.sharing(&LOOKED, Wanted::ForList).saved(&names).await;
+    there.iter().filter_map(|name| other_provider(config, name)).collect()
+}
+
+/// The key that is saved for this provider, whatever a variable says.
+pub async fn read_saved(config: &Config, endpoint: &Endpoint) -> Option<Found> {
+    let (keys, _) = saved(&Environment::default(), config);
+    let home = endpoint.base_url.parse::<Url>().ok()?;
+    let key = keys.get(&endpoint.id, &ProviderKeySource::Auto, &home).await.ok()?;
+    Some(Found::new(key.secret().clone(), key.source))
+}
+
+/// For a client whose saved key was refused: somebody may have saved another one meanwhile, here or in another window.
+fn reads_again(keys: ProviderKeys, provider: String, key: ProviderKey, home: Url) -> Renews {
+    let (keys, last) = (Arc::new(keys), Arc::new(tokio::sync::Mutex::new(key)));
+    Arc::new(move |_| {
+        let (keys, last, provider, home) =
+            (Arc::clone(&keys), Arc::clone(&last), provider.clone(), home.clone());
+        Box::pin(async move {
+            let mut last = last.lock().await;
+            keys.refused(&provider, &last).await;
+            let now = keys.get(&provider, &ProviderKeySource::Auto, &home).await;
+            let now = now.map_err(|error| error.to_string())?;
+            *last = now;
+            Ok(last.secret().clone())
+        })
+    })
 }
 
 pub async fn save(here: &Here, provider: &str, from_pipe: bool, in_file: bool) -> Result<Exit, Failure> {

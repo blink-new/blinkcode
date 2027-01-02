@@ -4,6 +4,130 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.10] - 2027-01-02
+
+**A calmer screen, a side question with `/btw`, and every model in one list. Please update: your rules hold in more places.**
+
+- **`blinkcode` always starts a new chat.** `/resume` and `blinkcode --resume` bring an earlier one back.
+- **`/btw` asks something beside the work, `/tasks` shows what runs in the background, and `/model` is one list** with your favorites at the top.
+- **The first prompt on a Mac with an MCP server no longer stands still.** And when the model names a path on another computer, Blink Code looks there only after your yes.
+
+### Security
+
+- When the model names a path on another computer, such as `\\server\share\x` on Windows or `/net/server/x` on macOS and Linux, Blink Code looks there only after your yes. No rule, hook or model answers that question for you, and full access doesn't ask. Your project, your home folder and folders that you added work as before, wherever they are.
+- In a command such a path counts wherever it stands: in a variable, in code, or behind a letter as in `tar -xf/net/…`. Without a sandbox a link to another computer in a project that you don't trust is a question too, once in a session.
+- Instructions, skills and settings that are links to another computer wait until you trust the folder. One line names each.
+- A command in the sandbox can't look at other computers below `/net` and `/afs`, also when a script names them. What you opened there stays open, such as your project or your home folder, and so does what a command names after your yes.
+- `blinkcode import` names what a project links to another computer, and reads it only once you trust the folder.
+- Your yes to a command that copies files into a folder, such as `cp a.txt ~/`, opens the copies and nothing else in that folder.
+- A folder that you added also stays the one that you added when it is a link in a folder that a session in your home folder has made.
+- An address in an answer is checked before it becomes a link in your terminal.
+
+### Added
+
+- `blinkcode sessions list --from claude-code` lists the conversations of Claude Code in this folder, also from `codex` and `opencode`. `blinkcode --resume` opens one by its id or its title, and nothing is sent until you write something.
+- `/btw why is this file here?` asks something beside the work. The answer comes on a page of its own while the work goes on, and neither the question nor the answer goes into the conversation. `/btw` alone shows the last one again.
+- `/tasks` and ctrl+t also list the commands that run in the background, such as a server the agent has started: for how long, and what each printed last. Its newest lines stand below the list, Enter shows more of them, and ctrl+x stops it. When one ends by itself the last row says so, and its row in the list says how until you have seen it. The last row says how many there are.
+- ctrl+f in `/model` marks a favorite, and it stands at the top in all your folders.
+- When you come back to the window after five minutes or more, the last row says what ended meanwhile, if it was more than one thing: "While you were away: cargo test failed, 3 prompts answered".
+- `/debug` writes what the program does from now on into a log file, and says into which. It holds no prompt, no file and no key.
+- `:smile:` and a hundred other names become the picture when you type the second colon.
+- `ctrl+x ctrl+e` opens your editor, as in a shell, and `ctrl+n` goes down in the prompt and in its history.
+- `/copy 2` copies the answer before the last one, `/copy 3` the one before that.
+- When no session of this folder fits, `/resume` says how many there are in other folders.
+- Each download has `THIRD-PARTY-LICENSES.txt`: everything that is built into the program, with its licence and the names of its authors.
+
+### Changed
+
+- `blinkcode` always starts a new chat. It no longer asks whether to go on where Claude Code, Codex or OpenCode stopped.
+- `/model` has every model in one list: your favorites, those used lately, the recommended ones, and then every maker with its models, the newest first. ← and → go from maker to maker. Older models of a maker are folded, and typing finds those too. Names that move, such as `~openai/gpt-latest`, are no longer in it, and still work when you type them.
+- A faster way to a model is no row of its own. ctrl+s puts it in the place of the usual one and says what it costs.
+- The large BLINK CODE stays when the first message goes out. It is the first thing of the conversation now, with the folder, the branch and the version below it, and scrolls away with it. The row with the small "B" above the conversation is gone, and its four rows belong to what is said. In a window of 80 columns the large name has room as well.
+- What the session has changed and how it is called stand in the row of the folder. The name of the session is also in the title of the window.
+- While a turn is longer than the window, what you asked stands in the first row.
+- A question about a command always says in which folder it would run.
+- At a question of the agent, Esc stops the work, and the next thing you write is a prompt as always. It was a "no", and the model went on and asked what you wanted instead. "No" is still there for that. A plan works the same way.
+- `ctrl+t` shows the agents, then the steps of the work, then neither. Without agents it goes to the steps at once.
+- `/usage` has numbers at once: those the account said last, with their age, until the new ones are there. It is asked in the background at the start and after your turns, and `r` asks again.
+- `blinkcode usage` no longer waits for the name of your workspace, which took several seconds.
+- `/usage` says whether your credits are those of this week or this month, when the account says it, and what the last 7 days cost in one number. `d` shows what that is made of.
+- Under 1% used says so. It said "1%".
+- Extra credits stand on `/usage` without a key. Where your plan pays, every amount on the page is in credits.
+- `blinkcode sessions list` and `blinkcode agents --all` say when there are more than they show, and in JSON with `more`. `agents --all` has `--limit`, too.
+- `blinkcode sessions list <words>` leaves out archived sessions, as the list without words does, and says how many of them fit. `--archived` searches those.
+- A command that changes your home folder itself, or a folder such as `~/.config`, in another way asks to run outside the sandbox: `mv a.txt ~/` or `cp -r site ~/`. Scripts and programs in the same line don't go along; the agent runs them by themselves.
+- From 100 columns on, the last row says "thinking low" and "5% of context used". Before the first answer it says nothing about the context.
+- "Paid from your plan credits" stands in the last row until your next key, and no longer in the conversation.
+- A short answer no longer has "12ms" below it. From one second on a turn says how long it took.
+- On the page of `/btw` a long question takes at most three rows, so the answer is in sight.
+- When Blink Code asks you something for a server, such as whether it may be used here, the question says "Waiting for you", and the clock of the call above stands still until you answer.
+
+### Fixed
+
+- Choosing another session while an answer runs now opens it. Enter stops the work here, as Esc does, and the keys below the list say so. `/new` and `/resume` with a name do the same. Before, the list closed and nothing happened.
+- `blinkcode -p` prints an answer into a terminal as text only.
+- Esc that closes the list behind `/` or `@` no longer counts as the first of the two that empty the prompt.
+- Pressing Esc several times to stop the work no longer leads on to the earlier prompts, and keeps what you were writing.
+- When you stop the work while the agent asks you something, its question goes as well. It stayed there and could still be answered, which did nothing.
+- `/status` names the account of the provider that answers now, also after `/model` has changed it.
+- The hints under the prompt name the keys you have chosen, and none that you have taken away.
+- In the viewer of `ctrl+o`, `?` shows the keys and `ctrl+c` closes it.
+- `/diff` no longer says that no file has changed before it has looked.
+- `/app` says that there is no desktop app. It opened the permissions.
+- `blinkcode sessions list <words>` with `--archived` or `--deleted` searches only there.
+- `--limit 0` is refused. It showed 50.
+- `blinkcode agents show --json` prints JSON.
+- `/undo` and `/diff` no longer take a commit from just before the session, in the same second, for one that was made since.
+- On a Mac with an MCP server, the first prompt could stand still for ever. A server that started at the same moment as Git held its output open. Now no program gets files or connections of another one.
+- When a command for a key, for headers or for the line under the prompt leaves something running, Blink Code no longer waits for that to end.
+- After you stop a prompt that hasn't reached the model yet, the next one goes out, whatever held up the first.
+- Some answers with a link in them ended the program. They are shown now.
+- After a crash on Windows, `blinkcode --continue` could go on with the session before the last one, without a word. Now it goes on with the last one, also when the program ended right after your first prompt. `/resume` and `blinkcode sessions list` show it at once, too.
+- `/resume` no longer says "No earlier sessions" when it couldn't look, as when another program has the files for a moment. It tries again for two seconds, and then says that your sessions can't be read right now. `--continue` says so too, and neither begins a new session nor goes on with an earlier one in its place.
+- `/resume` no longer says "No earlier sessions in this folder" when there are some. It could happen while the program was just starting. When two programs began in a new folder at the same moment, one of them could also keep its sessions in a place that no list of that folder showed.
+- The sessions of a folder that was moved are listed also when the disk takes nothing new.
+- A session whose file can't be read for a moment, as when another program on Windows has it open for itself, no longer disappears from the lists. It is tried again at once, then named as one that can't be read, and is back with the next list.
+- A folder whose sessions can't be looked up for a moment no longer passes for a new project.
+- A session that had just been opened could be missing in `blinkcode agents` and in the list of open sessions for as long as it was open, when somebody looked at the list in the moment it began.
+- A prompt that you send right after `/fork`, `/clear` or `/resume`, before the next session is there, is no longer lost. It goes along, and Enter sends it there.
+- What you write right behind `/resume name`, `/model name` or a file after `@` and Enter, while its list is still being looked up, is no longer taken for a part of the name. The Enter counts, and the words stand in the next prompt. Esc takes both back.
+- The keys you saved for other providers are read from your keychain once. One start asked for the same key two to five times, and for every provider without one too. A key is read only when its provider is asked for something.
+- A key that you save in another window counts from the next prompt on. An open session went on with the refused one until you started again.
+- At an empty prompt Blink Code does nothing. When the list of models couldn't be fetched, it asked every provider and every model server on your computer again, five times in the first minute, and it looked every two seconds for a server that wasn't running. Now it asks at the start and when you open `/model`, and looks for such a server when you come back to the terminal.
+- A card that came in the first second, such as “Blink can't be reached”, kept the screen busy for as long as it was open. It sleeps now.
+- A session that started without a network fetches the list of models after the first answer.
+- `blinkcode -p` could say "Interrupted" and end with exit code 130 though its work was done: when a command in the background ended by itself in the very moment in which the run did.
+- On a computer without Bash, such as a slim container, the model knows now that its commands run in `sh`. Before, it wrote them for Bash, and you were asked about each one that `sh` reads in another way.
+- With `claudeFiles` off, Blink Code no longer opens Claude Code's list of MCP servers, and `--resume` with a title doesn't look through Claude Code's conversations.
+- A long paste behind a command such as `/goal` or `/compact` goes out with its words. Only its placeholder did.
+- When Blink Code breaks, the message about it can be read, and the shell is left clean. On a Mac a last frame could be drawn over both.
+- The large BLINK CODE stays, in gray, while a question stands below the conversation. It left an empty hole.
+- Two Esc take away a command that you have begun, one its list and one what you typed. It took a third, and the next command was written right behind it and went to the model.
+- A click into the line you are writing, while the list of commands or files is open, and then Enter no longer ends the program. The list closes, as with the arrow keys.
+- A turn that failed says once how long it took, and not twice.
+- The row that says how a command in the background ended stays there until you press a key, also when a prompt that waited goes out at that moment.
+- Ctrl+o on a command shows its whole script, and not only the first line, such as `python - <<'PY'`.
+- Long lines that your own `!` command prints go on in the next rows and aren't cut.
+- ↑ brings an earlier prompt back with its long paste folded, so the next ↑ goes on to the prompt before it. `/quit` no longer stands in the history.
+- An edit that didn't fit at first and did at the second try is no longer red. It says "tried again".
+- A long paste that you open with ctrl+o says how many lines are above and below, and ctrl+o folds it again.
+- After a command with `!` beside a question, the question has its keys again.
+- Of several messages sent while a question waits, the row below it says how many there are, and shows the last one.
+- Small windows always name the key that goes from your words to the question. Pages show their keys whenever there is room for them.
+- A call that the model sent in a wrong form and sends again is one quiet row, such as "Ask   asking again", and no longer a red "failed" for each try. Ctrl+o has what was wrong with it.
+- `/compact` shows that it is summarising, for how long, and that Esc stops it.
+- In narrow windows the keys of a page such as `/mcp` keep what Enter does and how to leave.
+- In a small window a question always says how to go on. The row of keys went first; now reasons are shortened before it, except what makes a command risky.
+- A level that was named and is not sent is always said, also when the list of models comes while the first answer is on its way. The note tells whether the list is not there yet or the model has no levels.
+- With `--inline`, a terminal that is slow to say where its cursor is, on a busy computer or over a slow line, no longer gets a window full of empty rows above the conversation. The first frame doesn't wait for that answer any more.
+- With `--inline`, the prompt and the rows around it no longer blink while an answer is written, in terminals that can't show whole frames, such as tmux 3.4.
+- In `/model` the last row of the list could be below the window while it was the chosen one, at some heights of the window.
+- The packages on npm have `NOTICE` now, which names the code from OpenAI Codex. Only the archives on GitHub had it.
+- Backspace and Delete take the whole prompt that `/undo` and `/rewind` bring back, as with any marked text. A prompt of several rows says "type to replace" too.
+- The start page names who is paid for the model you chose. It went on showing your Blink plan after you had changed to a model of another provider.
+- A command that goes on in the background shows what it has printed and "in the background". It also showed the words that tell the model how to go on.
+- `--worktree` says in a whole sentence which files aren't committed and so stay where you started.
+
 ## [0.1.9] - 2027-01-02
 
 **Please update: your rules hold in more places.**

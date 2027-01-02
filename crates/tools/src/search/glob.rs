@@ -22,6 +22,7 @@ use crate::place::{Folder, Place};
 use crate::{
     args::parse,
     tool::{Form, Shared, from_spec, lock, shown, spec},
+    walk::PassedBy,
 };
 
 const MOST: usize = 100;
@@ -133,9 +134,10 @@ fn find(
     glob: &Wanted,
     context: &ToolContext,
 ) -> Result<ToolOutput, ToolError> {
+    let passed = PassedBy::default();
     let files = || {
         let skips = (shared.options.passes_over)(root.real(), false);
-        crate::walk::files(root, shared.confinement(root.real(), context), skips)
+        crate::walk::files(root, shared.confinement(root.real(), context), skips, &passed)
     };
     let found = look(&files(), root, glob, LONGEST, context);
     if context.cancel.is_cancelled() {
@@ -169,6 +171,9 @@ fn find(
             let some = &ignored.newest[..ignored.newest.len().min(5)];
             text.push_str(&format!(" {} ignored files do, such as:\n{}", ignored.count, list(some)));
         }
+    }
+    if let Some(passed) = passed.said(|folder| shared.shown(folder, context)) {
+        text.push_str(&format!("\n{passed}"));
     }
     if found.unfinished {
         text.push_str(&format!(

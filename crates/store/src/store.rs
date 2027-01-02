@@ -364,6 +364,13 @@ impl Store {
         names.filter_map(|name| name.strip_suffix(".jsonl")?.parse().ok()).collect()
     }
 
+    /// The folders that sessions of a project have made outside of it, whatever is there now.
+    pub fn made_by(&self, project: &ProjectId) -> Vec<PathBuf> {
+        let dir = self.sessions().join(project.as_str());
+        let metas = self.sessions_of(project).into_iter().map(|id| meta::read(&Paths::new(dir.clone(), id)));
+        metas.flat_map(|meta| meta.made_folders).map(|made| made.path).collect()
+    }
+
     /// The folders that hold something of a project now: its sessions, and what undo knows.
     pub fn files_of(&self, project: &ProjectId) -> Vec<PathBuf> {
         self.folders_of(project).into_iter().filter(|folder| folder.exists()).collect()

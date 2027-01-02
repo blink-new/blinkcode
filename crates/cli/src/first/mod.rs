@@ -90,7 +90,7 @@ pub fn other_model(is_local: bool, entrance: &Entrance) -> Result<Option<String>
 /// The three ways in words, for a run that nobody can be asked in.
 pub async fn for_a_script(config: &Config) -> String {
     let mut found = look_around(&Environment::of_this_process(), config).await;
-    found.saved = provider_key::all_saved(config).await.into_iter().next().map(|(endpoint, _)| endpoint.id);
+    found.saved = provider_key::who_is_saved(config).await.into_iter().next().map(|endpoint| endpoint.id);
     page::for_a_script(&found)
 }
 
@@ -232,9 +232,10 @@ impl<'a> Asking<'a> {
     /// Whoever has saved a key of their own is set up: a model of that provider is chosen for them.
     async fn saved(&mut self) -> Result<Option<String>, Failure> {
         let mut trouble = Ok(None);
-        for (endpoint, found) in provider_key::all_saved(&self.here.config).await {
-            let Some(key) = &found.key else { continue };
-            match self.model_of(&endpoint, key).await {
+        for endpoint in provider_key::who_is_saved(&self.here.config).await {
+            let found = provider_key::read_saved(&self.here.config, &endpoint).await;
+            let Some(key) = found.and_then(|found| found.key) else { continue };
+            match self.model_of(&endpoint, &key).await {
                 Ok(Some(model)) => return self.remember(&endpoint.id, &model).map(Some),
                 Ok(None) => return Ok(None),
                 Err(failure) if trouble.is_ok() => {

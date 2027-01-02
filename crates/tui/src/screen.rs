@@ -61,10 +61,11 @@ struct Table {
 }
 
 impl Table {
+    /// Every letter of a frame comes through here. Texts are cleaned before, and what was forgotten ends here.
     fn symbol(&mut self, cluster: &str) -> Symbol {
         let mut chars = cluster.chars();
         if let (Some(only), None) = (chars.next(), chars.next()) {
-            return Symbol(only as u32);
+            return Symbol(if text::is_order(only) { '\u{fffd}' } else { only } as u32);
         }
         if let Some(index) = self.by_cluster.get(cluster) {
             return Symbol(TABLE | index);
@@ -83,8 +84,9 @@ impl Table {
         }
     }
 
+    /// Every address of a frame comes through here. One that is more than an address is none, and its words stay.
     fn link(&mut self, link: Option<&Arc<str>>) -> u16 {
-        let Some(link) = link else { return 0 };
+        let Some(link) = link.filter(|link| !link.contains(text::is_order)) else { return 0 };
         if let Some(id) = self.by_link.get(link) {
             return *id;
         }
@@ -596,6 +598,22 @@ mod tests {
         let abilities = Abilities { whole_frames: true, links: true };
         screen.flush(&Theme::new(Depth::True, Some(Ground::DARK)), abilities, &mut out);
         String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn a_frame_has_only_letters_and_addresses() {
+        let mut screen = Screen::new(20, 3);
+        screen.put(0, 0, 20, "one\r\ntwo\u{2028}three", TEXT);
+        assert_eq!(screen.text().lines().next(), Some("onetwo\u{fffd}three"));
+        assert!(!flush(&mut screen).contains('\u{2028}'));
+        for (address, is_link) in [("https://a.b/é漢?c=d%20e", true), ("https://a.b/\tc", false)] {
+            let mut line = Line::default();
+            line.push_link("docs", TEXT, Some(address.into()));
+            let mut screen = Screen::new(20, 3);
+            screen.put_line(0, 0, 20, &line);
+            let out = flush(&mut screen);
+            assert!(out.contains("docs") && out.contains(address) == is_link, "{out:?}");
+        }
     }
 
     #[test]

@@ -217,6 +217,11 @@ impl Config {
         &self.settings
     }
 
+    /// Whether the person lets us open what Claude Code has on this computer.
+    pub fn reads_claude_code(&self) -> bool {
+        self.settings.claude_files != Some(false)
+    }
+
     /// Whose files count in this session.
     pub fn levels(&self) -> Levels {
         self.options.levels
@@ -691,6 +696,8 @@ fn shares(all: &Node, node: &Node) -> bool {
         }
 }
 
+const OUTSIDE: &str = "it is a link that leads out of the project";
+
 fn read_text(path: &Path) -> Result<String, Unread> {
     let content = files::read(path, LARGEST)?;
     if content.is_cut() {
@@ -964,6 +971,10 @@ impl<'a> Loader<'a> {
     }
 
     fn file(&mut self, level: Level, file: &Path, foreign: bool) {
+        if level.is_project() && files::away(file).is_some() {
+            self.report(level, file, 0, format!("The settings can't be read: {OUTSIDE}."), Severity::Unsafe);
+            return;
+        }
         // Started in the home folder, or where a link of the person leads, it was read as theirs already.
         let real = files::canonical(file).ok();
         let is_same = |known: &Path| known == file || real.is_some() && files::canonical(known).ok() == real;
@@ -1009,7 +1020,7 @@ impl<'a> Loader<'a> {
         let project =
             self.view.as_ref().map_or_else(|| self.project.clone(), |view| view.project(&self.project));
         if !project.holds(&file) {
-            return Err(Unread::Unusable("it is a link that leads out of the project".into()));
+            return Err(Unread::Unusable(OUTSIDE.into()));
         }
         Ok(text)
     }
@@ -1018,6 +1029,11 @@ impl<'a> Loader<'a> {
     fn mcp_json(&mut self, level: Level, file: &Path) {
         // Nothing in it only protects.
         if !self.options.levels.has(level) {
+            return;
+        }
+        if level.is_project() && files::away(file).is_some() {
+            let message = format!("The MCP servers can't be read: {OUTSIDE}.");
+            self.report(level, file, 0, message, Severity::Warning);
             return;
         }
         self.stamps.push((file.into(), Stamp::of(file)));
@@ -1167,8 +1183,10 @@ impl<'a> Loader<'a> {
             view: self.view.as_deref(),
         };
         let folders = [self.project.cwd.clone(), self.project.root.clone()];
+        let has_a_yes = self.trust.has_a_yes();
+        let may_look = |file: &PathBuf| has_a_yes || files::away(file).is_none();
         for held in self.held.iter_mut().filter(|held| !held.lines.is_empty()) {
-            for file in checker.complete(held, &folders) {
+            for file in checker.complete(held, &folders).into_iter().filter(may_look) {
                 self.stamps.push((file.clone(), Stamp::of(&file)));
             }
         }
@@ -1211,7 +1229,7 @@ impl<'a> Loader<'a> {
         }
         let mut gone = Vec::new();
         for (path, item) in items {
-            for file in checker.files_of(&item, &folders) {
+            for file in checker.files_of(&item, &folders).into_iter().filter(may_look) {
                 self.stamps.push((file.clone(), Stamp::of(&file)));
             }
             if let Err(held) = checker.check(&item, &folders) {

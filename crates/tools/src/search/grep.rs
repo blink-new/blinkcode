@@ -24,6 +24,7 @@ use crate::place::{Opener, Place};
 use crate::{
     args::parse,
     tool::{Form, Shared, floor, from_spec, lock, quiet, shown, spec},
+    walk::PassedBy,
 };
 
 const LINES: usize = 200;
@@ -139,6 +140,7 @@ impl Tool for Grep {
 struct Search {
     matcher: RegexMatcher,
     walk: WalkBuilder,
+    passed: PassedBy,
     root: Place,
     mode: Mode,
     numbers: bool,
@@ -169,7 +171,8 @@ impl Search {
         let multiline = args.multiline || args.pattern.contains("\\n") || args.pattern.contains('\n');
         let (matcher, note) = matcher(&args.pattern, args.ignore_case, multiline, args.multiline)?;
         let skips = (shared.options.passes_over)(root.real(), true);
-        let mut walk = crate::walk::files(root, shared.confinement(root.real(), context), skips);
+        let passed = PassedBy::default();
+        let mut walk = crate::walk::files(root, shared.confinement(root.real(), context), skips, &passed);
         if let Some(globs) = &args.glob {
             let mut only = OverrideBuilder::new(&**root);
             for glob in split_globs(globs) {
@@ -195,6 +198,7 @@ impl Search {
         Ok(Self {
             matcher,
             walk,
+            passed,
             root: root.clone(),
             mode,
             numbers: args.numbers.unwrap_or(true),
@@ -288,6 +292,9 @@ impl Search {
         };
         if let Some(note) = &self.note {
             text.push_str(&format!("\n[{note}]"));
+        }
+        if let Some(passed) = self.passed.said(|folder| shared.shown(folder, context)) {
+            text.push_str(&format!("\n{passed}"));
         }
         if late.into_inner() {
             text.push_str(&format!(

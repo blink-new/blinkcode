@@ -344,7 +344,7 @@ impl App {
         self.say("Stopped. The conversation is as it was");
     }
 
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         self.stopped_at = Some(self.now);
         if let Some(turn) = &mut self.turn {
             turn.is_stopping = true;
@@ -1106,16 +1106,19 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork)
-                if self.turn.is_some() || !self.own.is_empty() =>
-            {
-                self.say("Still working. Press Esc to stop before you exit.");
+            // A copy of half a turn would be one of something that nobody has seen.
+            Asked::Session(SessionWish::Fork) if self.has_work() => {
+                self.say("Still working. Press Esc to stop, and then /fork");
             }
             Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
                 self.say("Nothing to fork yet");
             }
-            Asked::New => self.go(None),
+            Asked::New => {
+                self.leaves_work();
+                self.stop_and_go(None);
+            }
             Asked::Session(wish) => {
+                self.leaves_work();
                 self.is_leaving = matches!(wish, SessionWish::Open(_) | SessionWish::Fork);
                 self.effects.push(Effect::Session(wish));
             }
@@ -1598,6 +1601,20 @@ impl App {
             && is("resume", self.command_name())
     }
 
+    /// Below the list, as long as it is open. Whoever chooses one while something works stops that.
+    pub(super) fn say_keys_of_sessions(&mut self) {
+        if !self.is_choosing_session() {
+            return;
+        }
+        let hint = match (self.has_work(), self.everywhere) {
+            (false, false) => "ctrl+a all folders",
+            (false, true) => "ctrl+a this folder",
+            (true, false) => "enter stop here and open   ctrl+a all folders",
+            (true, true) => "enter stop here and open   ctrl+a this folder",
+        };
+        self.menu.iter_mut().for_each(|menu| menu.hint = Some(hint));
+    }
+
     pub(super) fn search(&mut self, query: String) {
         self.look_for(query, true);
     }
@@ -1628,8 +1645,8 @@ impl App {
                     (false, true) => "No session matches",
                 };
                 menu.nothing = Some(nothing.into());
-                menu.hint = Some(if self.everywhere { "ctrl+a this folder" } else { "ctrl+a all folders" });
             }
+            self.say_keys_of_sessions();
             self.effects.push(Effect::FindSessions { asked: self.asked, query, everywhere: self.everywhere });
             return;
         }

@@ -3,6 +3,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_protocol::away;
+
 use crate::paths::{firm as firm_of, real, straight};
 
 /// Where the folders lead that the person named. A command can put a link in the place of one, and the next session
@@ -29,7 +31,8 @@ pub struct Named {
 /// A folder that stays closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Turned {
-    /// Where it led when it was first used. Nowhere yet: a link of the project leads out of it.
+    /// Where it led when it was first used. Nowhere yet: a link of the project leads out of it, or it lies on another
+    /// computer.
     pub before: Option<PathBuf>,
     pub now: PathBuf,
 }
@@ -48,6 +51,13 @@ impl Led {
         for Named { folder, is_for_here } in named {
             let written = straight(&folder);
             let before = known.get(&written);
+            // To look at another computer is to go there, and nobody goes because a file of a project names it.
+            if let Some(now) = away(&folder)
+                && before != Some(&now)
+            {
+                led.closed.insert(folder, Turned { before: before.cloned(), now });
+                continue;
+            }
             let firm = firm_of(&folder, &is_changeable);
             let is_firm = firm.is_some();
             let leads_to = firm.unwrap_or_else(|| real(&folder));

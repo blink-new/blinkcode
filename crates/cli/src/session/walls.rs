@@ -3,6 +3,7 @@
 
 use std::{
     collections::BTreeSet,
+    ffi::OsStr,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -10,7 +11,7 @@ use std::{
 use blinkcode_api::Confinement;
 use blinkcode_config::{Config, LanguageServer, Level, ProjectFiles, SandboxNetwork, with_tilde};
 use blinkcode_permissions::{Hold, Led};
-use blinkcode_protocol::PermissionMode;
+use blinkcode_protocol::{OTHER_COMPUTERS, PermissionMode, away, is_on_another_computer};
 use blinkcode_tools::{
     Formatters, Helper,
     lsp::{Server, Servers},
@@ -133,7 +134,6 @@ pub fn own_folders(config: &Config) -> Vec<PathBuf> {
 
 pub fn folders(config: &Config, cwd: &Path, led: &Led) -> Folders {
     let settings = config.settings();
-    let real = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
     let project = &config.project().root;
     // A folder that is added begins where the session works, and a place of the sandbox at the top of the project, as
     // the rules read both.
@@ -142,6 +142,7 @@ pub fn folders(config: &Config, cwd: &Path, led: &Led) -> Folders {
         settings.permissions.additional_directories.iter().map(|text| config.paths().resolve(at, text));
     let named = settings.sandbox.writable.iter().map(|text| config.paths().resolve(project, text));
     let mut open: Vec<_> = added.chain(named).filter_map(|folder| led.leads_to(&folder)).collect();
+    let real = |folder: PathBuf| folder.canonicalize().unwrap_or(folder);
     let own = [project.clone(), cwd.to_owned()].map(real);
     if wide::is_too_wide(&own[0], &wide::homes(config)) {
         // Whoever wants the home folder as a project names it, once.
@@ -191,8 +192,12 @@ impl Walls {
             // A folder of their own: commands may write there, and to nothing else that is ours.
             outputs: outputs.join("commands"),
             left_alone,
-            hidden: ours(config),
-            readable: readable(config).iter().filter_map(|path| led.leads_to(path)).collect(),
+            hidden: [ours(config), other_computers()].concat(),
+            readable: {
+                let named = readable(config).into_iter().filter_map(|path| led.leads_to(&path));
+                let path = std::env::var_os("PATH").unwrap_or_default();
+                named.chain(own_on_other_computers(wide::homes(config), &path)).collect()
+            },
             sockets: places_of(config, "network.unixSockets", is_own, &place),
             is_on: cautious || nothing_may || settings.enabled != Some(false),
             may_leave: !nothing_may && !settings.only_excluded_leave,
@@ -377,21 +382,42 @@ impl Walls {
             let is_meant = |path: &&PathBuf| mode != PermissionMode::Bypass || !self.is_in_main(path);
             writable.extend(also_writable.iter().filter(is_meant).cloned());
         }
-        let unreadable = [&*self.hidden, &*closed.unreadable].concat();
+        let (unreadable, far) = self.without_other_computers(&closed.unreadable);
+        let (read_only, _) = self.without_other_computers(&closed.read_only);
+        let readable: Vec<PathBuf> = {
+            let named = self.readable.iter().filter(|path| !is_below(path, &unreadable));
+            let all: BTreeSet<_> = named.chain(&closed.readable).collect();
+            // Nobody looks at another computer while the question is open.
+            let stays = |path: &&PathBuf| is_on_another_computer(path) || !leads_elsewhere(path);
+            all.into_iter().filter(stays).filter(|path| !is_in_one(path, &far)).cloned().collect()
+        };
+        // To hide something the sandbox looks at it, so only where a command gets to it.
+        let far = far.iter().filter(|path| is_in_one(path, &readable));
         Ok(Confinement::Sandbox {
             writable,
-            unreadable,
-            read_only: [&*self.left_alone, &*closed.read_only].concat(),
-            readable: {
-                let named = self.readable.iter().filter(|path| !is_below(path, &closed.unreadable));
-                let all: BTreeSet<_> = named.chain(&closed.readable).collect();
-                all.into_iter().filter(|path| !leads_elsewhere(path)).cloned().collect()
-            },
+            unreadable: self.hidden.iter().chain(&unreadable).chain(far).cloned().collect(),
+            read_only: [&*self.left_alone, &*read_only].concat(),
+            readable,
             without_variables: closed.variables.clone(),
             unix_sockets: self.sockets.clone(),
             network: false,
             only_hosts: None,
         })
+    }
+
+    /// Places that are closed, and apart from them those on other computers, by the names they have there.
+    fn without_other_computers(&self, places: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+        let (mut here, mut far) = (Vec::new(), Vec::new());
+        // Without such a folder nothing leads there.
+        let has_any =
+            self.hidden.iter().any(|folder| OTHER_COMPUTERS.iter().any(|one| folder == Path::new(one)));
+        for place in places {
+            match away(place).filter(|_| has_any) {
+                Some(there) => far.push(there),
+                None => here.push(place.clone()),
+            }
+        }
+        (here, far)
     }
 }
 
@@ -426,6 +452,25 @@ fn ours(config: &Config) -> Vec<PathBuf> {
     vec![config.paths().data.clone(), config.paths().config.join("provider-keys.json")]
 }
 
+/// A program in the sandbox would look there without a question. What the person has opened in them stays open: it has
+/// the more exact name.
+pub fn other_computers() -> Vec<PathBuf> {
+    OTHER_COMPUTERS.iter().map(PathBuf::from).filter(|folder| folder.symlink_metadata().is_ok()).collect()
+}
+
+/// What of theirs lies there and every command needs: the home folder, and the programs of the `PATH` with what belongs
+/// to them.
+fn own_on_other_computers(homes: Vec<PathBuf>, path: &OsStr) -> Vec<PathBuf> {
+    // `/`, `net`, the computer, and what it shares.
+    const A_SHARE: usize = 4;
+    let programs = std::env::split_paths(path).map(|folder| {
+        let folder = away(&folder).unwrap_or(folder);
+        let around = folder.parent().filter(|around| around.components().count() > A_SHARE);
+        around.filter(|_| folder.ends_with("bin")).map(Path::to_path_buf).unwrap_or(folder)
+    });
+    homes.into_iter().chain(programs).filter(|folder| is_on_another_computer(folder)).collect()
+}
+
 /// The places that `sandbox.readable` opens, for commands and for the tools that read files. Only the person and
 /// the company can open one: a trusted project may still change with the next `git pull`. Inside a place that the
 /// settings close a more exact one is open, but only the company opens what it has closed, and nobody our own folder.
@@ -436,10 +481,8 @@ pub fn readable(config: &Config) -> Vec<PathBuf> {
     let place = |text: &String| config.paths().resolve(&config.project().root, text);
     let shut = config.settings().sandbox.unreadable.iter().map(place);
     // The one that says it is no more exact than the one that is said.
-    let same: Vec<PathBuf> =
-        shut.flat_map(|path| [path.canonicalize().unwrap_or_else(|_| path.clone()), path]).collect();
-    let is_same =
-        |path: &PathBuf| same.contains(path) || path.canonicalize().is_ok_and(|real| same.contains(&real));
+    let same: Vec<PathBuf> = shut.flat_map(|path| [real(&path), path]).collect();
+    let is_same = |path: &PathBuf| same.contains(path) || same.contains(&real(path));
     let is_company = |level| level == Level::Company;
     let of_company = places_of(config, "readable", is_company, &place);
     let of_person = places_of(config, "readable", |level| is_own(level) && !is_company(level), &place);
@@ -474,9 +517,20 @@ fn places_of(
     texts.filter(|text| counts.contains(text)).map(|text| place(&text)).collect()
 }
 
+/// Whether a path lies in one of these by its letters, in whatever size. Nobody looks there.
+fn is_in_one(path: &Path, places: &[PathBuf]) -> bool {
+    let low = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    !places.is_empty() && places.iter().any(|place| low(path).starts_with(low(place)))
+}
+
+/// Where a path leads. For one on another computer that is its name there: a file of a project can name it, and nobody
+/// looks at it for that.
+fn real(path: &Path) -> PathBuf {
+    away(path).or_else(|| path.canonicalize().ok()).unwrap_or_else(|| path.to_owned())
+}
+
 /// Also when a link leads there.
 fn is_below(path: &Path, places: &[PathBuf]) -> bool {
-    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
     let known = real(path);
     places.iter().any(|place| path.starts_with(place) || known.starts_with(real(place)))
 }

@@ -1,6 +1,6 @@
 //! What answers when nobody is signed in to Blink: a model of another provider, with a key of one's own.
 
-use blinkcode_account::Environment;
+use blinkcode_account::{Environment, Wanted};
 use blinkcode_config::Config;
 use blinkcode_models::Endpoint;
 use serde_json::{Value, json};
@@ -29,11 +29,15 @@ pub async fn find(config: &Config, environment: &Environment) -> Option<Result<O
         if let Err(refused) = config.policy().provider(provider) {
             return Some(Err(refused.into()));
         }
-        let found = provider_key::of(config, environment, &endpoint).await;
+        let found = provider_key::of(config, environment, &endpoint, Wanted::Now).await;
         return Some(found.map(|found| Other { endpoint, model: Some(model.clone()), found }));
     }
-    let (endpoint, found) = provider_key::all_saved(config).await.into_iter().next()?;
-    Some(Ok(Other { endpoint, model: None, found }))
+    for endpoint in provider_key::who_is_saved(config).await {
+        if let Some(found) = provider_key::read_saved(config, &endpoint).await {
+            return Some(Ok(Other { endpoint, model: None, found }));
+        }
+    }
+    None
 }
 
 impl Other {

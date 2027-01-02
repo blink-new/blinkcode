@@ -13,6 +13,7 @@ use std::{
 use blinkcode_config::{Config, Edit, Level, Options, Paths, clean, has_secret, hide_secrets};
 use blinkcode_mcp::{Found, Imported, Places, Scope, find_foreign};
 use blinkcode_models::{Catalog, Endpoint};
+use blinkcode_protocol::away;
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -192,15 +193,59 @@ fn sources(config: &Config, only: Option<Tool>) -> Vec<Source> {
     for file in profiles {
         add(Tool::Codex, file, Level::User, Form::CodexProfile);
     }
-    // Started in the home folder, its files are the person's. It can have two names: by a link, or a short
-    // one on Windows.
-    let real = |folder: &Path| folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
-    let real_home = real(&home);
-    for folder in config.project().folders().into_iter().filter(|folder| real(folder) != real_home) {
+    for folder in project_folders(config, &home) {
         for file in both(&folder).into_iter().chain(both(&folder.join(".opencode"))) {
-            add(Tool::Opencode, file, Level::ProjectLocal, Form::OpenCode);
+            if may_look(config, &file) {
+                add(Tool::Opencode, file, Level::ProjectLocal, Form::OpenCode);
+            }
         }
-        add(Tool::Codex, folder.join(".codex/config.toml"), Level::ProjectLocal, Form::Codex);
+        let file = folder.join(".codex/config.toml");
+        if may_look(config, &file) {
+            add(Tool::Codex, file, Level::ProjectLocal, Form::Codex);
+        }
+    }
+    all
+}
+
+/// To look at what a project links to another computer is to go there, so that waits for the yes to the folder.
+fn may_look(config: &Config, path: &Path) -> bool {
+    config.trust().has_a_yes() || away(path).is_none()
+}
+
+/// The folders of the project. Started in the home folder, its files are the person's. It can have two names: by a link,
+/// or a short one on Windows.
+fn project_folders(config: &Config, home: &Path) -> Vec<PathBuf> {
+    let real = |folder: &Path| folder.canonicalize().unwrap_or_else(|_| folder.to_owned());
+    let real_home = real(home);
+    config.project().folders().into_iter().filter(|folder| real(folder) != real_home).collect()
+}
+
+/// What of a project is left out because it leads to another computer. A folder that does is named once.
+fn left_away(config: &Config, only: Option<Tool>) -> Vec<String> {
+    let Some(home) = &config.paths().home else { return Vec::new() };
+    let mut all = Vec::new();
+    for folder in project_folders(config, home) {
+        for (tool, inside, names) in [
+            (Tool::Opencode, "", &["opencode.json", "opencode.jsonc"][..]),
+            (Tool::Opencode, ".opencode", &["opencode.json", "opencode.jsonc"]),
+            (Tool::Codex, ".codex", &["config.toml"]),
+        ] {
+            if only.is_some_and(|only| only != tool) {
+                continue;
+            }
+            let inside = folder.join(inside);
+            let files = names.iter().map(|name| inside.join(name));
+            let links = if may_look(config, &inside) { files.collect() } else { vec![inside.clone()] };
+            for link in links.into_iter().filter(|link| !may_look(config, link)) {
+                let there = away(&link).unwrap_or_default();
+                all.push(clean(&format!(
+                    "{}'s {} leads to another computer, {}. Trust this folder to bring it over.",
+                    tool.name(),
+                    link.strip_prefix(&folder).unwrap_or(&link).display(),
+                    there.display()
+                )));
+            }
+        }
     }
     all
 }
@@ -320,8 +365,12 @@ async fn import(config: Config, arguments: &Arguments) -> Result<Exit, Failure> 
     if arguments.from.is_none() {
         about_claude(&config);
     }
+    let left = left_away(&config, arguments.from);
+    left.iter().for_each(|line| out::folded(line));
     if found.is_empty() {
-        out::folded("OpenCode and Codex have no settings here.");
+        if left.is_empty() {
+            out::folded("OpenCode and Codex have no settings here.");
+        }
         return Ok(Exit::Done);
     }
     out::folded("+ can come over   = is here already   - has no place here");
@@ -457,9 +506,9 @@ fn chosen(servers: &[Found], answer: &str) -> Result<Vec<Found>, String> {
 
 /// Its files need no import, and somebody who has them asks about them.
 fn about_claude(config: &Config) {
-    let home = config.paths().home.iter().map(PathBuf::as_path);
-    let mut folders = home.chain([&*config.project().root]).map(|folder| folder.join(".claude"));
-    if !folders.any(|folder| folder.is_dir()) {
+    let of_person = config.paths().home.iter().map(|home| home.join(".claude")).any(|folder| folder.is_dir());
+    let of_project = config.project().root.join(".claude");
+    if !of_person && !(may_look(config, &of_project) && of_project.is_dir()) {
         return;
     }
     out::folded(if config.settings().claude_files == Some(false) {

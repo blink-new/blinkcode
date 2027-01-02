@@ -56,7 +56,10 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
     }
     let store = Store::open(data).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
-        Some(sessions::find(&store, text, &cwd).map_err(|(exit, message)| Failure { exit, message })?)
+        Some(
+            sessions::find_to_open(&store, text, &cwd)
+                .map_err(|(exit, message)| Failure { exit, message })?,
+        )
     } else if cli.continue_last {
         let last = sessions::latest(&store, &[&cwd])
             .map_err(|why| Failure { exit: Exit::Failed, message: format!("{why}.") })?;

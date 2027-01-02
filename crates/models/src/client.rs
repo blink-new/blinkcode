@@ -184,6 +184,9 @@ struct Inner {
     net: Net,
     options: ClientOptions,
     catalog: Catalog,
+    /// The list couldn't be fetched, and may come once the provider can be reached.
+    misses_list: AtomicBool,
+    asked_again_for_list: AtomicBool,
     learned: Mutex<Learned>,
     /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
     /// after a change the old one is gone.
@@ -206,6 +209,8 @@ struct SignedIn {
     key: Option<Secret>,
     account: Option<String>,
     renews: Option<Renews>,
+    /// The key is one that the person has saved, and counts until it is refused.
+    is_saved: bool,
 }
 
 impl SignedIn {
@@ -336,7 +341,12 @@ impl Client {
         let signed_in = match std::mem::take(&mut endpoint.key) {
             Key::Value(key) => {
                 options.masker.add([key.clone()]);
-                Some(SignedIn { key: Some(key), account: endpoint.account.take(), renews: None })
+                Some(SignedIn {
+                    key: Some(key),
+                    account: endpoint.account.take(),
+                    renews: None,
+                    is_saved: false,
+                })
             }
             other => {
                 endpoint.key = other;
@@ -353,6 +363,8 @@ impl Client {
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             is_signed_out: AtomicBool::default(),
+            misses_list: AtomicBool::default(),
+            asked_again_for_list: AtomicBool::default(),
             command_key: PrintedKey::new(),
             headers: Mutex::default(),
             headers_asked: tokio::sync::Mutex::default(),
@@ -400,13 +412,20 @@ impl Client {
     /// with the key it has. `account` is who pays, when that is known.
     pub fn sign_in(&self, key: Secret, account: Option<String>) {
         self.0.options.masker.add([key.clone()]);
-        self.signs_in(SignedIn { key: Some(key), account, renews: None });
+        self.signs_in(SignedIn { key: Some(key), account, renews: None, is_saved: false });
     }
 
     /// The same with a key that comes from somewhere else each time it is too old or refused. Nobody is asked
     /// before the first request needs it.
     pub fn sign_in_by(&self, renews: Renews) {
-        self.signs_in(SignedIn { key: None, account: None, renews: Some(renews) });
+        self.signs_in(SignedIn { key: None, account: None, renews: Some(renews), is_saved: false });
+    }
+
+    /// This key is saved somewhere, and `reads` looks there again when it was refused: somebody may have saved another
+    /// one meanwhile.
+    pub fn with_saved_key(&self, key: Secret, reads: Renews) {
+        self.0.options.masker.add([key.clone()]);
+        self.signs_in(SignedIn { key: Some(key), account: None, renews: Some(reads), is_saved: true });
     }
 
     fn signs_in(&self, new: SignedIn) {
@@ -550,7 +569,11 @@ impl Client {
     pub async fn refresh_models(&self) -> Result<usize, ModelError> {
         let Some(url) = self.0.endpoint.list_url() else { return Ok(0) };
         let asked = self.0.catalog.ask();
-        let answer = self.get_json(&url, false).await?;
+        let answer = self.get_json(&url, false).await;
+        // One that has no list says so, and isn't asked again.
+        let may_come = answer.as_ref().err().is_some_and(ModelError::may_retry);
+        self.0.misses_list.store(may_come, Ordering::Relaxed);
+        let answer = answer?;
         match self.0.catalog.accept(&asked, &answer) {
             Ok(count) => Ok(count),
             // The list is in use; the next start fetches it again.
@@ -559,6 +582,17 @@ impl Client {
                 let message = format!("{}: {error}.", self.0.endpoint.title());
                 Err(ModelError::Unavailable { message, retry_after: None, status: None })
             }
+        }
+    }
+
+    /// The provider has just answered, so it can be reached. A list that couldn't be fetched, as on a laptop that was
+    /// opened a moment before, is asked for once more.
+    fn fetch_missed_list(&self) {
+        let is_time = self.0.misses_list.load(Ordering::Relaxed)
+            && !self.0.asked_again_for_list.swap(true, Ordering::Relaxed);
+        if is_time {
+            let client = self.clone();
+            tokio::spawn(async move { client.refresh_models().await.ok() });
         }
     }
 
@@ -691,7 +725,7 @@ impl Client {
 
     fn how_to_sign_in(&self, has_key: bool) -> String {
         let id = &self.0.endpoint.id;
-        if self.signed_in().as_ref().is_some_and(|now| now.renews.is_some()) {
+        if self.signed_in().as_ref().is_some_and(|now| now.renews.is_some() && !now.is_saved) {
             return "The key comes from `apiKeyHelper` in your settings. Run that command to check for errors.".into();
         }
         match &self.0.endpoint.key {
@@ -714,7 +748,9 @@ impl Client {
     async fn key(&self, renew: bool) -> Result<Option<Secret>, ModelError> {
         loop {
             let Some(now) = self.signed_in().clone() else { break };
-            let Some(renews) = &now.renews else { return Ok(now.key) };
+            let Some(renews) = now.renews.as_ref().filter(|_| renew || !now.is_saved) else {
+                return Ok(now.key);
+            };
             let key = renews(renew).await;
             let mut signed_in = self.signed_in();
             // While the program ran, somebody may have signed out, or in with another key.
@@ -1016,6 +1052,7 @@ impl Client {
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
             self.trust_packing(is_packed);
+            self.fetch_missed_list();
             response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }
@@ -1144,7 +1181,11 @@ impl Client {
                     let expired = has_another && matches!(refused.error, ModelError::SignIn { .. });
                     if expired && !std::mem::replace(&mut renewed, true) {
                         self.fetch_headers(true).await?;
-                        key = self.key(true).await?;
+                        let before = std::mem::replace(&mut key, self.key(true).await?);
+                        // What was refused is still what is saved.
+                        if key == before && self.signed_in().as_ref().is_some_and(|now| now.is_saved) {
+                            return Err(refused);
+                        }
                     } else if let Some(notice) = self.learn(&request, &prepared, &refused) {
                         notices.push(notice);
                     } else if refused.was_unreadable {

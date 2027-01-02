@@ -6,7 +6,7 @@ mod support;
 
 use blinkcode_testkit::{
     Key, Reply, Terminal,
-    look::{has_begun, is_chosen, is_idle, is_over},
+    look::{Marks, has_begun, is_chosen, is_idle, is_over},
 };
 use serde_json::json;
 use support::{person::*, *};
@@ -275,7 +275,8 @@ async fn a_prompt_sent_before_the_next_session_is_there_goes_along() {
             asks(&terminal, "first", "One.");
             say(&terminal, command);
             let wait = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
-            wait(10);
+            // In one piece with what follows, Enter would be a line break in a paste.
+            terminal.wait_until("the command to be taken", |screen| !screen.contains(command)).unwrap();
             terminal.type_text("my next words").unwrap();
             wait(pause);
             terminal.press(Key::Enter).unwrap();
@@ -602,4 +603,50 @@ async fn an_exported_session_has_its_long_words() {
     }
     assert!(stage.read("all.json").contains("thought row 999"), "the JSON has the thoughts as well");
     assert_eq!(leave(terminal), 0);
+}
+
+/// Whoever chooses another session while an answer runs wants to be there. The work here stops as with Esc, the chosen one
+/// opens, and what was stopped is in the list like any other. The same with a name and for a new session. A name that
+/// nobody has stops nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_choice_stops_the_work_here_and_opens_the_other_one() {
+    for way in ["/sessions ", "/resume first", "/new"] {
+        let stage = stage(&["One."]).await;
+        assert_eq!(stage.run(&["-p", "first", "--name", "first"]).await.code, Some(0));
+        stage.model.push(Reply::text("It never ends").hangs_after(1));
+        let terminal = open(&stage, ASKS, &[]);
+        terminal.wait_until("the session to begin", has_begun).unwrap();
+        say(&terminal, "work for ever");
+        terminal.wait_until("the answer to run", |screen| screen.contains("esc stop")).unwrap();
+        stage.until_asked(2).await;
+
+        say(&terminal, "/resume nobody has this");
+        let screen = terminal.wait_for("No session is called “nobody has this”").unwrap();
+        assert!(screen.contains("esc stop"), "nothing stops for a name that leads nowhere: {screen}");
+
+        terminal.type_text(way).unwrap();
+        if way.ends_with(' ') {
+            let is_there =
+                |screen: &str| screen.marks("first") && screen.contains("enter stop here and open");
+            terminal.wait_until("the list, with what Enter does", is_there).unwrap();
+        } else {
+            // In one piece with the words, Enter would be a part of a paste.
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        }
+        terminal.press(Key::Enter).unwrap();
+        let is_there = |screen: &str| {
+            let says = if way == "/new" { is_idle(screen) } else { screen.contains("One.") };
+            says && !screen.contains("work for ever") && !screen.contains("esc stop")
+        };
+        terminal.wait_until("the chosen session", is_there).unwrap();
+
+        stage.model.push(Reply::text("Two."));
+        say(&terminal, "second");
+        terminal.wait_for("Two.").unwrap();
+        assert!(!stage.asked().last().unwrap().to_string().contains("work for ever"), "{way}");
+        terminal.type_text("/resume ").unwrap();
+        terminal.wait_for("work for ever").unwrap();
+        terminal.press(Key::Escape).unwrap();
+        assert_eq!(leave(terminal), 0, "{way}");
+    }
 }

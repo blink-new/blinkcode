@@ -26,7 +26,6 @@ mod server_here;
 pub mod servers;
 mod settings;
 mod status;
-mod takeover;
 mod trust;
 
 use std::{
@@ -39,13 +38,13 @@ use std::{
 
 use blinkcode_config::{Config, Paths};
 use blinkcode_engine::Session;
-use blinkcode_models::{Client, Providers};
+use blinkcode_models::{Providers, estimate_request};
 use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionMode};
 use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
     App, CustomCommand, Ended, Entrance, Help, Inbox, Look, Options, Sandbox, Setup, Unread, Words, end_by,
-    mode_name, run_plain,
+    format::thousands, mode_name, run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -56,7 +55,6 @@ use paying::Paying;
 use serde_json::Value;
 use server_here::ServerHere;
 use servers::Desk;
-use takeover::Takeover;
 use tempfile::TempDir;
 use tokio::{
     sync::{Notify, mpsc, watch},
@@ -127,7 +125,11 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
             sessions::has_none(&here).then(none)
         }
         Some(text) => match sessions::look_for(text, &here) {
-            Ok(()) => None,
+            // Looked for once. By its ID everybody after this opens the same one.
+            Ok(id) => {
+                args.resume = Some(id.to_string());
+                None
+            }
             Err(why) => {
                 out::error(&why);
                 return Exit::Usage;
@@ -370,8 +372,6 @@ struct Started {
     /// What the person's own status line is told.
     facts: own_line::Facts,
     config: Config,
-    client: Client,
-    model: String,
     servers: Option<Servers>,
     /// The commands of the session.
     background: Background,
@@ -384,29 +384,17 @@ struct Started {
 
 /// With a task, that goes out before the person has read anything.
 async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Started, Failure> {
-    let Assembled {
-        session,
-        session_id,
-        start,
-        scratch,
-        config,
-        model,
-        live,
-        held,
-        skills,
-        kinds,
-        handles,
-        ..
-    } = assemble(Request {
-        args,
-        attended: true,
-        has_screen: true,
-        reads_first: !has_task,
-        folder: None,
-        priced: &[],
-        goes_on: Some(goes_on),
-    })
-    .await?;
+    let Assembled { session, session_id, start, scratch, config, live, held, skills, kinds, handles, .. } =
+        assemble(Request {
+            args,
+            attended: true,
+            has_screen: true,
+            reads_first: !has_task,
+            folder: None,
+            priced: &[],
+            goes_on: Some(goes_on),
+        })
+        .await?;
     let (mut before, mut unread) = (Vec::new(), None);
     let mut name = args.name.clone();
     if args.resume.is_some() || args.continue_last {
@@ -426,8 +414,6 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         name = folder::given_name(&session_id);
     }
     let id = (!args.no_session_persistence).then(|| session_id.clone());
-    // The one it begins with. Another one can come later, and what is asked here is before that.
-    let (_, client, _) = handles.providers.of(&model);
     let effort = RealEffort::new(handles.providers.clone(), &start, handles.effort);
     // A session that goes on doesn't say again what it runs on.
     let facts =
@@ -471,8 +457,6 @@ async fn start(args: &RunArgs, has_task: bool, goes_on: GoesOn) -> Result<Starte
         is_bare: args.bare,
         facts,
         config,
-        client,
-        model,
         servers: handles.servers,
         background: handles.background,
         writer: handles.writer,
@@ -494,6 +478,19 @@ fn goes_out(command: &Command) -> Option<Vec<Part>> {
         _ => return None,
     };
     Some(vec![Part::Text { text: format!("/{name} {words}").trim_end().to_owned() }])
+}
+
+/// What somebody gets with a conversation of another program, before they say anything in it: where it is from, and how
+/// much a model reads with the first prompt.
+async fn where_from(args: &RunArgs, has_task: bool, started: &Started) -> Option<String> {
+    let id = started.id.as_ref().filter(|_| args.resume.is_some() && !has_task)?.parse().ok()?;
+    let store = Store::open(&started.config.paths().data).ok()?;
+    let (agent, prompts) = store.read(&id).ok()?.untouched_since()?;
+    let request = started.session.would_send(Vec::new()).await?;
+    let (tokens, s) = (thousands(estimate_request(&request)), if prompts == 1 { "" } else { "s" });
+    Some(format!(
+        "From {agent}: {prompts} prompt{s}, about {tokens} tokens. Nothing was sent, and the original is unchanged"
+    ))
 }
 
 /// Something the person should know, beside what the session says.
@@ -722,6 +719,9 @@ async fn relay(
     for command in chosen.commands() {
         now.started.session.send(command).await;
     }
+    if let Some(text) = where_from(&args, has_task, &now.started).await {
+        inbox.send(notice(text));
+    }
     // Beside the first frames: nobody should find out by typing in vain.
     let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
     let answered = inbox.clone();
@@ -744,14 +744,15 @@ async fn relay(
     tokio::spawn(async move { warner.watch(calls, |text| warned.send(notice(text))).await });
     let mut server_here = ServerHere::default();
     server_here.look(now.started.effort.who_answers(), inbox.clone());
-    let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
-    let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     // Given while the session started, so before the person could read that another model answers.
     let mut unread = if now.started.has_stand_in { commands.len() } else { 0 };
     loop {
         tokio::select! {
-            () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
+            () = crate::presence::TERMINAL.came() => {
+                now.started.effort.open_early();
+                server_here.look_again(now.started.effort.who_answers(), &inbox);
+            }
             // Whatever is wrong with the new one is said after the next prompt.
             () = now.started.who_pays.changed() => {
                 let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
@@ -772,7 +773,7 @@ async fn relay(
                     now.started.session.send(command).await;
                 }
             }
-            _ = look_again.tick(), if now.started.effort.may_change() => {
+            () = now.started.effort.news() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
                         now.tell.send_replace(now.started.facts.clone());
@@ -815,7 +816,6 @@ async fn relay(
                 }
                 None => break,
             },
-            card = takeover.found() => inbox.send(card),
             command = commands.recv(), if !is_leaving && switching.is_none() => {
                 // The screen is gone when no command can come any more.
                 let command = command.unwrap_or(Command::Shutdown);
@@ -842,38 +842,11 @@ async fn relay(
                 now.started.is_copy &= changes_nothing(&command);
                 now.say_how_to_come_back(&args);
                 match command {
-                    Command::TakeOver { id } => {
-                        if let Some((mut next, prompt)) = takeover.go_on(&id, &inbox).await {
-                            // The same settings, so it was all said before.
-                            next.live.news();
-                            paying.hold(next.payer.take(), next.switch.is_on_blink());
-                            let next = Current::show(next, &inbox, &waiting);
-                            let old = std::mem::replace(&mut now, next).started;
-                            background.is_now(&now.started);
-                            // Nothing was said in it, so it leaves no trace.
-                            tokio::spawn(takeover::end(old, true));
-                            now.was_used = true;
-                            // What the person has chosen until now comes along, before anything runs.
-                            let chosen = background.chosen().clone();
-                            for command in chosen.commands() {
-                                let command = now.started.switch.ready(command).await;
-                                now.started.session.send(command).await;
-                            }
-                            now.say_how_to_come_back(&args);
-                            now.started.session.send(prompt).await;
-                        }
-                    }
-                    Command::ShowTakeover { id } => takeover.show(&id, &inbox).await,
-                    Command::DeclineTakeover { id } => takeover.decline(&id, &inbox),
                     Command::SetModel { .. } => {
                         let switch = now.started.switch.clone();
                         switching = Some(tokio::spawn(async move { switch.ready(command).await }));
                     }
                     command => {
-                        // Work in this session, also a command of the person's own, isn't left behind.
-                        if begins_work || matches!(command, Command::RunOwn(_)) {
-                            takeover.too_late();
-                        }
                         now.started.session.send(command).await;
                     }
                 }
@@ -881,8 +854,6 @@ async fn relay(
         }
     }
     inbox.close();
-    // The program would end before this does, and leave a session nobody asked for.
-    takeover.withdraw().await;
     let Started { id, is_copy, writer, .. } = now.started;
     if is_copy {
         tokio::task::spawn_blocking(move || writer.discard()).await.ok();
@@ -902,8 +873,6 @@ fn changes_nothing(command: &Command) -> bool {
             | Command::SetEffort { .. }
             | Command::SetPermissionMode { .. }
             | Command::PlanRewind { .. }
-            | Command::ShowTakeover { .. }
-            | Command::DeclineTakeover { .. }
     )
 }
 

@@ -86,8 +86,14 @@ impl Permissions for InCopy {
         self.rules.remember(rule, scope)
     }
 
-    /// The copy is its own from the start, whatever is made there.
-    fn begins(&self, _: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+    /// The copy is its own from the start, whatever is made there. Only a yes that holds for the session counts for it
+    /// too, to either of the two calls that were judged.
+    fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
+        if let Access::Execute { command, cwd, unconfined_reason } = request.access {
+            let access = self.command_there(command, cwd, unconfined_reason.as_ref());
+            drop(self.rules.begins(&PermissionCheck { access: &access, ..*request }));
+            drop(self.rules.begins(request));
+        }
         None
     }
 
@@ -127,11 +133,7 @@ impl InCopy {
                 self.as_in_project(request, &access, request.mode)
             }
             Access::Execute { command, cwd, unconfined_reason } => {
-                let access = Access::Execute {
-                    command: self.command_in_project(command),
-                    cwd: self.in_project(cwd).swap_remove(0),
-                    unconfined_reason: unconfined_reason.clone(),
-                };
+                let access = self.command_there(command, cwd, unconfined_reason.as_ref());
                 let verdict = self.as_in_project(request, &access, request.mode);
                 match &verdict {
                     // No walls hold it to the copy, so the rules have to see where it really runs, too.
@@ -185,6 +187,15 @@ impl InCopy {
 
     fn all_in_project(&self, paths: &[PathBuf]) -> Vec<PathBuf> {
         paths.iter().flat_map(|path| self.in_project(path)).collect()
+    }
+
+    /// The command as it would be in the project.
+    fn command_there(&self, command: &str, cwd: &Path, why: Option<&String>) -> Access {
+        Access::Execute {
+            command: self.command_in_project(command),
+            cwd: self.in_project(cwd).swap_remove(0),
+            unconfined_reason: why.cloned(),
+        }
     }
 
     fn command_in_project(&self, command: &str) -> String {

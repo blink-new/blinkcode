@@ -16,6 +16,7 @@ use std::{
 
 #[cfg(unix)]
 use blinkcode_config::OnDisk;
+use blinkcode_protocol::away;
 use blinkcode_store::{MadeFolder, SessionWriter};
 
 #[cfg(unix)]
@@ -67,6 +68,8 @@ impl NewFolders {
     }
 
     pub fn before(&self, named: Vec<PathBuf>, folders: Vec<PathBuf>, words: String) -> Before {
+        // One on another computer never becomes the agent's own, so nobody has to look at it.
+        let is_here = |place: &PathBuf| away(place).is_none();
         let is_missing = |place: &&Path| place.symlink_metadata().is_err();
         let outermost = |place: PathBuf| {
             let missing = place.ancestors().take_while(is_missing).last()?;
@@ -78,8 +81,8 @@ impl NewFolders {
         };
         Before {
             began: SystemTime::now(),
-            missing: named.into_iter().filter_map(outermost).collect(),
-            folders: folders.into_iter().filter_map(names).collect(),
+            missing: named.into_iter().filter(is_here).filter_map(outermost).collect(),
+            folders: folders.into_iter().filter(is_here).filter_map(names).collect(),
             words,
         }
     }

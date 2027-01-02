@@ -15,6 +15,7 @@ use blinkcode_protocol::ErrorKind;
 use super::{
     Sessions,
     inbox::{Inbox, Message},
+    looks::Looks,
 };
 use crate::{
     all_output::{AllOutput, End},
@@ -49,9 +50,10 @@ pub trait Host: Send + Sync {
         Vec::new()
     }
 
-    /// The models to choose from, and what to say about each. Asked once, after the first frame.
-    /// `show` takes what is known at once, with true when better ones are on their way, and then those.
-    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
+    /// The models to choose from, and what to say about each. Called once, after the first frame.
+    /// `show` takes what is known at once, with true when better ones are on their way, and then those. It may go on for
+    /// as long as the window is there, and asks anybody again only when `looks` says that somebody has the list open.
+    fn models(&self, _looks: &Looks, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         show(Vec::new(), false);
     }
 
@@ -120,6 +122,9 @@ pub trait Host: Send + Sync {
 
     /// The terminal came to the front, or went behind another window. Not every terminal says so.
     fn in_front(&self, _is_front: bool) {}
+
+    /// The first key after a while. The person may have been elsewhere, in a terminal that doesn't say so.
+    fn comes_back(&self) {}
 
     /// The hooks as they are now, for `/hooks`.
     fn hooks(&self) -> Vec<HookRow> {
