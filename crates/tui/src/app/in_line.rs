@@ -64,6 +64,8 @@ struct Editing {
     /// So many of its kind stand before it.
     at: usize,
     is_later: bool,
+    /// It was removed and came back with Ctrl+Y, so Esc leaves it removed.
+    was_removed: bool,
 }
 
 /// What the engine was asked to do with what it hasn't read.
@@ -98,6 +100,8 @@ pub(super) struct InLine {
     /// The one that the keys are about.
     marked: Option<usize>,
     editing: Option<Editing>,
+    /// The one that was removed last.
+    removed: Option<Editing>,
     change: Option<Change>,
     /// Keys that came while the engine was asked.
     held_keys: Vec<Key>,
@@ -281,7 +285,7 @@ impl App {
             self.covered = Some(std::mem::take(&mut self.draft));
         }
         (self.draft, self.is_command) = (item.draft.clone(), item.is_command);
-        self.line.editing = Some(Editing { was: item, at, is_later });
+        self.line.editing = Some(Editing { was: item, at, is_later, was_removed: false });
     }
 
     /// Enter while one is changed: it goes back to its place. Without a word in it, it is gone.
@@ -289,12 +293,12 @@ impl App {
         if !self.draft.is_blank() {
             self.remember();
         }
-        let Some(Editing { was, at, is_later }) = self.line.editing.take() else { return };
+        let Some(Editing { was, at, is_later, .. }) = self.line.editing.take() else { return };
         let (draft, is_command) = (std::mem::take(&mut self.draft), std::mem::take(&mut self.is_command));
         self.menu = None;
         self.uncover_draft();
         if draft.is_blank() {
-            self.was_removed(&was.draft);
+            self.was_removed(was, at, is_later);
             return self.next_in_line();
         }
         let item = Later { draft, is_command };
@@ -327,7 +331,8 @@ impl App {
         if !self.draft.is_blank()
             && let Some(editing) = &self.line.editing
         {
-            (self.draft, self.is_command) = (editing.was.draft.clone(), editing.was.is_command);
+            let was = if editing.was_removed { Later::default() } else { editing.was.clone() };
+            (self.draft, self.is_command) = (was.draft, was.is_command);
         }
         self.end_edit();
     }
@@ -337,16 +342,30 @@ impl App {
             Ok(sent) => self.change(What::Remove(sent.parts)),
             Err(at) if at < self.line.later.len() => {
                 let item = self.line.later.remove(at);
-                self.was_removed(&item.draft);
+                self.was_removed(item, at, true);
                 self.mark_what_is_left();
             }
             Err(_) => {}
         }
     }
 
-    fn was_removed(&mut self, draft: &Composer) {
-        self.draft.can_bring_back(&draft.words());
-        self.say("Removed    ctrl+y restore");
+    fn was_removed(&mut self, was: Later, at: usize, is_later: bool) {
+        self.draft.can_bring_back(&was.draft.words());
+        self.line.removed = Some(Editing { was, at, is_later, was_removed: true });
+        self.say("Removed    ctrl+y to the prompt");
+    }
+
+    /// Ctrl+Y after one was removed: it is changed in the prompt like one that waits, so what stands there comes back
+    /// after it. False when something else was cut since.
+    pub(super) fn bring_removed(&mut self) -> bool {
+        let has_room = !self.is_editing_in_line() && (self.covered.is_none() || self.draft.is_empty());
+        let is_last = |removed: &mut Editing| self.draft.brings_back(&removed.was.draft.words());
+        let Some(removed) = self.line.removed.take_if(|removed| has_room && is_last(removed)) else {
+            return false;
+        };
+        self.begin_edit(removed.was.clone(), removed.at, removed.is_later);
+        self.line.editing = Some(removed);
+        true
     }
 
     fn mark_what_is_left(&mut self) {
@@ -495,8 +514,8 @@ impl App {
                 }
             }
             What::Remove(parts) => {
-                if let Some((_, draft)) = place(&parts) {
-                    self.was_removed(&draft);
+                if let Some((at, draft)) = place(&parts) {
+                    self.was_removed(Later { draft, is_command: false }, at, false);
                 }
                 self.mark_what_is_left();
             }
