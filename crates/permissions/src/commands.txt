@@ -58,7 +58,8 @@ $! KUBE* HELM_* TF_* AWS_* AZURE_* GOOGLE_* CLOUDSDK_* XDG_* SUDO_* HIST* RIPGRE
 echo, printf | any | @print
 pwd | reads | none | -LP
 exit, return, break, continue, shift | any | text*
-wait, jobs, times | reads | text* | -lnprs
+jobs, times | reads | text* | -lnprs
+wait | reads | text* | -fn
 type | reads | text* | -afptP
 which, whence, where | reads names | text* | -aspvw --all
 command | runs | @command

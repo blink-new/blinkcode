@@ -20,6 +20,7 @@ mod kept_back;
 pub mod last_account;
 mod live;
 mod main_folder;
+mod named;
 mod new_folders;
 mod notes;
 pub mod offered;

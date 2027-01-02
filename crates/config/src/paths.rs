@@ -80,6 +80,10 @@ impl Paths {
         self.data.join("trust.json")
     }
 
+    pub(crate) fn first_led(&self) -> PathBuf {
+        self.data.join("named-folders.json")
+    }
+
     /// `~/x` with the home folder in place of `~`. Anything else is taken from `base`.
     pub fn resolve(&self, base: &Path, text: &str) -> PathBuf {
         let rest = text.strip_prefix("~/").or_else(|| text.strip_prefix(r"~\").filter(|_| cfg!(windows)));

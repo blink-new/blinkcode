@@ -139,7 +139,7 @@ mod unix {
 
     use super::*;
     use crate::{
-        environment::{environment, shell, without_retries},
+        environment::{environment, without_retries},
         folders::{self, Temporary},
         guard::{Ticket, Unready},
         plan::{self, real},
@@ -383,7 +383,7 @@ mod unix {
     }
 
     fn shell_command(command: &str) -> Vec<OsString> {
-        let (shell, options) = shell();
+        let (shell, options) = blinkcode_config::shell();
         let options = options.iter().map(OsString::from);
         std::iter::once(shell.into_os_string()).chain(options).chain([command.into()]).collect()
     }

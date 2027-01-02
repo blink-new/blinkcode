@@ -109,6 +109,26 @@ async fn an_excluded_command_without_a_star_is_said_to_be_alone() {
     assert_eq!(ended.stdout.matches("sandbox.excludedCommands").count(), 2, "{}", ended.stdout);
 }
 
+/// Who refuses files and has no sandbox thinks that no program opens them.
+#[tokio::test]
+async fn how_far_a_refusal_reaches_without_the_sandbox_is_said() {
+    let stage = stage("pro").await;
+    let settings = stage.home.path().join("blinkcode/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    for (deny, enabled, is_said) in [
+        ("Read(~/keys/**)", false, true),
+        ("Read(~/keys/**)", true, cfg!(windows)),
+        ("WebFetch(domain:evil.test)", false, true),
+        ("WebFetch", false, false),
+    ] {
+        let text = json!({"permissions": {"deny": [deny]}, "sandbox": {"enabled": enabled}});
+        std::fs::write(&settings, text.to_string()).unwrap();
+        let ended = stage.run(&["doctor"]).await;
+        let words = "and not for what a program or a script";
+        assert_eq!(says(&ended, "note", "sandbox", words), is_said, "{deny} {enabled}: {}", ended.stdout);
+    }
+}
+
 /// A folder made with `sudo` is like this for everybody else.
 #[cfg(unix)]
 #[tokio::test]

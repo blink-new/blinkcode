@@ -16,10 +16,12 @@ use blinkcode_protocol::{
 };
 use common::World;
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 11] = [
     ".env",
     ".env.local",
     ".env.production",
+    "prod.env",
+    "my-app.staging.env",
     "server.pem",
     "credentials.json",
     "id_rsa",
@@ -87,11 +89,13 @@ fn what_only_looks_like_one_is_none() {
         "python3 -c 'print(\"app.env.production\", \"process.env\")'",
         "deno eval 'console.log(Deno.env.get(\"HOME\"))'",
         "grep -rn \"process.env\" src",
+        "grep -rn 'c.env' src; grep -rnE 'ctx\\.env|platform.env' src",
         "grep -rn 'import.meta.env' src",
         "rg \"process\\.env\\.[A-Z_]+\" src",
         "jq '.env' package.json",
         // Examples are there to be read.
         "python3 -c 'print(open(\".env.example\").read())'",
+        "python3 -c 'print(open(\"config/example.env\").read())'",
         "node -e 'require(\"fs\").readFileSync(\"config/.env.sample\")'",
         "node -e \"require('fs').readFileSync('.env.template')\"",
         "python3 - <<'PY'\nprint(open(\"app/.env.example\").read())\nPY",
