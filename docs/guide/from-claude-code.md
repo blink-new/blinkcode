@@ -33,9 +33,21 @@ What comes with a project, such as its hooks and servers, waits until you trust 
 
 **Your model:** [connect one](models.md). For Claude with your own API key, run `blinkcode login anthropic`.
 
-## Go on with a session
+## Go on with a conversation
 
-If Claude Code stopped in the middle of a job in this folder, for example at a limit, Blink Code offers to continue it. It shows the task, the changed files and the failing test. Choose **See what would be sent** to read everything first. The session in Claude Code stays as it is.
+List the conversations Claude Code has had in this folder:
+
+```sh
+blinkcode sessions list --from claude-code
+```
+
+Close the one you want there, and open it here by its ID or its title:
+
+```sh
+blinkcode --resume "Fix the login test"
+```
+
+You see it as it was. Nothing is sent until you write something, and the conversation in Claude Code stays as it is. A plain `blinkcode` is always a new chat.
 
 ## The same keys and commands
 
