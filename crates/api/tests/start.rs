@@ -19,8 +19,9 @@ fn every_crate_asks_for_the_check() {
     assert!(roots.len() > 15, "{roots:?}");
     for root in roots {
         let text = std::fs::read_to_string(&root).unwrap();
-        let asks = text.contains("\n#![cfg_attr(not(test), deny(clippy::disallowed_methods))]\n")
-            || text.starts_with("#![cfg_attr(not(test), deny(clippy::disallowed_methods))]\n");
+        // By lines, for Git on Windows ends them in another way.
+        let asks =
+            text.lines().any(|line| line == "#![cfg_attr(not(test), deny(clippy::disallowed_methods))]");
         assert!(asks, "{} doesn't ask for it", root.display());
     }
 }
