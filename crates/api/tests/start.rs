@@ -103,6 +103,25 @@ mod unix {
         });
     }
 
+    /// Also with more open than anybody usually has. Each of these would be handed on.
+    #[test]
+    fn nobody_gets_what_isnt_theirs_of_very_many() {
+        use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+        let before = getrlimit(Resource::Nofile);
+        let wanted = before.maximum.map_or(4_000, |most| most.min(4_000));
+        setrlimit(Resource::Nofile, Rlimit { current: Some(wanted), maximum: before.maximum }).unwrap();
+        let open: Vec<_> = (100..wanted).map_while(|_| std::fs::File::open("/dev/null").ok()).collect();
+        assert!(open.len() > 1_500, "only {} could be opened", open.len());
+        for file in &open {
+            rustix::io::fcntl_setfd(file, rustix::io::FdFlags::empty()).unwrap();
+        }
+        let done = output_within(&mut sh("echo /dev/fd/*"), None, HANGS).unwrap().unwrap();
+        let has = String::from_utf8(done.stdout).unwrap().split_whitespace().count();
+        // Elsewhere everybody marks their own when they open it, and here nobody did.
+        assert_eq!(has <= 4, cfg!(target_os = "macos"), "it got {has}");
+    }
+
     #[test]
     fn what_stays_behind_keeps_no_thread_waiting() {
         let began = Instant::now();

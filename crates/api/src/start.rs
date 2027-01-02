@@ -59,8 +59,11 @@ pub fn keeps_to_itself(command: &mut std::process::Command) {
 
     const NOTHING: libc::proc_fdinfo = libc::proc_fdinfo { proc_fd: 0, proc_fdtype: 0 };
     const EACH: usize = size_of::<libc::proc_fdinfo>();
-    /// Made before the child, which may not ask for memory. Who has more open is looked through number by number.
-    const USUAL: usize = 1024;
+    /// What others can open until the child looks, beside what is open now.
+    const TO_SPARE: usize = 1024;
+    /// Where no list is to be had, each number is looked at. Some shells allow any number of files, and then the system's
+    /// own border is so high that every start would take long.
+    const LAST: i32 = 1 << 16;
 
     fn give_up(fd: i32) {
         // SAFETY: only sets a flag, and is allowed between fork and exec. A number that isn't open is an error, which
@@ -72,7 +75,11 @@ pub fn keeps_to_itself(command: &mut std::process::Command) {
         }
     }
 
-    let mut open = vec![NOTHING; USUAL];
+    // Made before the child, which may not ask for memory.
+    // SAFETY: without a place for the list the system only says how large it would be.
+    let now =
+        unsafe { libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+    let mut open = vec![NOTHING; usize::try_from(now).unwrap_or(0) / EACH + TO_SPARE];
     // SAFETY: both calls go straight to the system, and nothing here allocates or takes a lock.
     unsafe {
         command.pre_exec(move || {
@@ -88,7 +95,7 @@ pub fn keeps_to_itself(command: &mut std::process::Command) {
                 Ok(size @ 1..) if size < room => {
                     open.iter().take(size / EACH).for_each(|one| give_up(one.proc_fd));
                 }
-                _ => (3..libc::getdtablesize()).for_each(give_up),
+                _ => (3..libc::getdtablesize().min(LAST)).for_each(give_up),
             }
             Ok(())
         });
