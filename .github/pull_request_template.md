@@ -1,7 +1,9 @@
 ## What changes
 
-## How it was proved
+<!-- For the person who uses it. "Fixes #123" closes the issue. -->
 
-<!-- The end-to-end test, by name. For a change to the screen, a picture. -->
+## How you know that it works
+
+<!-- The test, by name. For a change to the screen, a picture. -->
 
 ## Left out

@@ -1,0 +1,34 @@
+name: Model or provider
+description: One that is missing, or that doesn't work well
+labels: ["area: models", "state: needs triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Any address that speaks the OpenAI or Anthropic API works already, without a change here: [how to add it](https://github.com/blink-new/blinkcode/blob/main/docs/models.md#models-of-other-providers).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What is it about
+      options:
+        - A provider that is missing
+        - A provider that doesn't work
+        - A model that doesn't work well
+        - A wrong price or a wrong context window
+    validations: { required: true }
+  - type: input
+    id: name
+    attributes: { label: Model and provider, placeholder: "Kimi at Moonshot, with the name the provider uses" }
+    validations: { required: true }
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, or what you need
+      description: For a fault, the prompt and the error. Never paste an API key.
+    validations: { required: true }
+  - type: input
+    id: docs
+    attributes: { label: The provider's API documentation, placeholder: "https://…" }
+  - type: input
+    id: version
+    attributes: { label: Version, description: "Output of `blinkcode --version`" }

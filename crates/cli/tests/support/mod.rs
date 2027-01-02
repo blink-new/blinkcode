@@ -33,6 +33,14 @@ pub struct Stage {
     pub project: TempDir,
 }
 
+/// There nobody opens a browser, and the container is a wall of its own, so a test leaves something out.
+/// That must never happen in CI without anybody noticing.
+pub fn is_in_a_container() -> bool {
+    let is = std::path::Path::new("/.dockerenv").exists();
+    assert!(!is || std::env::var_os("CI").is_none(), "CI runs in a container, and this test needs a machine");
+    is
+}
+
 /// A program that is an MCP server. The word after it says how it behaves.
 pub fn test_server() -> String {
     let test = std::env::current_exe().unwrap();

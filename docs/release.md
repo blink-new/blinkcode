@@ -27,6 +27,8 @@ cargo build -p blinkcode-mcp --example mcp_test_server --locked --target x86_64-
 cargo nextest run --workspace --locked --no-fail-fast --target x86_64-unknown-linux-musl
 ```
 
+**What the release brings from "Now" leaves the pinned issue "Roadmap",** because it stands in the changelog then. Whoever makes the release does it.
+
 **After npm, the same run makes the release on GitHub:** the tag with its message, the programs for all six systems, `SHA256SUMS`, a list of everything that is built in (`blinkcode.cdx.json`, CycloneDX), and a signed record of the commit and the workflow for each file. [github-release.sh](../scripts/github-release.sh) fills a draft, loads it back, compares it, and only then makes it public. **Nobody can change a public release, us included.** So what is wrong in one is repaired with the next version.
 
 **What people read there first is the beginning of the section in CHANGELOG.md:** one or two sentences and up to three points, before its first heading. Write what matters most to somebody who decides whether to update.

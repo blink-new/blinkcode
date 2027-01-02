@@ -280,7 +280,8 @@ async fn a_run_without_questions() {
     assert_eq!(got.iter().map(|result| came(result)).collect::<Vec<_>>(), [Ran, Refused]);
 
     // Another user can be root only on Linux without being asked for a password.
-    if cfg!(target_os = "linux") {
+    // In a container the first of these would be allowed.
+    if cfg!(target_os = "linux") && !is_in_a_container() {
         let as_root = |args: &[&str]| {
             let program = stage.command(args);
             let mut command = tokio::process::Command::new("bwrap");

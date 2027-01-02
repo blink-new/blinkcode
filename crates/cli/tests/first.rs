@@ -434,6 +434,10 @@ async fn the_sign_in_stays_on_the_page() {
     let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BROWSER", "true")]);
     terminal.wait_for("Sign in with Blink").unwrap();
     terminal.press(Key::Enter).unwrap();
+    if is_in_a_container() {
+        terminal.wait_for("Open this address to sign in").unwrap();
+        return;
+    }
     let screen = terminal.wait_for("Waiting for you to sign in in the browser").unwrap();
     assert!(
         screen.contains("or paste a Blink key (blnk_ak_")
