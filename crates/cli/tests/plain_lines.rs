@@ -3,6 +3,8 @@
 
 mod support;
 
+use blinkcode_testkit::Reply;
+use serde_json::json;
 use support::*;
 
 /// Two kinds of pipes.
@@ -34,7 +36,7 @@ fn says_what_to_use((screen, code): &(String, u32), case: &str) {
     assert!(screen.contains("blinkcode -p") && *code == 2, "{case}: {code} {screen}");
 }
 
-/// They are typed. With a pipe at stdin they don't start, and one sentence says what to use.
+/// They are typed. What comes through a pipe is never one of them, and whoever tries that reads what to use.
 #[tokio::test(flavor = "multi_thread")]
 async fn plain_lines_need_a_keyboard() {
     let by_setting = r#"{"screen": {"screenReader": true}}"#;
@@ -54,10 +56,31 @@ async fn plain_lines_need_a_keyboard() {
         for (stage, pipe, option, more, settings) in &cases {
             all.spawn(move || {
                 let args = format!("{option} --permission-mode default");
-                let ended = behind_a_pipe(stage, pipe, "Hello.", &args, more);
+                let ended = behind_a_pipe(stage, pipe, "!mkdir made", &args, more);
                 let case = format!("{pipe} {option} {more:?} {settings}");
+                assert!(!stage.project.path().join("made").exists(), "{case}: {}", ended.0);
                 says_what_to_use(&ended, &case);
                 assert!(stage.asked().is_empty(), "{case}");
+            });
+        }
+    });
+}
+
+/// Nor does it answer a question.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pipe_answers_no_question() {
+    let stages = [Stage::new([]).await, Stage::new([]).await];
+    std::thread::scope(|all| {
+        for (stage, pipe) in stages.iter().zip(PIPES) {
+            all.spawn(move || {
+                let path = stage.project.path().join("made.txt");
+                let input = json!({"file_path": path, "content": "x"});
+                stage.model.push(Reply::tool_calls(&[("w", "Write", input)]));
+                stage.model.push(Reply::text("Done."));
+                let args = "--plain --permission-mode default \"make it\"";
+                let ended = behind_a_pipe(stage, pipe, "yes", args, &[]);
+                assert!(!path.exists(), "{pipe}: {}", ended.0);
+                says_what_to_use(&ended, pipe);
             });
         }
     });

@@ -19,6 +19,7 @@ serde_json.workspace = true
 sha2 = "0.11"
 thiserror.workspace = true
 tokio.workspace = true
+tracing.workspace = true
 url.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
@@ -29,6 +30,8 @@ blinkcode-api.workspace = true
 windows-native-keyring-store = "1.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# The errors of the store below are its errors.
+secret-service = { version = "6", default-features = false, features = ["crypto-rust", "rt-tokio"] }
 # Several threads: the store waits in a runtime of its own, and with one thread nothing would move.
 zbus = { version = "6", default-features = false, features = ["proxy", "tokio-multithread"] }
 zbus-secret-service-keyring-store = { version = "2.1", default-features = false, features = ["crypto-rust", "rt-tokio"] }

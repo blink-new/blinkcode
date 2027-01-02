@@ -59,6 +59,9 @@ use crate::{
     words::Words,
 };
 
+/// So many events are more than any turn has waiting.
+const LONG_LIST: usize = 4_096;
+
 /// The shortest time between two frames. While text streams in, a word waits half of it on
 /// average, and every frame costs work.
 const FRAME: Duration = Duration::from_millis(14);
@@ -1022,6 +1025,10 @@ impl Window<'_> {
         let begun = Instant::now();
         while let Some(event) = events.pop_front() {
             app.event(event);
+            // A long session comes as one list. What is done with makes room for what was made of it.
+            if events.capacity() > LONG_LIST && events.len() < events.capacity() / 2 {
+                events.shrink_to_fit();
+            }
             if begun.elapsed() > SLICE {
                 self.inbox.give_back(events);
                 self.has_backlog = true;

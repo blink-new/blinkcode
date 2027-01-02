@@ -82,7 +82,7 @@ In plan mode it reads your code and writes a plan. Nothing changes until you say
 
 ### You approve what runs
 
-It asks before commands that change something. Press `shift+tab` to give it more or less freedom.
+It works in your project by itself, and asks before anything that reaches further, like `git push` or `npm install`. On Windows it asks before every command that changes something. Press `shift+tab` to give it more or less freedom.
 
 <img src="https://raw.githubusercontent.com/blink-new/blinkcode/main/.github/readme/approve-dark.png" width="100%" alt="Blink Code asks before it pushes to Git. The choices are to run it once, to stop asking for git push in this project, no, and no with what to do instead.">
 

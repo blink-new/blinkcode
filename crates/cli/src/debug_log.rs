@@ -25,7 +25,7 @@ use crate::{headless::args::RunArgs, out};
 
 /// What `--debug` can name. A line with any other target, such as one of a library, is not
 /// written: nobody here has looked at what is in it. The one of [`REACHED`] is looked at.
-const PARTS: [&str; 5] = ["start", "engine", "hooks", "model", "net"];
+const PARTS: [&str; 6] = ["start", "engine", "hooks", "model", "net", "keychain"];
 /// Where the library says that it reached a server, which it alone knows. Encryption comes after that.
 const REACHED: (&str, &str) = ("hyper_util::client::legacy::connect::http", "connected to ");
 
@@ -219,7 +219,7 @@ mod tests {
         let chosen = |text: &str| wanted(text).map(|wanted| wanted.0);
         assert_eq!(chosen("all"), Ok(PARTS.to_vec()));
         assert_eq!(chosen("model, Hooks"), Ok(vec!["hooks", "model"]));
-        assert_eq!(chosen("!hooks"), Ok(vec!["start", "engine", "model", "net"]));
+        assert_eq!(chosen("!hooks"), Ok(vec!["start", "engine", "model", "net", "keychain"]));
         assert_eq!(chosen("hooks,!hooks"), Ok(vec![]));
         assert!(chosen("modle").is_err_and(|why| why.contains("model")));
     }

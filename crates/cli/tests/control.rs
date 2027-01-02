@@ -320,6 +320,29 @@ async fn calls_and_refusals_are_events_that_name_each_other() {
     assert_eq!(denied["reason"], again["reason"]);
 }
 
+/// The words can be anybody's, such as the title of an issue: with `-p`, through its pipe, and in a line of a program.
+/// The model reads them, and nothing runs, whatever is allowed.
+#[tokio::test]
+async fn words_that_begin_like_a_command_are_text() {
+    let words = "!mkdir made";
+    let blocks =
+        json!({"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": words}]}});
+    let ways: [(&[&str], Option<String>); 4] = [
+        (&["-p", words], None),
+        (&["-p"], Some(words.to_owned())),
+        (&STREAM, Some(format!("{}\n", said(words)))),
+        (&STREAM, Some(format!("{blocks}\n"))),
+    ];
+    for (way, stdin) in ways {
+        let stage = Stage::new([Reply::text("ok")]).await;
+        let args = [way, &["--permission-mode", "bypass"]].concat();
+        let ended = stage.end(stage.command(&args), stdin.as_deref()).await;
+        assert_eq!(ended.code, Some(0), "{args:?}: {}", ended.stderr);
+        assert!(last_text(&stage.asked()[0]).ends_with(words), "{args:?}");
+        assert!(!stage.project.path().join("made").exists(), "{args:?}");
+    }
+}
+
 /// A command that runs outside the sandbox and asks nobody comes from a person at a screen, never
 /// from a line another program wrote.
 #[tokio::test]
