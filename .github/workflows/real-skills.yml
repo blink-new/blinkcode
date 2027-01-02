@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 40
     steps:
       # Their files run as a user of their own, and there is no key here for them to find.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - uses: Swatinem/rust-cache@v2
         with: { shared-key: real-skills }
