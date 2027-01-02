@@ -26,6 +26,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::{
     Catalog, CatalogError, ChosenEffort, Endpoint, Format, Key, ModelInfo, Own, Prices, Profile,
     ReasoningStyle, Temperature,
+    catalog::plain_name,
     endpoint::{is_passed_on, safe_address},
     estimate_request,
     failure::{Place, Refusal, is_no_model, is_without_tools, retry_after, unreadable_call, window_in},
@@ -462,6 +463,27 @@ impl Client {
             Arc::make_mut(&mut known).prices = Some(Prices::default());
         }
         known
+    }
+
+    /// A small model for something short beside the work of `model`: of the same maker, and one that this provider has.
+    /// So the words go to nobody who didn't get the conversation. `None` where there is no such one, or it can't be used.
+    pub fn small_beside(&self, model: &str) -> Option<String> {
+        let maker = |id: &str| id.rsplit_once('/').map(|(maker, _)| maker.trim_start_matches('~').to_owned());
+        let own = maker(self.name_there(model));
+        let list = self.catalog().list();
+        let now = SystemTime::now();
+        let fits = |known: &ModelInfo, wanted: &str| {
+            plain_name(&known.id) == plain_name(wanted)
+                && maker(&known.id) == own
+                && known.unavailable.is_none()
+                && !known.is_retired(now)
+                && self.retention_problem(&known.id).is_none()
+        };
+        let small = self.profile(model).small;
+        small
+            .iter()
+            .find_map(|wanted| list.iter().find(|known| fits(known, wanted)))
+            .map(|known| known.id.clone())
     }
 
     /// The dearest price that can apply to a call with so many tokens: they may be written to the cache. `None` when

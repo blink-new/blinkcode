@@ -303,8 +303,7 @@ impl Page<'_> {
         let parts = self.meter.parts();
         if parts.len() > 1 {
             let mut who = vec![Line::new("Who used them", TEXT.bold())];
-            let names =
-                parts.iter().map(|(agent, ..)| text::exact(agent.unwrap_or("You and the main agent")));
+            let names = parts.iter().map(|(agent, ..)| text::exact(agent.unwrap_or("The main agent")));
             let names: Vec<_> = names.collect();
             let numbers: Vec<_> = parts
                 .iter()

@@ -16,7 +16,9 @@ settings! {
     pub struct Settings {
         /// The model a new session starts with.
         model "model": Option<String> = Replace, Trusted;
-        /// A cheaper model for titles, summaries and other small work.
+        /// A cheaper model for small work beside the conversation, such as the next prompt in gray. It reads your
+        /// last prompts and the end of the answer. Without it, it is a small one of the same maker at the same
+        /// provider, or none.
         small_model "smallModel": Option<String> = Replace, Trusted;
         /// The model that thinks in plan mode. After your yes to the plan, `model` does the work.
         plan_model "planModel": Option<String> = Replace, Trusted;
@@ -101,6 +103,8 @@ settings! {
         screen "screen": Screen = Join, Person;
         /// What keys do while the agent works.
         while_working "whileWorking": WhileWorking = Join, Person;
+        /// Suggest the next prompt after an answer, in gray in the empty prompt. On unless you switch it off.
+        prompt_suggestions "promptSuggestions": Option<bool> = Replace, Person;
         /// A command that prints the status line.
         status_line "statusLine": Option<StatusLine> = Replace, Trusted;
         /// New versions of the program.

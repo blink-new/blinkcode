@@ -22,6 +22,7 @@
   "compact_at": 786432,
   "review": false,
   "tool_call_marks": ["<｜DSML｜", "<｜tool▁calls▁begin｜>", "<tool_call>"],
+  "small": ["deepseek-v4.1-flash-1214", "deepseek-v4.1-flash", "deepseek-flash"],
   "think_tags": true,
   "variants": [
     {

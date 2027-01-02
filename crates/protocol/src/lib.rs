@@ -25,7 +25,8 @@ pub mod usage;
 pub use access::{Access, AnsweredBy, Decision, PermissionMode, PlanAnswer, RuleScope, ScriptSum};
 pub use command::{Command, OwnCommand};
 pub use event::{
-    ErrorKind, Event, EventBody, HookOutcome, OwnEnd, Question, QuestionOption, Todo, TodoStatus, TurnOutcome,
+    ErrorKind, Event, EventBody, HookOutcome, OwnEnd, Purpose, Question, QuestionOption, Todo, TodoStatus,
+    TurnOutcome,
 };
 pub use goal::{Goal, GoalEnd, GoalMark};
 pub use host::{HOST_VERSION, HostCommand, HostEvent, OpenFrom, OpenSession, Opened};

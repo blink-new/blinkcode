@@ -17,6 +17,7 @@
   "system_midway": false,
   "review": false,
   "tool_call_marks": ["<tool_call>", "<function="],
+  "small": ["qwen3.8-flash"],
   "think_tags": true,
   "chat_cache_marks": true,
   "variants": [

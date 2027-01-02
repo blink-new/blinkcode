@@ -32,6 +32,7 @@ use super::{
     paying::Paying,
     reviews, settings,
     trust::Waiting,
+    unwanted,
 };
 use crate::{
     debug_log,
@@ -322,6 +323,14 @@ impl Host for Folder {
         self.waiting.change_rules(order)?;
         self.waiting.saved();
         Ok(())
+    }
+
+    fn unwanted(&self) -> u32 {
+        unwanted::count()
+    }
+
+    fn keep_unwanted(&self, count: u32) {
+        unwanted::keep(count);
     }
 
     fn settings(&self) -> Kept {

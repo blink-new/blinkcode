@@ -494,7 +494,7 @@ impl App {
         if key == (Key { ctrl: true, ..Key::new(Code::Char('y')) }) && self.bring_removed() {
             return;
         }
-        if self.draft.is_own() && self.own_key(key) {
+        if self.draft.is_own() && self.own_key(key) || self.take_next(key) {
             return;
         }
         match key.code {

@@ -252,6 +252,7 @@ pub fn run(mut app: App, setup: &Setup, inbox: &Inbox, mut send: impl FnMut(Comm
     });
     let (host, ideas) = (Arc::clone(&setup.host), inbox.clone());
     thread::spawn(move || host.idea().into_iter().for_each(|idea| ideas.system(Message::Idea(idea))));
+    app.set_unwanted(setup.host.unwanted());
     // Once in the life of the program, where there are colors for it.
     let is_first = !HAS_MOVED.swap(true, Ordering::SeqCst);
     app.let_name_move(is_first && kind == Kind::Modern && matches!(setup.depth, Depth::Many | Depth::True));
@@ -646,6 +647,10 @@ impl Window<'_> {
                         }
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || host.usage(days, &|news| inbox.system(Message::Usage(news))));
+                    }
+                    Effect::CountUnwanted(count) => {
+                        let host = Arc::clone(&self.host);
+                        self.saver.add(move || host.keep_unwanted(count));
                     }
                     Effect::Favorite { model, is_on } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());

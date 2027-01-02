@@ -23,7 +23,6 @@ const fn idle(path: &'static str) -> Idle {
 
 /// Take one out of here with the change that makes it count. A test compares the list with the code.
 pub const IDLE: &[Idle] = &[
-    idle("smallModel"),
     idle("pluginOptions"),
     idle("announcements"),
     idle("language"),

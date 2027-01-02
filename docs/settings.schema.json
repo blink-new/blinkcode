@@ -9,7 +9,7 @@
     },
     "smallModel": {
       "type": "string",
-      "description": "A cheaper model for titles, summaries and other small work. In a project's file it counts once you trust it."
+      "description": "A cheaper model for small work beside the conversation, such as the next prompt in gray. It reads your last prompts and the end of the answer. Without it, it is a small one of the same maker at the same provider, or none. In a project's file it counts once you trust it."
     },
     "planModel": {
       "type": "string",
@@ -1204,6 +1204,10 @@
       },
       "additionalProperties": false,
       "description": "What keys do while the agent works. Ignored in a project's file."
+    },
+    "promptSuggestions": {
+      "type": "boolean",
+      "description": "Suggest the next prompt after an answer, in gray in the empty prompt. On unless you switch it off. Ignored in a project's file."
     },
     "statusLine": {
       "type": "object",

@@ -102,6 +102,7 @@ impl Waits {
             | EventBody::PromptsReturned { .. }
             | EventBody::AnswerCut
             | EventBody::Unread { .. }
+            | EventBody::Suggested { .. }
             | EventBody::Scheduled { .. }
             | EventBody::Unscheduled { .. }
             | EventBody::Schedules { .. }

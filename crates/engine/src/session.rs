@@ -38,6 +38,7 @@ use crate::{
     outbox::Outbox,
     receipt::Evidence,
     schedule::{Change, Due, INTERRUPTED, Schedules},
+    suggest::Guess,
     swarm::{SwarmDesk, SwarmSetup},
     toolbox::Toolbox,
 };
@@ -390,6 +391,8 @@ impl Session {
             counting: None,
             beside: JoinSet::new(),
             own: JoinSet::new(),
+            was_answered: false,
+            guess: None,
         };
         desk.tell(Ok(changes));
         Self { orders, shared, host: main, turns: Arc::default(), task: tokio::spawn(desk.run()) }
@@ -529,6 +532,9 @@ struct Desk {
     beside: JoinSet<()>,
     /// Commands the person runs.
     own: JoinSet<()>,
+    /// The last turn answered the person, and nothing was said since. Only then is there something to guess.
+    was_answered: bool,
+    guess: Option<Guess>,
 }
 
 struct Running {
@@ -664,6 +670,12 @@ impl Desk {
             Command::Interrupt => self.end_loops(INTERRUPTED),
             Command::RetryNow => shared.try_now(),
             Command::Beside { question } => self.answer_beside(question),
+            Command::SuggestNext => self.guess(),
+            Command::DropSuggestion => {
+                if let Some(guess) = &self.guess {
+                    guess.drop_it();
+                }
+            }
             Command::RunOwn(command) => {
                 self.own.spawn(Arc::clone(&self.host).run_own(command));
             }
@@ -853,6 +865,9 @@ impl Desk {
     fn start(&mut self) {
         let Some(mut agent) = self.resting.take() else { return };
         self.held = false;
+        self.was_answered = false;
+        let guess = self.guess.take();
+        agent.was_asked = false;
         agent.has_words = self.host.has_work();
         let cancel = CancellationToken::new();
         *lock(&self.host.turn) = cancel.clone();
@@ -867,6 +882,9 @@ impl Desk {
         let is_round = self.goal.as_ref().is_some_and(|goal| goal.is_running);
         let shared = is_round.then(|| Arc::clone(&self.host.shared));
         let task = tokio::spawn(async move {
+            if let Some(guess) = guess {
+                guess.end().await;
+            }
             if let Some(shared) = &shared {
                 goal::look(shared).await;
             }
@@ -887,6 +905,10 @@ impl Desk {
         }
         let (answer, why) = (agent.answer(), agent.last_error.clone().unwrap_or_default());
         let changes = self.schedules.turn_ended(outcome, &answer, &why);
+        let shared = &self.host.shared;
+        let came_by_itself =
+            shared.is_alone.load(Ordering::Relaxed) || shared.is_round.load(Ordering::Relaxed);
+        self.was_answered = outcome == TurnOutcome::Done && agent.was_asked && !came_by_itself;
         self.host.purses.limit_round(None);
         self.host.shared.is_alone.store(false, Ordering::Relaxed);
         self.host.shared.is_round.store(false, Ordering::Relaxed);
@@ -909,6 +931,16 @@ impl Desk {
                 let prompts = self.host.take_back_prompts();
                 self.give_back(prompts);
             }
+        }
+    }
+
+    /// Guesses what the person says next, unless they have said it or nobody is there.
+    fn guess(&mut self) {
+        let may = self.was_answered && self.host.shared.attended && !self.host.has_work();
+        if let Some(agent) = self.resting.as_ref().filter(|_| may) {
+            // One for each answer.
+            self.was_answered = false;
+            self.guess = Guess::begin(agent);
         }
     }
 
@@ -1090,6 +1122,9 @@ impl Desk {
 
     async fn end(mut self) {
         self.end_loops("the session ended");
+        if let Some(guess) = self.guess.take() {
+            guess.end().await;
+        }
         if let Some(running) = &mut self.running {
             lock(&self.host.turn).cancel();
             if let Ok(Ok((mut agent, _))) = tokio::time::timeout(SHUTDOWN, &mut running.task).await {

@@ -53,6 +53,11 @@ pub enum Command {
     Beside {
         question: String,
     },
+    /// The turn has ended and the prompt is empty: guess what the person may say next. The guess comes as
+    /// `EventBody::Suggested`, and most of the time there is none. Any prompt ends it.
+    SuggestNext,
+    /// They write something themselves, so nobody needs the guess any more.
+    DropSuggestion,
     /// Say what the session cost so far, and for what, with `EventBody::Usage`.
     Usage,
     /// Say what fills the context window, with `EventBody::Context`. Asks no model.
