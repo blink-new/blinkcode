@@ -12,6 +12,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { FILE as LICENCES } from '../licences.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const [packages, newer, ...chosen] = process.argv.slice(2)
@@ -296,6 +297,17 @@ function aHomeThatWasLivedIn() {
   computer.done()
 }
 
+/** npm packs only what `files` names, and says nothing of what it leaves out. */
+function withTheLicences() {
+  const computer = new Computer('licences')
+  computer.run(`npm install -g ${MAIN}@${now}`)
+  const program = path.join(path.dirname(findProgram(computer)), '..')
+  const starter = path.join(path.dirname(own(computer)), '..')
+  assert.match(fs.readFileSync(path.join(program, LICENCES), 'utf8'), /^libsqlite3-sys \d/m)
+  for (const folder of [program, starter]) assert.match(fs.readFileSync(path.join(folder, 'NOTICE'), 'utf8'), /OpenAI Codex/)
+  computer.done()
+}
+
 /** The program of this system, as npm has put it beside or below the starter. */
 function findProgram(computer) {
   const system = `blinkcode-${process.platform}-${process.arch}/bin/blinkcode${isWindows ? '.exe' : ''}`
@@ -328,6 +340,7 @@ for (const manager of managers) {
 if (managers.includes('npm')) {
   await prove('npm: in one project, with --ignore-scripts', inOneProject)
   await prove('npm: a home with skills for other agents', aHomeThatWasLivedIn)
+  await prove('npm: the licences of what is built in', withTheLicences)
   await prove('npm: without optional dependencies', withoutTheProgram)
   await prove('npm: from the longer name to the short one', fromOneNameToTheOther)
   if (first) await prove('npm: from 0.1.0 as npm has it', fromTheFirst)

@@ -35,6 +35,8 @@ jobs:
       # never fails it. The page of the run shows what is proved.
       - run: cargo run -q -p xtask --locked -- ledger --all >> "$GITHUB_STEP_SUMMARY"
       - run: cargo run -q -p xtask --locked -- changes
+      # Everything that is built in, on each system, has a licence that is allowed, and its text is there.
+      - run: node packaging/licences.mjs
       # Lines written into CHANGELOG.md collide with those of every other pull request, and a path can
       # name a person. The first parent of what is tested here is main.
       - if: github.event_name == 'pull_request'

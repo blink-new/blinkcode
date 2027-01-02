@@ -9,6 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { FILE as LICENCES, licences } from '../licences.mjs'
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const [programs, out, parts] = process.argv.slice(2).map((given) => path.resolve(given))
@@ -28,9 +29,10 @@ for (const [target, { os: system }] of Object.entries(systems)) {
   // Passing files between machines loses this right.
   fs.chmodSync(path.join(folder, file), 0o755)
   for (const text of ['LICENSE', 'NOTICE']) fs.copyFileSync(path.join(root, text), path.join(folder, text))
+  fs.writeFileSync(path.join(folder, LICENCES), licences(target))
   // Nobody's name and no time stand in it: the same programs always give the same file.
   for (const name of fs.readdirSync(folder)) fs.utimesSync(path.join(folder, name), 0, 0)
-  const names = [file, 'LICENSE', 'NOTICE']
+  const names = [file, 'LICENSE', 'NOTICE', LICENCES]
   const plain = ['--format=ustar', '--owner=0', '--group=0', '--numeric-owner', '-cf', '-', ...names]
   const tar = execFileSync('tar', plain, { cwd: folder, maxBuffer: 2 ** 30 })
   fs.writeFileSync(path.join(out, `blinkcode-${target}.tar.gz`), execFileSync('gzip', ['-9n'], { input: tar, maxBuffer: 2 ** 30 }))

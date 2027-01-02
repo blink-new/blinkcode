@@ -45,6 +45,7 @@ cargo nextest run --workspace --locked --no-fail-fast --target x86_64-unknown-li
 - **Nothing runs during the installation.** npm 12, pnpm and Bun allow no install scripts by default, and an agent with access to your files shouldn't need one.
 - **Node.js stands in front of each start,** which costs about 30 ms. The program can't take the place of the starter at the first start: another start at that moment would read a program as a script. `measure.mjs` says what it costs on a machine.
 - **The program for Linux is static.** It needs no libraries of the system.
+- **Each program comes with the licences of what is built into it,** in `THIRD-PARTY-LICENSES.txt`, on npm and on GitHub. [licences.mjs](../packaging/licences.mjs) makes that file while it packs, from `Cargo.lock`, Rust's own library and the C libraries. A pull request stops when something new has a licence that isn't on its list, or comes without the text. The text then goes into [packaging/licences](../packaging/licences).
 - **A download may have 20 MB at most.** `pack.mjs` refuses more, and warns above 19.5 MB. The job `release` packs the largest one, for Linux on Intel, at every pull request.
 
 `node packaging/npm/prove.mjs` installs the packed files with npm, pnpm, Yarn and Bun from a registry on this computer, starts them, has one turn with a scripted model, updates with the line that `blinkcode update` says, and uninstalls with the one of `blinkcode uninstall`. It does so for both names, and from 0.1.0 as npm has it. The job `release` runs it for Linux on Intel at every pull request.

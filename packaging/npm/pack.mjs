@@ -12,6 +12,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { gunzipSync } from 'node:zlib'
+import { FILE as LICENCES, licences } from '../licences.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '../..')
@@ -45,7 +46,7 @@ fs.mkdirSync(out, { recursive: true })
 function pack(name, fill, about) {
   const folder = path.join(work, name)
   fs.mkdirSync(folder, { recursive: true })
-  fs.copyFileSync(path.join(root, 'LICENSE'), path.join(folder, 'LICENSE'))
+  for (const text of ['LICENSE', 'NOTICE']) fs.copyFileSync(path.join(root, text), path.join(folder, text))
   fill(folder)
   fs.writeFileSync(path.join(folder, 'package.json'), `${JSON.stringify({ name, ...common, ...about }, null, 2)}\n`)
   const isWindows = process.platform === 'win32'
@@ -67,6 +68,7 @@ for (const [target, { name, os: system, cpu }] of Object.entries(systems)) {
     fs.copyFileSync(program, path.join(folder, 'bin', file))
     // Passing files between machines loses this right.
     fs.chmodSync(path.join(folder, 'bin', file), 0o755)
+    fs.writeFileSync(path.join(folder, LICENCES), licences(target))
     fs.writeFileSync(
       path.join(folder, 'README.md'),
       `The program of [\`${MAIN}\`](https://www.npmjs.com/package/${MAIN}) for ${name}. Install that one.\n`
@@ -76,7 +78,7 @@ for (const [target, { name, os: system, cpu }] of Object.entries(systems)) {
     description: `The program of ${MAIN} for ${name}`,
     os: [system],
     cpu: [cpu],
-    files: ['bin'],
+    files: ['bin', 'NOTICE', LICENCES],
     // Yarn would keep it in an archive, where nothing can be started.
     preferUnplugged: true,
   })
@@ -97,7 +99,7 @@ for (const name of [MAIN, ALSO]) {
     description: 'An open-source coding agent for your terminal. Early preview.',
     keywords: ['coding-agent', 'ai', 'cli', 'terminal', 'llm', 'mcp'],
     bin: { blinkcode: 'bin/blinkcode' },
-    files: ['bin', 'CHANGELOG.md'],
+    files: ['bin', 'CHANGELOG.md', 'NOTICE'],
     engines: { node: '>=16' },
     optionalDependencies,
   })
