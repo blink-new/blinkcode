@@ -601,12 +601,15 @@ impl App {
             let hint = text::shorten(&hint, place.width - col - 1);
             screen.put(place.left + col + 1, top + row - skipped, place.right, &hint, SOFT.on(Paper::Field));
         }
-        if self.has_covered_draft() && rows.len() == 1 {
+        // Only one thing stands at the end of a row.
+        let mut taken = None;
+        if self.has_covered_draft() && rows.len() == 1 && !self.is_editing_in_line() {
             const WAITS: &str = "Draft saved    esc restore";
             let from = place.right.saturating_sub(2 + text::width(WAITS));
             let used = self.what_may_follow().map_or(0, |hint| text::width(&hint) + 1);
             if place.left + col + used + 3 < from {
                 screen.put(from, top, place.right, WAITS, SOFT.on(Paper::Field));
+                taken = Some(top);
             }
         }
         // What a long one has above and below stands in the empty rows around it.
@@ -621,9 +624,8 @@ impl App {
                 screen.put(from, at, place.right, &words, SOFT.on(Paper::Field));
             }
         }
-        // Both would stand at the end of a row, and the paste says it only while the cursor is beside it.
-        let mut taken = None;
-        if self.draft.is_beside_paste() && self.menu.is_none() {
+        // The paste says it only while the cursor is beside it.
+        if self.draft.is_beside_paste() && self.menu.is_none() && taken.is_none() {
             let (from, at) = (place.right.saturating_sub(2 + text::width(TO_READ)), top + row - skipped);
             if place.left + rows[row].line.width() + 3 < from {
                 let end = screen.put(from, at, place.right, TO_READ, SOFT.on(Paper::Field));
@@ -666,8 +668,10 @@ impl App {
             return vec![ways(&[("type", "to replace"), ("→", "edit")])];
         }
         if self.is_editing_in_line() {
+            let does = if self.has_covered_draft() { "put it back, then your draft" } else { "put it back" };
             return vec![
-                ways(&[("enter", "put it back"), ("esc", "leave it as it was")]),
+                ways(&[("enter", does), ("esc", "leave it as it was")]),
+                ways(&[("enter", does)]),
                 ways(&[("enter", "put it back")]),
             ];
         }

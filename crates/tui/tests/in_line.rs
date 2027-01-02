@@ -195,16 +195,109 @@ fn several_are_a_list() {
     engine.press(shift(Code::Up));
     engine.settle();
     assert_eq!(engine.rows(), ["one", "three", "two!"]);
-    // The mark went with it. It is removed, and Ctrl+Y has its words.
+    // The mark went with it. It is removed, and Ctrl+Y has it.
     engine.press(Code::Backspace);
     let screen = engine.settle();
-    assert!(screen.contains("Removed    ctrl+y restore"), "{screen}");
+    assert!(screen.contains("Removed    ctrl+y to the prompt"), "{screen}");
     assert_eq!(engine.rows(), ["one", "two!"]);
     engine.press(Code::Escape);
     assert!(engine.person.ctrl('y').marks("three"), "{}", engine.person.screen());
     assert_eq!(engine.sent_to_stop(), 0, "Esc only left the list");
     engine.reads();
     assert_eq!(engine.read, ["one\ntwo!"]);
+}
+
+/// Ctrl+Y brings a removed one into the prompt as it was, and what stands there is neither lost nor mixed with it.
+#[test]
+fn a_removed_one_comes_back_beside_what_is_written() {
+    for (words, key) in
+        [("three", Code::Enter), ("three", Code::Tab), ("!ls", Code::Enter), ("/new", Code::Enter)]
+    {
+        let removed = || {
+            let mut engine = Engine::at_work();
+            engine.write("one", Code::Enter);
+            engine.person.types(words);
+            if words.starts_with('!') {
+                engine.person.ctrl('x');
+            }
+            engine.press(key);
+            engine.person.types("half a thought");
+            engine.press(Code::Up);
+            engine.press(Code::Delete);
+            engine.settle();
+            engine.press(Code::Escape);
+            assert_eq!(engine.rows(), ["one"], "{words}");
+            let screen = engine.press(Key { ctrl: true, ..Key::new(Code::Char('y')) });
+            assert!(!screen.contains("half a thought"), "{screen}");
+            let says = "enter put it back, then your draft";
+            assert!(screen.contains(says) && !screen.contains("Draft saved"), "{screen}");
+            engine
+        };
+        // Enter puts it where it was, and the other words are in the prompt again.
+        let mut engine = removed();
+        engine.press(Code::Enter);
+        let screen = engine.settle();
+        assert_eq!(engine.rows(), ["one", words], "{screen}");
+        assert!(screen.marks("half a thought"), "{screen}");
+
+        // It can be changed before.
+        let mut engine = removed();
+        engine.write(" -a", Code::Enter);
+        engine.settle();
+        assert_eq!(engine.rows(), ["one".to_owned(), format!("{words} -a")]);
+
+        // Esc leaves it removed, and it can come once more.
+        let mut engine = removed();
+        engine.press(Code::Escape);
+        let screen = engine.settle();
+        assert!(engine.rows() == ["one"] && screen.marks("half a thought"), "{screen}");
+        engine.press(Key { ctrl: true, ..Key::new(Code::Char('y')) });
+        engine.press(Code::Enter);
+        engine.settle();
+        assert_eq!(engine.rows(), ["one", words]);
+        assert!(engine.works && engine.read.is_empty());
+    }
+}
+
+/// The turn has ended meanwhile. So Enter sends it, once, and Esc sends nothing.
+#[test]
+fn a_removed_one_comes_back_after_the_turn() {
+    for key in [Code::Enter, Code::Escape] {
+        let mut engine = three();
+        engine.press(Code::Up);
+        engine.press(Code::Delete);
+        engine.settle();
+        engine.press(Code::Escape);
+        engine.reads();
+        engine.ends("done");
+        engine.person.types("half a thought");
+        engine.press(Key { ctrl: true, ..Key::new(Code::Char('y')) });
+        engine.press(key);
+        let screen = engine.settle();
+        if key == Code::Enter {
+            assert_eq!(engine.read, ["one\ntwo", "three"]);
+            assert!(screen.marks("half a thought"), "{screen}");
+        } else {
+            assert_eq!(engine.read, ["one\ntwo"]);
+            let is_whole = |row: &str| row.trim_end().ends_with("Draft saved    esc restore");
+            assert!(screen.marks("three") && screen.lines().any(is_whole), "{screen}");
+            assert!(engine.press(Code::Escape).marks("half a thought"), "{}", engine.person.screen());
+        }
+    }
+}
+
+/// What is cut after that is what Ctrl+Y brings, as ever.
+#[test]
+fn a_later_cut_comes_before_a_removed_one() {
+    let mut engine = three();
+    engine.press(Code::Up);
+    engine.press(Code::Delete);
+    engine.settle();
+    engine.press(Code::Escape);
+    engine.person.types("cut me");
+    engine.person.ctrl('u');
+    let screen = engine.person.ctrl('y');
+    assert!(screen.marks("cut me") && !screen.contains("three"), "{screen}");
 }
 
 impl Engine {
