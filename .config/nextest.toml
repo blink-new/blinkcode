@@ -1,3 +1,6 @@
+[profile.default]
+test-threads = 5
+
 # There is one clipboard on a Mac for everybody, so the tests that read and write it take turns.
 [test-groups]
 clipboard = { max-threads = 1 }
@@ -36,3 +39,8 @@ filter = '''
   - test(/full_access|company|rule|loses|lost|killed|exported|put_aside|left_in|another_mode|cannot_be_written|deletes|erase/)
 '''
 retries = 1
+
+[[profile.default.overrides]]
+filter = "binary(a_watch)"
+success-output = "immediate"
+slow-timeout = "5400s"

@@ -1,15 +1,8 @@
+# Only for a look at standstills on Windows. This branch is never merged.
 name: CI
 
 on:
   pull_request:
-  # The merge queue tests each pull request together with those ahead of it.
-  merge_group:
-  push:
-    branches: [main]
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -19,219 +12,24 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
-  lint:
-    runs-on: ubuntu-latest
-    permissions: { contents: read, pull-requests: read }
-    steps:
-      - uses: actions/checkout@v4
-        # Both parents of a pull request joined with main.
-        with: { fetch-depth: 2 }
-      - uses: Swatinem/rust-cache@v2
-        # Only main saves: a cache for each branch would push out the one everybody reads.
-        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      # GitHub leaves out a form with a mistake and tells nobody.
-      - run: |
-          pipx run check-jsonschema==0.40.0 --builtin-schema vendor.github-issue-config .github/ISSUE_TEMPLATE/config.yml
-          find .github/ISSUE_TEMPLATE -name '*.yml' ! -name config.yml -exec \
-            pipx run check-jsonschema==0.40.0 --builtin-schema vendor.github-issue-forms {} +
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # Every feature and edge case has its one row, and every id a test names exists. A missing test
-      # never fails it. The page of the run shows what is proved.
-      - run: cargo run -q -p xtask --locked -- ledger --all >> "$GITHUB_STEP_SUMMARY"
-      - run: cargo run -q -p xtask --locked -- changes
-      # Everything that is built in, on each system, has a licence that is allowed, and its text is there.
-      - run: node packaging/licences.mjs
-      # Lines written into CHANGELOG.md collide with those of every other pull request, and a path can
-      # name a person. The first parent of what is tested here is main.
-      - if: github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/commits" --jq '.[].commit.message' > "$RUNNER_TEMP/messages"
-          cargo run -q -p xtask --locked -- pull-request HEAD^1 "$RUNNER_TEMP/messages"
-
-  # GitHub has few machines with macOS, and everybody waits for them. A pull request is tested there
-  # only when it changes something that is different on macOS. The merge queue always does it.
-  #
-  # What arrives on main was tested there a moment ago, all of it together. The tests run again only to
-  # keep the built dependencies for everybody, and those are new only when one of these files is.
-  where:
-    runs-on: ubuntu-latest
-    permissions: { contents: read, pull-requests: read }
-    outputs:
-      mac: ${{ steps.look.outputs.mac }}
-      tests: ${{ steps.look.outputs.tests }}
-    steps:
-      - id: look
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NUMBER: ${{ github.event.pull_request.number }}
-          BEFORE: ${{ github.event.before }}
-        run: |
-          mac=true
-          tests=true
-          if [ -n "$NUMBER" ]; then
-            files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/files" --jq '.[].filename')
-            grep -qE '^(\.github/|Cargo\.(toml|lock)$|crates/(sandbox|account|update|testkit)/|crates/mcp/src/tokens|crates/tui/src/terminal/|crates/store/src/changes/|crates/tools/src/shell/|crates/permissions/(src/(paths|sums|deeds|folders)|tests/(caches|facts|rules|sums))\.rs|.*(macos|unix|darwin))' <<< "$files" || mac=false
-          fi
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # Without an answer, or with one that is cut at 300 files, the tests run.
-            files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$GITHUB_SHA" --jq '.files[].filename') || files=Cargo.lock
-            [ "$(wc -l <<< "$files")" -ge 300 ] ||
-              grep -qE '(^|/)Cargo\.(toml|lock)$|^rust-toolchain\.toml$|^\.github/workflows/ci\.yml$' <<< "$files" ||
-              tests=false
-          fi
-          echo "mac=$mac" >> "$GITHUB_OUTPUT"
-          echo "tests=$tests" >> "$GITHUB_OUTPUT"
-
-  test:
-    needs: where
-    if: needs.where.outputs.tests != 'false'
+  look:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os == 'macos-latest' && needs.where.outputs.mac != 'true' && 'ubuntu-latest' || matrix.os }}
-    env:
-      # The name of the check stays the same, because main requires it.
-      LATER: ${{ matrix.os == 'macos-latest' && needs.where.outputs.mac != 'true' }}
-    steps:
-      - if: env.LATER == 'true'
-        run: echo "Nothing here differs on macOS. The merge queue tests it there."
-      - if: env.LATER != 'true'
-        uses: actions/checkout@v4
-      - if: env.LATER != 'true'
-        uses: Swatinem/rust-cache@v2
-        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - if: env.LATER != 'true'
-        uses: taiki-e/install-action@nextest
-      # The tests of the sandbox fail where none can be built, instead of being left out.
-      - if: env.LATER != 'true' && runner.os == 'Linux'
-        run: scripts/dev/allow-sandbox.sh
-      - if: env.LATER != 'true' && runner.os == 'macOS'
-        run: brew install --quiet go && python3 -m pip install --quiet --break-system-packages pytest
-      # A real keychain for the sign-in tests. macOS and Windows have theirs.
-      - if: env.LATER != 'true' && runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq dbus gnome-keyring
-      # What the profile of the queue does differently stands in `.config/nextest.toml`.
-      - if: env.LATER != 'true'
-        run: cargo nextest run --workspace --locked --no-fail-fast
-        env:
-          NEXTEST_PROFILE: ${{ github.event_name == 'merge_group' && 'queue' || 'default' }}
-      - if: always() && env.LATER != 'true' && github.event_name == 'merge_group'
-        shell: bash
-        run: |
-          report=target/nextest/queue/junit.xml
-          [ ! -e "$report" ] || cargo run -q -p xtask --locked -- shaky "$report" | tee -a "$GITHUB_STEP_SUMMARY"
-      - if: env.LATER != 'true' && runner.os == 'macOS'
-        run: cargo nextest run -p blinkcode-sandbox --locked --run-ignored only -E 'binary(load)' --no-capture
-
-  bench:
-    needs: where
-    # Also when nobody could look: a check that is skipped would count as green.
-    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: bench
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v10.4.2
-      - run: uv sync --locked --group harbor
-      - run: uv run ruff check . && uv run ruff format --check .
-      - run: uv run --group harbor pytest
-      - run: uv run python -m blinkcode_bench.report --check
-
-  # The limits of docs/performance.md. Each lives in a test file called `load`.
-  limits:
-    needs: where
-    # Also when nobody could look: a check that is skipped would count as green.
-    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
-    runs-on: ubuntu-latest
+        include:
+          - { what: our own tests with a watcher, times: 4, filter: 'package(blinkcode) - test(the_released_one)' }
+          - { what: the released program, times: 1, filter: 'test(the_released_one)' }
+    name: look at ${{ matrix.what }}
+    runs-on: windows-latest
+    timeout-minutes: 170
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
+        with: { shared-key: look, save-if: false }
       - uses: taiki-e/install-action@nextest
-      - run: scripts/dev/allow-sandbox.sh
-      # `--test load` builds only these. All tests of the program in this profile take 10 minutes.
-      # The server that the tests of MCP start has to be built by its name then.
-      - run: cargo build --locked --profile limits -p blinkcode-mcp --examples
-      - run: cargo nextest run --workspace --locked --no-fail-fast --cargo-profile limits --run-ignored only --test load --no-capture
-      # Sessions that fill windows from 8,000 to 1,000,000 tokens, in every way we know. Also after a red limit.
-      - if: ${{ !cancelled() }}
-        run: cargo nextest run -p blinkcode --locked --no-fail-fast --cargo-profile limits --test window
-
-  # Undo once more on a disk that can share space between files, as on many Linux machines.
-  undo-on-clones:
-    needs: where
-    # Also when nobody could look: a check that is skipped would count as green.
-    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with: { shared-key: limits, save-if: false }
-      - uses: taiki-e/install-action@nextest
-      - run: |
-          sudo apt-get install -y -qq xfsprogs
-          truncate -s 6G "$RUNNER_TEMP/clones.img"
-          mkfs.xfs -q -m reflink=1 "$RUNNER_TEMP/clones.img"
-          sudo mkdir /mnt/clones
-          sudo mount -o loop "$RUNNER_TEMP/clones.img" /mnt/clones
-          sudo chmod 1777 /mnt/clones
-      - run: |
-          cargo nextest run -p blinkcode-store --locked --no-fail-fast --cargo-profile limits -E 'binary(undo)'
-          cargo nextest run -p blinkcode-store --locked --cargo-profile limits --run-ignored only -E 'test(a_project_of_50_000)' --no-capture
-        env:
-          TMPDIR: /mnt/clones
-          BLINKCODE_TEST_CLONES: 1
-
-  # What is published for Linux is a static program, and there a library of Rust or C can do something else.
-  sandbox:
-    needs: where
-    # Also when nobody could look: a check that is skipped would count as green.
-    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
-    uses: ./.github/workflows/static-sandbox.yml
-
-  # The release build aborts on a panic, so what happens then can only be tested in it.
-  release:
-    needs: where
-    # Also when nobody could look: a check that is skipped would count as green.
-    if: ${{ !cancelled() && needs.where.outputs.tests != 'false' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
-        with: { save-if: "${{ github.ref == 'refs/heads/main' }}" }
-      - uses: taiki-e/install-action@nextest
-      - run: cargo build --release --locked -p blinkcode-tui
-      - run: cargo nextest run --locked --no-fail-fast -p blinkcode-tui --test live
-        env:
-          BLINKCODE_PLAY: ${{ github.workspace }}/target/release/blinkcode-play
-      # The largest of the packages, built and packed as `publish.yml` does it. `pack.mjs` warns, and refuses above the limit.
-      - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools libdeflate-tools
-          rustup target add x86_64-unknown-linux-musl
-          cargo build --release --locked -p blinkcode --target x86_64-unknown-linux-musl
-          mkdir -p programs/x86_64-unknown-linux-musl
-          cp target/x86_64-unknown-linux-musl/release/blinkcode programs/x86_64-unknown-linux-musl/
-      - uses: actions/setup-node@v4
-        with: { node-version: '24' }
       - shell: bash
-        run: node packaging/npm/pack.mjs programs packed --only-there --tight | tee -a "$GITHUB_STEP_SUMMARY"
-      # As `publish.yml` proves a release, here on one system: what the program says has to fit what the proof looks for.
-      - run: |
-          node packaging/npm/pack.mjs programs newer --only-there --tight --version 99.0.0 > /dev/null
-          npm install -g pnpm@12.31.0 yarn@1.22.22 bun@1.5.0
-          mkdir first && (cd first && npm pack --silent @blinkdotnew/blinkcode@0.1.0 @blinkdotnew/blinkcode-linux-x64@0.1.0)
-          FIRST=first node packaging/npm/prove.mjs packed newer
-      # npm 12 runs no install scripts and is stricter with options. Then Alpine, and a Debian from 2021 with an old Node.js.
-      - run: |
-          npm install -g npm@12.2.3 && FIRST=first node packaging/npm/prove.mjs packed newer npm
-          for IMAGE in node:24-alpine node:16-bullseye; do
-            echo "== $IMAGE"
-            docker run --rm -e FIRST=first -v "$PWD:/work:ro" -w /work "$IMAGE" node packaging/npm/prove.mjs packed newer npm
+        run: |
+          for time in $(seq ${{ matrix.times }}); do
+            echo "ROUND $time"
+            cargo nextest run --workspace --locked --no-fail-fast -E '${{ matrix.filter }}' || true
           done
