@@ -1,40 +1,47 @@
 //! Whether the server on this computer that has the model runs. Somebody has to start it, and should hear that
 //! before they have asked something in vain.
 
-use std::time::{Duration, Instant};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use blinkcode_models::Client;
 use blinkcode_tui::Inbox;
 use tokio::task::AbortHandle;
 
-/// While the screen says that it isn't running, so often it is looked for, and so long.
-const LOOK_AGAIN: Duration = Duration::from_secs(2);
-const LAST_LOOK: Duration = Duration::from_secs(10 * 60);
-
+/// It looks when there is a reason to, and never by the clock: a prompt that nobody uses costs nothing. A turn that
+/// needs the server finds out by itself.
 #[derive(Default)]
-pub struct ServerHere(Option<AbortHandle>);
+pub struct ServerHere {
+    look: Option<AbortHandle>,
+    /// The screen says so.
+    is_missing: Arc<AtomicBool>,
+}
 
 impl ServerHere {
     /// Beside everything else: nobody waits for it.
     pub fn look(&mut self, client: Client, inbox: Inbox) {
         self.stop();
+        let is_missing = Arc::clone(&self.is_missing);
         let look = tokio::spawn(async move {
             let missing = client.not_running().await;
-            let is_missing = missing.is_some();
+            is_missing.store(missing.is_some(), Ordering::Relaxed);
             inbox.server_down(missing);
-            let begun = Instant::now();
-            while is_missing && begun.elapsed() < LAST_LOOK {
-                tokio::time::sleep(LOOK_AGAIN).await;
-                if client.not_running().await.is_none() {
-                    return inbox.server_down(None);
-                }
-            }
         });
-        self.0 = Some(look.abort_handle());
+        self.look = Some(look.abort_handle());
+    }
+
+    /// Somebody comes back to this terminal, maybe from the one where they have started it. Typing after a while counts
+    /// as well, because not every terminal says who comes and goes.
+    pub fn look_again(&mut self, client: Client, inbox: &Inbox) {
+        if self.is_missing.load(Ordering::Relaxed) {
+            self.look(client, inbox.clone());
+        }
     }
 
     fn stop(&mut self) {
-        self.0.take().into_iter().for_each(|look| look.abort());
+        self.look.take().into_iter().for_each(|look| look.abort());
     }
 }
 

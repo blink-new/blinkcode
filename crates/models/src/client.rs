@@ -183,6 +183,9 @@ struct Inner {
     net: Net,
     options: ClientOptions,
     catalog: Catalog,
+    /// The list couldn't be fetched, and may come once the provider can be reached.
+    misses_list: AtomicBool,
+    asked_again_for_list: AtomicBool,
     learned: Mutex<Learned>,
     /// Whose key pays now, when the program gave us the value itself. No other place keeps it, so
     /// after a change the old one is gone.
@@ -350,6 +353,8 @@ impl Client {
             learned: Mutex::default(),
             signed_in: Mutex::new(signed_in),
             is_signed_out: AtomicBool::default(),
+            misses_list: AtomicBool::default(),
+            asked_again_for_list: AtomicBool::default(),
             command_key: PrintedKey::new(),
             headers: Mutex::default(),
             headers_asked: tokio::sync::Mutex::default(),
@@ -538,7 +543,11 @@ impl Client {
     pub async fn refresh_models(&self) -> Result<usize, ModelError> {
         let Some(url) = self.0.endpoint.list_url() else { return Ok(0) };
         let asked = self.0.catalog.ask();
-        let answer = self.get_json(&url, false).await?;
+        let answer = self.get_json(&url, false).await;
+        // One that has no list says so, and isn't asked again.
+        let may_come = answer.as_ref().err().is_some_and(ModelError::may_retry);
+        self.0.misses_list.store(may_come, Ordering::Relaxed);
+        let answer = answer?;
         match self.0.catalog.accept(&asked, &answer) {
             Ok(count) => Ok(count),
             // The list is in use; the next start fetches it again.
@@ -547,6 +556,17 @@ impl Client {
                 let message = format!("{}: {error}.", self.0.endpoint.title());
                 Err(ModelError::Unavailable { message, retry_after: None, status: None })
             }
+        }
+    }
+
+    /// The provider has just answered, so it can be reached. A list that couldn't be fetched, as on a laptop that was
+    /// opened a moment before, is asked for once more.
+    fn fetch_missed_list(&self) {
+        let is_time = self.0.misses_list.load(Ordering::Relaxed)
+            && !self.0.asked_again_for_list.swap(true, Ordering::Relaxed);
+        if is_time {
+            let client = self.clone();
+            tokio::spawn(async move { client.refresh_models().await.ok() });
         }
     }
 
@@ -994,6 +1014,7 @@ impl Client {
         let is_page = header(&response, "content-type").is_some_and(|kind| kind.contains("text/html"));
         if response.status().is_success() && !is_page {
             self.trust_packing(is_packed);
+            self.fetch_missed_list();
             response.extensions_mut().insert(Begun { at: started, first_byte: started.elapsed() });
             return Ok(response);
         }

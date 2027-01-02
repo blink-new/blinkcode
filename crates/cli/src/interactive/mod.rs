@@ -713,12 +713,14 @@ async fn relay(
     server_here.look(now.started.effort.who_answers(), inbox.clone());
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
-    let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
     // Given while the session started, so before the person could read that another model answers.
     let mut unread = if now.started.has_stand_in { commands.len() } else { 0 };
     loop {
         tokio::select! {
-            () = crate::presence::TERMINAL.came() => now.started.effort.open_early(),
+            () = crate::presence::TERMINAL.came() => {
+                now.started.effort.open_early();
+                server_here.look_again(now.started.effort.who_answers(), &inbox);
+            }
             // Whatever is wrong with the new one is said after the next prompt.
             () = now.started.who_pays.changed() => {
                 let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
@@ -738,7 +740,7 @@ async fn relay(
                     now.started.session.send(command).await;
                 }
             }
-            _ = look_again.tick(), if now.started.effort.may_change() => {
+            () = now.started.effort.news() => {
                 if let Some(event) = now.started.effort.look_again() {
                     if now.started.facts.event(&event) {
                         now.tell.send_replace(now.started.facts.clone());
