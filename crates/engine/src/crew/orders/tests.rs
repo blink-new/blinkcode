@@ -65,6 +65,7 @@ fn order(prompt: &str) -> Order {
     Order {
         kind: AgentDefinition { name: "worker".into(), ..AgentDefinition::default() },
         prompt: prompt.into(),
+        told: Vec::new(),
         title: String::new(),
         model: None,
         place: None,

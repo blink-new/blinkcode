@@ -141,6 +141,14 @@ pub(crate) fn within(text: &str, most: u64) -> String {
     if size > most { short().unwrap_or_else(|| text.to_owned()) } else { text.to_owned() }
 }
 
+/// The same for a text that nothing else holds: the whole of it is kept in a file that can be read.
+pub(crate) fn keep_within(text: &mut String, most: u64, log: &dyn SessionLog) {
+    let size = estimate_tokens(text);
+    if size > most {
+        shorten(text, most, size, log);
+    }
+}
+
 fn bytes_of(text: &str, most: u64, size: u64) -> usize {
     (text.len() as u128 * u128::from(most) / u128::from(size.max(1))) as usize
 }

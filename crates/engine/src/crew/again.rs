@@ -51,6 +51,7 @@ impl AgentHost {
         let order = Order {
             kind: kind.clone(),
             prompt: format!("{words}\n\n{}", from_program(ANEW)),
+            told: Vec::new(),
             title: format!("{id}, continued"),
             model: Some(model.clone()),
             place: None,

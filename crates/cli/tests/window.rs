@@ -839,3 +839,138 @@ async fn thinking_that_goes_back(window: u64) -> Problems {
     problems
 }
 in_windows!(thinking_that_goes_back, "thinking goes back", of_8k = 8_000, of_32k = 32_000, of_200k = 200_000);
+
+/// Workers of a swarm are agents like others, but nobody tells them their part a second time. Commands need the
+/// sandbox, which Windows doesn't have.
+#[cfg(unix)]
+mod workers {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    const GOAL: &str = "Write a.txt with one line that says good, and never write to the folder api/.";
+    /// What the worker of `a` has to know whenever it is asked for a step.
+    const ORDERS: [&str; 5] = [
+        "Change only the files that are yours.",
+        "# Your part: a\n",
+        GOAL,
+        "Your files: a.txt",
+        "Your check: `sh check.sh a`",
+    ];
+
+    const PROJECT: &str = "This project sells herons.";
+
+    /// What an agent does: the texts of its request, and which of its requests that is.
+    type Steps = dyn Fn(&str, u32) -> Reply + Send + Sync;
+
+    fn has_tool(body: &Value, name: &str) -> bool {
+        body["tools"].as_array().into_iter().flatten().any(|tool| tool["function"]["name"] == name)
+    }
+
+    fn writes(n: u32, name: &str, text: &str) -> Reply {
+        Reply::tool_calls(&[(&format!("w{n}"), "Write", json!({"file_path": name, "content": text}))])
+    }
+
+    /// A swarm of two parts: `b` is done at once, and `a` does what the case wants. Says what went wrong, how
+    /// many summaries there were, and how often `a` was asked.
+    async fn swarm(window: u64, job: &str, steps: Box<Steps>) -> (Problems, u32, u32) {
+        let (problems, asked) = (Arc::new(Mutex::new(Problems::new())), Arc::new(AtomicU32::new(0)));
+        let (found, count) = (Arc::clone(&problems), Arc::clone(&asked));
+        let part = |name: &str, goal: &str| {
+            json!({"name": name, "goal": goal, "files": [format!("{name}.txt")],
+                   "check": format!("sh check.sh {name}")})
+        };
+        let plan = json!({"tasks": [part("a", GOAL), part("b", "Write b.txt.")]});
+        let work = move |body: &Value, _: u32| {
+            if has_tool(body, "ProposePlan") {
+                return Reply::tool_calls(&[("p1", "ProposePlan", plan.clone())]);
+            }
+            if has_tool(body, "ReportFindings") {
+                let nothing = json!({"findings": [], "summary": "Fine."});
+                return Reply::tool_calls(&[("f1", "ReportFindings", nothing)]);
+            }
+            let all: String =
+                body["messages"].as_array().unwrap().iter().map(|message| text_of(message) + "\n").collect();
+            if all.contains("# Your part: b\n") {
+                return if is_result(body) { Reply::text("Done.") } else { writes(0, "b.txt", "good\n") };
+            }
+            let n = count.fetch_add(1, Ordering::Relaxed);
+            for text in ORDERS.iter().filter(|text| !all.contains(**text)) {
+                lock(&found).push(format!("request {n} of the worker lacks {text:?}"));
+            }
+            // The instructions of the project stand there once, and don't take the room of its words.
+            if all.matches(PROJECT).count() != 1 {
+                lock(&found)
+                    .push(format!("request {n} has the instructions {} times", all.matches(PROJECT).count()));
+            }
+            steps(&all, n)
+        };
+        let (stage, seen) = provider(Habits::of(window), &[], work).await;
+        stage.write("check.sh", "grep -q good $1.txt || { cat log.txt; exit 1; }\n");
+        stage.write("log.txt", &prose(7, 6_000));
+        stage.write("AGENTS.md", &format!("{PROJECT}\n{}", prose(8, 1_000)));
+        let mut person = Person::at(&stage, &[]);
+        let is_step = |event: &Value, steps: &[&str]| {
+            event["type"] == "swarm" && steps.iter().any(|step| event["step"] == *step)
+        };
+        let job = json!({"type": "swarm", "order": "plan", "job": job, "options": {"budget_usd": 500.0}});
+        person.send(&job.to_string()).await;
+        let plan = person.wait("a plan", |event| is_step(event, &["proposed"])).await["plan"].clone();
+        person.send(&json!({"type": "swarm", "order": "start", "plan": plan}).to_string()).await;
+        let end = person.wait("the end", |event| is_step(event, &["finished", "paused"])).await;
+
+        let events = person.leave().await;
+        let count = |step: &str| events.iter().filter(|event| event["step"] == step).count();
+        let mut problems = std::mem::take(&mut *lock(&problems));
+        let all = problems.len();
+        problems.truncate(4);
+        if all > 4 {
+            problems.push(format!("and {} more", all - 4));
+        }
+        if (count("task_landed"), &end["step"]) != (2, &json!("finished")) {
+            problems.push(format!(
+                "{} landed, {} went back, {end}",
+                count("task_landed"),
+                count("task_returned")
+            ));
+        }
+        let seen = lock(&seen);
+        if seen.refused > 0 {
+            problems.push(format!("{} requests were refused", seen.refused));
+        }
+        problems.extend(seen.wrong.first().cloned());
+        (problems, seen.summaries, asked.load(Ordering::Relaxed))
+    }
+
+    /// The third to try it: the check failed for the one before, twice, so what that printed stands behind the
+    /// orders. Then forty long drafts before the right one, for a job of some pages.
+    async fn that_fills_up(window: u64) -> Problems {
+        let steps = move |_: &str, n: u32| match n {
+            1 | 2 | 44 => Reply::text("Done."),
+            43 => writes(n, "a.txt", "good\n"),
+            _ => writes(n, "a.txt", &format!("bad\n{}", prose(n.into(), window / 15))),
+        };
+        let job = format!("Write all.\n{}\nThat is all.", prose(99, 4_000));
+        let (mut problems, summaries, asked) = swarm(window, &job, Box::new(steps)).await;
+        if summaries < 2 || asked != 45 {
+            problems.push(format!("{summaries} summaries and {asked} steps are no full window"));
+        }
+        problems
+    }
+    in_windows!(that_fills_up, "a worker fills up", of_32k = 32_000, of_128k = 128_000, of_200k = 200_000);
+
+    /// A job that is longer than the window. Everybody gets its start and its end, and the worker its
+    /// orders, whole.
+    async fn with_a_job_as_long_as_the_window(window: u64) -> Problems {
+        let steps =
+            |_: &str, n: u32| if n == 0 { writes(n, "a.txt", "good\n") } else { Reply::text("Done.") };
+        let job = format!("Write all.\n{}\nThat is all.", prose(99, window * 5 / 4));
+        swarm(window, &job, Box::new(steps)).await.0
+    }
+    in_windows!(
+        with_a_job_as_long_as_the_window,
+        "a worker with a long job",
+        of_32k = 32_000,
+        of_200k = 200_000
+    );
+}

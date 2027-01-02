@@ -176,10 +176,11 @@ impl Crew for Fake {
     fn hire(&self, order: Hire) -> Result<(String, Working), String> {
         let agent = format!("a{}", self.0.last.fetch_add(1, Ordering::SeqCst) + 1);
         let title = if order.role == Role::Lead { "lead".into() } else { order.title.clone() };
-        self.0.hired.lock().unwrap().push((title.clone(), order.model, order.words.clone()));
+        let words: String = order.words.into_iter().map(|piece| piece.text).collect();
+        self.0.hired.lock().unwrap().push((title.clone(), order.model, words.clone()));
         let scene = Scene {
             agent: agent.clone(),
-            words: order.words,
+            words,
             place: order.place,
             tools: order.tools,
             stop: order.stop,

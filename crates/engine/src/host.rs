@@ -17,6 +17,7 @@ use blinkcode_protocol::{
     RuleScope, Todo, ToolCall, ToolSpec,
     report::{ContextKind, UsageReport},
 };
+use blinkcode_swarm::Told;
 use serde_json::{Value, json};
 use tokio::{
     sync::{Notify, oneshot},
@@ -425,6 +426,8 @@ pub(crate) struct AgentHost {
     pub depth: u32,
     pub own_mode: Option<PermissionMode>,
     pub always_background: bool,
+    /// What it was told at the start, in pieces, when some of them outlive every summary.
+    pub told: Vec<Told>,
     /// Told when its first answer begins.
     pub heard: Mutex<Option<Arc<Notify>>>,
     /// What the next request holds because of a skill or a server, in tokens.
@@ -479,6 +482,7 @@ impl AgentHost {
                 depth: 0,
                 own_mode: None,
                 always_background: false,
+                told: Vec::new(),
                 heard: Mutex::default(),
                 extras: Mutex::default(),
                 last_request: Mutex::default(),

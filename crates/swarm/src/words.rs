@@ -8,7 +8,7 @@ use blinkcode_protocol::{
     swarm::{NoteKind, SwarmNote, TaskState},
 };
 
-use crate::Place;
+use crate::{Place, Told};
 
 const LEAD: &str = include_str!("words/lead.md");
 const WORKER: &str = include_str!("words/worker.md");
@@ -25,13 +25,13 @@ const PATCH: usize = 120_000;
 const MARKS: [&str; 7] =
     ["board", "report", "output", "change", "program-note", "instructions", "system-reminder"];
 
-pub fn for_lead(job: &str, check: Option<&str>, root: &Path) -> String {
-    let mut text = format!("{LEAD}\n<job>\n{job}\n</job>\n");
+pub fn for_lead(job: &str, check: Option<&str>, root: &Path) -> Vec<Told> {
+    let mut text = String::new();
     let _ = write!(text, "\nThe root of the project, from which files are named: {}\n", root.display());
     if let Some(check) = check {
         let _ = write!(text, "\nThe person names the command that proves the whole: `{check}`\n");
     }
-    text
+    vec![Told::stays(LEAD), Told::beside(format!("\n<job>\n{job}\n</job>\n")), Told::stays(text)]
 }
 
 /// What a worker begins with. `problem` is why an earlier try didn't land.
@@ -42,8 +42,8 @@ pub fn for_worker(
     begun: bool,
     problem: Option<&(String, String)>,
     said: &[String],
-) -> String {
-    let mut text = format!("{WORKER}\n<job>\n{}\n</job>\n", swarm.plan.job);
+) -> Vec<Told> {
+    let mut text = format!("\n<job>\n{}\n</job>\n", swarm.plan.job);
     text.push_str("\nAll parts of it:\n");
     for part in &swarm.plan.tasks {
         let goal = part.goal.lines().next().unwrap_or_default();
@@ -64,7 +64,8 @@ pub fn for_worker(
         let board: Vec<String> = swarm.notes[from..].iter().map(note_line).collect();
         let _ = write!(text, "\nThe board so far:\n{}", quote("board", &board.join("\n"), usize::MAX));
     }
-    let _ = write!(text, "\n# Your part: {}\n\n{}\n", task.name, task.goal);
+    let mut told = vec![Told::stays(WORKER), Told::beside(text)];
+    let mut text = format!("\n# Your part: {}\n\n{}\n", task.name, task.goal);
     let _ = write!(text, "\nYour copy of the project: {}\n", place.cwd.display());
     if place.root != place.cwd {
         let _ = writeln!(
@@ -81,6 +82,8 @@ pub fn for_worker(
     if let Some(check) = &task.check {
         let _ = writeln!(text, "Your check: `{check}`");
     }
+    told.push(Told::stays(text));
+    let mut text = String::new();
     if let Some((reason, output)) = problem {
         let _ = write!(
             text,
@@ -93,10 +96,11 @@ pub fn for_worker(
             "\nSomebody began this and could not finish. Their work is in your copy: look at it first.\n",
         );
     }
-    for words in said {
-        let _ = write!(text, "\nThe person says about your part: {words}\n");
-    }
-    text
+    told.extend((!text.is_empty()).then(|| Told::beside(text)));
+    told.extend(
+        said.iter().map(|words| Told::stays(format!("\nThe person says about your part: {words}\n"))),
+    );
+    told
 }
 
 /// For the worker whose work didn't land.
@@ -112,8 +116,8 @@ pub fn sent_back(reason: &str, output: &str) -> String {
 pub const GO_ON: &str =
     "You were stopped before you were done, and nothing of your work is lost. Go on where you were.";
 
-pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i32>, String)>) -> String {
-    let mut text = format!("{REVIEWER}\n<job>\n{}\n</job>\n\nThe parts:\n", swarm.plan.job);
+pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i32>, String)>) -> Vec<Told> {
+    let mut text = format!("\n<job>\n{}\n</job>\n\nThe parts:\n", swarm.plan.job);
     for (task, progress) in swarm.tasks() {
         let state = match progress.state {
             TaskState::Landed if progress.commit.is_none() && task.writes() => "landed without any change",
@@ -133,9 +137,8 @@ pub fn for_reviewer(swarm: &Swarm, patch: &str, check: Option<&(String, Option<i
             quote("output", output, OUTPUT)
         );
     }
-    text.push_str("\nThe whole change:\n");
-    text.push_str(&quote("change", patch, PATCH));
-    text
+    let change = format!("\nThe whole change:\n{}", quote("change", patch, PATCH));
+    vec![Told::stays(REVIEWER), Told::beside(text), Told::beside(change)]
 }
 
 /// The goal of the one task that repairs what the review and the last check found.
@@ -215,13 +218,34 @@ mod tests {
         let swarm = swarm();
         let words = |at: usize| {
             let task = &swarm.plan.tasks[at];
-            for_worker(&swarm, task, &place(&task.name), false, None, &[])
+            let told = for_worker(&swarm, task, &place(&task.name), false, None, &[]);
+            told.into_iter().map(|piece| piece.text).collect::<String>()
         };
         let (a, b) = (words(0), words(1));
         let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
         assert_eq!(&a[same - "# Your part: ".len()..same], "# Your part: ");
         assert!(same * 10 > a.len() * 8, "{same} of {}", a.len());
         assert!(b.contains("Your files: src/b/**") && b.contains("`test b`") && b.contains("/copies/b"));
+    }
+
+    /// What a worker may not forget is apart from all that can be long: the job, what others wrote, and what the
+    /// check printed before.
+    #[test]
+    fn the_orders_of_a_worker_stand_apart_from_what_can_be_long() {
+        let mut swarm = swarm();
+        swarm.plan.job = "JOB ".repeat(50_000);
+        let problem = ("the check failed".to_owned(), "OUTPUT ".repeat(50_000));
+        let said = ["Keep it short.".to_owned()];
+        let told = for_worker(&swarm, &swarm.plan.tasks[0], &place("a"), true, Some(&problem), &said);
+        let orders: String = told.iter().filter(|piece| piece.stays).map(|piece| &*piece.text).collect();
+        let part = ["# Your part: a\n\nMove a.", "/copies/a", "src/a/**", "`test a`"];
+        for text in
+            part.iter().chain(&["Change only the files", "The person says about your part: Keep it short."])
+        {
+            assert!(orders.contains(text), "{text}");
+        }
+        assert!(!["JOB", "OUTPUT"].iter().any(|text| orders.contains(text)));
+        assert!(orders.len() < WORKER.len() + 400, "{}", orders.len());
     }
 
     /// AGENT-055, AGENT-073: words of others can't leave their quotes.

@@ -34,7 +34,7 @@ mod words;
 pub use along::{Along, bring, ignored_work};
 pub use claim::Claim;
 pub use command::run_to_end;
-pub use crew::{Crew, Done, Hire, Kept, Place, Price, Ran, Role, Words, Working};
+pub use crew::{Crew, Done, Hire, Kept, Place, Price, Ran, Role, Told, Words, Working};
 pub use files::CopyFiles;
 pub use guess::likely;
 pub use home::{Change, Conflict, Delivered, Delivery, Entry, Home, Made, Mode, Work, real};

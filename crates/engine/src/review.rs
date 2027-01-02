@@ -75,6 +75,7 @@ impl AgentHost {
         let started = self.start_order(Order {
             kind,
             prompt,
+            told: Vec::new(),
             title: REVIEW.into(),
             model: None,
             place: None,

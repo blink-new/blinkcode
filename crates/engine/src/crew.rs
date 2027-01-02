@@ -19,6 +19,7 @@ use blinkcode_models::estimate_tokens;
 use blinkcode_protocol::{
     Effort, EventBody, McpName, Message, Part, PermissionMode, TurnOutcome, names_a_server,
 };
+use blinkcode_swarm::Told;
 use serde_json::json;
 use tokio::{
     sync::{Notify, Semaphore},
@@ -186,6 +187,8 @@ pub(crate) struct Crew {
 pub(crate) struct Order {
     pub kind: AgentDefinition,
     pub prompt: String,
+    /// The same in pieces, when a summary may not shorten some of them.
+    pub told: Vec<Told>,
     /// A few words for the screen. Empty shows the name of the kind.
     pub title: String,
     /// Wins over the model of the kind.
@@ -549,6 +552,7 @@ impl AgentHost {
         Ok(Order {
             kind,
             prompt: skill.text.clone(),
+            told: Vec::new(),
             title: title.to_owned(),
             model: None,
             place: None,
@@ -592,6 +596,7 @@ impl AgentHost {
         let order = Order {
             kind,
             prompt: request.prompt.clone(),
+            told: Vec::new(),
             title: request.description.trim().to_owned(),
             model: Some(model),
             place: None,
@@ -621,8 +626,20 @@ impl AgentHost {
     ) -> Result<String, String> {
         let crew = &self.shared.crew;
         let task = order.task();
-        let Order { kind, prompt: words, title, model, place, opening, tools, heard, skill, counted, stop } =
-            order;
+        let Order {
+            kind,
+            prompt: words,
+            told,
+            title,
+            model,
+            place,
+            opening,
+            tools,
+            heard,
+            skill,
+            counted,
+            stop,
+        } = order;
         let using = lock(&self.wanted).clone();
         let model = match model {
             Some(name) => self.shared.parts.catalog.find(&name)?,
@@ -666,6 +683,7 @@ impl AgentHost {
             host.place = place;
             host.purses = purses;
             host.heard = Mutex::new(heard);
+            host.told = told;
             host.wanted = Mutex::new(Wanted { model: model.clone(), effort });
             host.parent = Some(Arc::clone(self));
             host.depth = self.depth + 1;
@@ -696,7 +714,12 @@ impl AgentHost {
         // What it remembers begins with that already.
         let opening = opening.filter(|_| remembers.is_none());
         let limits = Limits { turns: kind.max_turns, ..Limits::default() };
-        let mut parts = vec![Part::Text { text: words.clone() }];
+        // Each piece is a text of its own, so that a long one is cut and not the one behind it.
+        let mut parts: Vec<Part> =
+            host.told.iter().map(|piece| Part::Text { text: piece.text.clone() }).collect();
+        if parts.is_empty() {
+            parts.push(Part::Text { text: words.clone() });
+        }
         let mut agent = match copy {
             Some(request) => {
                 // Its beginning stays that of the other one, which the provider has in its cache.
