@@ -468,9 +468,9 @@ impl Rules {
         let places = readable_main_folder(config).into_iter().fold(places, Places::with_readable);
         // One that was switched off since is shut. None is resolved again.
         let on: HashSet<PathBuf> = config.readable_folders(&self.found).into_iter().collect();
-        let brought = self.brought.iter().filter(|folder| on.contains(*folder));
+        let brought = self.brought.iter().filter(|folder| on.contains(*folder)).cloned();
         let notes = [MemoryScope::Project, MemoryScope::User].map(|scope| config.memory(scope));
-        let places = brought.fold(places, Places::with_readable).with_wide(self.walls.usual.wide());
+        let places = places.with_readable_real(brought).with_wide(self.walls.usual.wide());
         notes.iter().fold(places, |places, notes| places.with_open(notes.folder()))
     }
 

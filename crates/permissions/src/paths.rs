@@ -255,6 +255,19 @@ impl Places {
         self
     }
 
+    /// The same for folders that are the real ones already, as those of skills. The disk isn't asked again: there can
+    /// be a thousand, and every start waits for it.
+    #[must_use]
+    pub fn with_readable_real(mut self, folders: impl IntoIterator<Item = PathBuf>) -> Self {
+        for folder in folders {
+            // Where one led before counts on.
+            let real = self.led.entry(folder.clone()).or_insert(folder).clone();
+            self.readable.push(real.clone());
+            self.open.push(real);
+        }
+        self
+    }
+
     /// A folder that holds no keys, though it is in a place that is private otherwise: our own
     /// data has our sign-in and the notes of the agent.
     #[must_use]

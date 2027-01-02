@@ -338,6 +338,27 @@ fn pick<'a, T>(all: &'a [T], name: &str, entry: impl Fn(&T) -> &Entry) -> Option
     short.next().filter(|_| short.next().is_none())
 }
 
+/// Whatever has a `SKILL.md` in it: not a whole home, and no place where logins are kept. `ours` are the real
+/// folders of the person and of ours.
+fn is_harmless(folder: &Path, ours: &[PathBuf]) -> bool {
+    if folder.parent().is_none()
+        || ours.iter().any(|place| place.starts_with(folder))
+        || holds_login(&folder.join("x"))
+    {
+        return false;
+    }
+    // A skill's own `.env` is refused by itself, and the rest of the skill still works.
+    let mut entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    !entries.any(|entry| {
+        let path = entry.path();
+        let is_env = path.file_name().is_some_and(|name| name.to_string_lossy().contains(".env"));
+        // The list says what it is. Only a link has to be followed.
+        let is_folder =
+            || entry.file_type().is_ok_and(|kind| kind.is_dir() || kind.is_symlink() && path.is_dir());
+        !is_env && (holds_login(&path) || is_folder() && holds_login(&path.join("x")))
+    })
+}
+
 /// Which skill each name means. Made once for all names, because looking through all skills for each
 /// of them takes longer than the whole start when there are a thousand.
 #[derive(Default)]
@@ -434,6 +455,8 @@ struct Found {
     file: PathBuf,
     place: usize,
     kind: Thing,
+    /// Nobody has looked yet whether it is there.
+    is_a_guess: bool,
     /// The name its place gives it.
     name: String,
     text: Result<String, String>,
@@ -565,10 +588,14 @@ impl Config {
             skill.entry.plugin.is_none() && !skill.entry.origin.level.is_project() && !skill.is_command
         });
         let folders: Vec<&PathBuf> = plugins.chain(skills.map(|skill| &skill.folder)).collect();
+        // Asked once for all. On Windows threads that look up the same folder wait for each other.
+        let paths = self.paths();
+        let ours = [paths.home.as_ref(), Some(&paths.config), Some(&paths.data)].into_iter().flatten();
+        let ours: Vec<PathBuf> = ours.filter_map(|place| files::canonical(place).ok()).collect();
         // Side by side, because each asks the disk several times and a start waits for all.
         let look = |folders: &[&PathBuf]| -> Vec<(PathBuf, PathBuf)> {
             let real = |folder: &&PathBuf| Some(((*folder).clone(), files::canonical(folder).ok()?));
-            folders.iter().filter_map(real).filter(|(_, real)| self.is_harmless(real)).collect()
+            folders.iter().filter_map(real).filter(|(_, real)| is_harmless(real, &ours)).collect()
         };
         std::thread::scope(|scope| {
             let shares: Vec<_> =
@@ -584,25 +611,6 @@ impl Config {
         let home = paths.home.iter().flat_map(|home| [home.join(".agents"), home.join(".claude")]);
         let own = home.chain([paths.config.clone()]);
         own.filter_map(|folder| files::canonical(&folder).ok()).collect()
-    }
-
-    /// Whatever has a `SKILL.md` in it: not a whole home, and no place where logins are kept.
-    fn is_harmless(&self, folder: &Path) -> bool {
-        let paths = self.paths();
-        let ours = [paths.home.as_ref(), Some(&paths.config), Some(&paths.data)];
-        let holds_ours = ours
-            .into_iter()
-            .flatten()
-            .any(|place| files::canonical(place).is_ok_and(|place| place.starts_with(folder)));
-        if folder.parent().is_none() || holds_ours || holds_login(&folder.join("x")) {
-            return false;
-        }
-        // A skill's own `.env` is refused by itself, and the rest of the skill still works.
-        let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-        !entries.map(|entry| entry.path()).any(|path| {
-            let is_env = path.file_name().is_some_and(|name| name.to_string_lossy().contains(".env"));
-            !is_env && (holds_login(&path) || path.is_dir() && holds_login(&path.join("x")))
-        })
     }
 
     /// The output style the settings name, or the standard one and why.
@@ -701,12 +709,13 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
         out.stamps.push((folder.clone(), stamp));
         there.then_some(folder)
     };
-    let mut push = |file: PathBuf, kind: Thing, name: String| {
+    let mut push = |file: PathBuf, kind: Thing, is_a_guess: bool, name: String| {
         if found.len() < MOST {
             found.push(Found {
                 file,
                 place: index,
                 kind,
+                is_a_guess,
                 name,
                 text: Err(String::new()),
                 real: PathBuf::new(),
@@ -728,7 +737,7 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
                 Some((_, plugin)) if folder == place.folder => plugin.clone(),
                 _ => folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             };
-            push(folder.join("SKILL.md"), Thing::Skill, name);
+            push(folder.join("SKILL.md"), Thing::Skill, false, name);
             continue;
         }
         let entries = std::fs::read_dir(&folder).into_iter().flatten().take(MOST).flatten();
@@ -736,11 +745,9 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
             entries.filter_map(|entry| entry.file_name().into_string().ok()).collect();
         names.sort();
         for name in names.into_iter().filter(|name| !name.starts_with('.')) {
-            let file = folder.join(&name).join("SKILL.md");
-            // One stat for each folder. A folder without the file holds something else.
-            if files::is_there(&file) {
-                push(file, Thing::Skill, name);
-            }
+            // A folder without the file holds something else. The threads that read it look, because there can be a
+            // thousand.
+            push(folder.join(&name).join("SKILL.md"), Thing::Skill, true, name);
         }
     }
     for (part, kind) in
@@ -761,7 +768,7 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
                     None if kind == Thing::Command => parts.join(":"),
                     None => parts.last().cloned().unwrap_or_default(),
                 };
-                push(file, kind, name);
+                push(file, kind, false, name);
             }
         }
     }
@@ -773,8 +780,8 @@ fn share(count: usize) -> usize {
     count.div_ceil(threads).max(32)
 }
 
-/// Reads the tops of all files, side by side when there are many.
-fn read_all(found: &mut [Found]) {
+/// Reads the tops of all files, side by side when there are many. Those that aren't there are left out.
+fn read_all(found: &mut Vec<Found>) {
     let share = share(found.len());
     std::thread::scope(|scope| {
         let mut shares = found.chunks_mut(share);
@@ -784,13 +791,19 @@ fn read_all(found: &mut [Found]) {
         }
         own.into_iter().flatten().for_each(read_top);
     });
+    found.retain(|found| !found.is_a_guess);
 }
 
 fn read_top(found: &mut Found) {
-    found.stamp = Stamp::of(&found.file);
+    if found.is_a_guess && !files::is_there(&found.file) {
+        return;
+    }
+    found.is_a_guess = false;
     found.real = files::canonical(&found.file).unwrap_or_else(|_| found.file.clone());
     let whole = matches!(found.kind, Thing::Agent | Thing::OutputStyle);
-    found.text = match files::read(&found.file, if whole { LARGEST } else { TOP }) {
+    let content = files::read(&found.file, if whole { LARGEST } else { TOP });
+    found.stamp = content.as_ref().map_or_else(|_| Stamp::of(&found.file), |content| Some(content.stamp));
+    found.text = match content {
         Ok(content) if content.length > LARGEST => {
             Err(format!("It is {} KB. The limit is {} KB.", content.length / 1024, LARGEST / 1024))
         }

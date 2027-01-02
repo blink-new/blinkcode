@@ -63,6 +63,8 @@ pub(crate) struct Content {
     pub bytes: Vec<u8>,
     /// The size of the whole file.
     pub length: u64,
+    /// As it was read.
+    pub stamp: Stamp,
 }
 
 impl Content {
@@ -113,7 +115,9 @@ fn read_once(path: &Path, limit: u64) -> io::Result<Option<Content>> {
     (&file).take(limit).read_to_end(&mut bytes)?;
     let after = file.metadata()?;
     let whole = bytes.len() as u64 == after.len().min(limit);
-    Ok((Stamp::new(&meta) == Stamp::new(&after) && whole).then_some(Content { bytes, length: after.len() }))
+    let stamp = Stamp::new(&after);
+    let is_same = Stamp::new(&meta) == stamp && whole;
+    Ok(is_same.then_some(Content { bytes, length: after.len(), stamp }))
 }
 
 /// Replaces a file in one move, so that a reader sees the old or the new text and never half.
