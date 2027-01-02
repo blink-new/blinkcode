@@ -282,9 +282,16 @@ async fn a_prompt_sent_before_the_next_session_is_there_goes_along() {
             let is_next = |screen: &str| screen.contains("my next words") && !screen.contains(command);
             let seen = terminal.wait_until("the words in the next session", is_next);
             assert!(seen.is_ok(), "{command}, Enter after {pause} ms: {}", seen.unwrap_err());
-            // Whether that Enter still came in time or not, the next one sends them.
-            if stage.asked().len() == 1 {
-                terminal.press(Key::Enter).unwrap();
+            // Whether that Enter still came in time or not, the words are there. One more can fall into the change as well:
+            // it sends nothing and says so, as somebody reads who then presses it again.
+            for _ in 0..2 {
+                if stage.asked().len() == 1 {
+                    terminal.press(Key::Enter).unwrap();
+                }
+                let began = std::time::Instant::now();
+                while began.elapsed().as_secs() < 5 && !terminal.screen().contains("Two.") {
+                    wait(20);
+                }
             }
             terminal.wait_for("Two.").unwrap();
             terminal.press(Key::Ctrl('c')).unwrap();
