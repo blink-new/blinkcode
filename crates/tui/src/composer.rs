@@ -361,8 +361,11 @@ impl Composer {
         self.insert(&typed(text).into());
     }
 
-    /// Put text in the place of the bytes `from..cursor`, as completion does.
+    /// Put text in the place of the bytes `from..cursor`, as completion does. Nothing changes when there are none.
     pub fn complete(&mut self, from: usize, text: &str) {
+        if self.now.text().get(from..self.now.cursor).is_none() {
+            return;
+        }
         self.change(Last::Other);
         let cursor = self.now.cursor;
         self.now.words.replace(from..cursor, &Words::default());
@@ -792,6 +795,21 @@ mod tests {
         let mut composer = Composer::default();
         composer.type_text(text);
         composer
+    }
+
+    /// A list that begins behind the cursor, or in the middle of a letter, has nothing to put there.
+    #[test]
+    fn nothing_is_completed_where_there_is_no_word() {
+        let mut composer = Composer::default();
+        composer.type_text("für @mai");
+        composer.complete(2, "main.rs");
+        assert_eq!(composer.text(), "für @mai");
+        composer.key(Key { ctrl: true, ..Key::new(Code::Char('a')) });
+        composer.complete(6, "main.rs");
+        composer.complete(99, "main.rs");
+        assert_eq!((composer.text(), composer.cursor()), ("für @mai", 0));
+        composer.complete(0, "all ");
+        assert_eq!(composer.text(), "all für @mai");
     }
 
     /// TUI-004, TUI-233, TUI-256

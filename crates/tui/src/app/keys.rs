@@ -458,7 +458,11 @@ impl App {
                 let (top, rows, left) = self.places.prompt;
                 if (top..top + rows).contains(&mouse.row) {
                     let row = self.places.prompt_skipped + mouse.row - top;
+                    let stood = self.draft.cursor();
                     self.draft.click(mouse.col.saturating_sub(left), row);
+                    if self.draft.cursor() != stood {
+                        self.leave_word();
+                    }
                 }
             }
             MouseKind::Drag => self.drag_over_text(mouse),

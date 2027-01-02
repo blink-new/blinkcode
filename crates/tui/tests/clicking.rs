@@ -230,3 +230,33 @@ fn an_agent_stays_where_it_is_clicked_while_the_answer_above_grows() {
         assert!(person.screen().contains("Message agent 1"), "{}", person.screen());
     }
 }
+
+/// A list is about the word that the cursor stands behind. A click somewhere else in the line closes it, as the arrow
+/// keys do, and Enter is for the line again. What is looked for behind a command stays, wherever in it somebody clicks.
+#[test]
+fn a_click_into_the_line_leaves_the_list_of_a_word() {
+    let mut person = Person::new();
+    person.types("read @mai");
+    let asked = person.app.take_effects().into_iter().rev().find_map(|effect| match effect {
+        Effect::FindFiles { asked, .. } => Some(asked),
+        _ => None,
+    });
+    person.app.found(asked.unwrap(), vec!["main.rs".into()], true);
+    assert!(person.screen().contains("main.rs"), "{}", person.screen());
+    click(&mut person, "read @mai");
+    assert!(!person.screen().contains("main.rs"), "{}", person.screen());
+    person.press(Code::Enter);
+    let sent = format!("{:?}", person.sent());
+    assert!(sent.contains("read @mai"), "{sent}");
+
+    let mut person = Person::new();
+    person.types("/mod");
+    click(&mut person, "/mod");
+    person.press(Code::Enter);
+    assert!(person.screen().contains("/mod"), "{}", person.screen());
+
+    let mut person = Person::new();
+    person.types("/theme da");
+    click(&mut person, "/theme da");
+    assert!(person.screen().contains("dark"), "{}", person.screen());
+}
