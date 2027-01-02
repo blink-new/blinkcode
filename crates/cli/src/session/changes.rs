@@ -329,6 +329,7 @@ fn new_file(path: &Path, name: &str) -> String {
     let head = format!("diff --git {before} {after}\n{NEW_FILE}\n--- /dev/null\n+++ {after}\n");
     let last = name.rsplit('/').next().unwrap_or(name).to_lowercase();
     let is_private = last.starts_with(".env")
+        || last.ends_with(".env")
         || last.starts_with("id_")
         || last.ends_with(".pem")
         || last.ends_with(".key");

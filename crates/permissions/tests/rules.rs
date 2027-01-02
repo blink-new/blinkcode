@@ -397,6 +397,8 @@ fn files_in_every_mode() {
         ("Read", "/tmp/build.log", [Allow; 6]),
         ("Read", "OUT/secret.txt", [Ask, Ask, Ask, Ask, Deny, Allow]),
         ("Read", "ROOT/.env", [Ask, Ask, Ask, Ask, Deny, Allow]),
+        ("Read", "ROOT/config/prod.env", [Ask, Ask, Ask, Ask, Deny, Allow]),
+        ("Read", "ROOT/config/example.env", [Allow; 6]),
         ("Glob", "ROOT", [Allow; 6]),
         ("Grep", "ROOT", [Allow; 6]),
         ("Edit", "ROOT/src/main.rs", [Ask, Allow, Deny, Allow, Deny, Allow]),

@@ -132,11 +132,12 @@ pub(crate) enum Age {
 }
 
 /// When a file was made, in nanoseconds since 1970, or 0. Nobody can set this time, as an archive or a copy does with
-/// the one that lists show.
-pub(crate) fn made(path: &Path) -> i64 {
+/// the one that lists show. One that is yet to come is from another clock and says nothing, so that is 0 as well.
+pub(crate) fn made(path: &Path, now: i64) -> i64 {
     let made = fs::symlink_metadata(path).and_then(|meta| meta.created()).ok();
     let since = made.and_then(|made| made.duration_since(SystemTime::UNIX_EPOCH).ok());
-    since.and_then(|since| i64::try_from(since.as_nanos()).ok()).unwrap_or(0)
+    let made = since.and_then(|since| i64::try_from(since.as_nanos()).ok()).unwrap_or(0);
+    if made > now { 0 } else { made }
 }
 
 /// The times of a file, in nanoseconds since 1970.

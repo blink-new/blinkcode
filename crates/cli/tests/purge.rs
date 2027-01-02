@@ -34,7 +34,9 @@ async fn work_in(stage: &Stage, folder: &Path, word: &str) {
     let write = json!({"file_path": folder.join("a.txt"), "content": format!("{word}-content")});
     stage.model.push(Reply::tool_calls(&[("w", "Write", write)]));
     stage.model.push(Reply::text(&format!("{word}-answer")));
-    let mut command = stage.command(&["-p", &format!("{word}-prompt"), "--permission-mode", "bypass"]);
+    // Where an added folder leads is written down as well.
+    let args = ["-p", &format!("{word}-prompt"), "--permission-mode", "bypass", "--add-dir", "."];
+    let mut command = stage.command(&args);
     command.current_dir(folder);
     let ended = stage.end(command, None).await;
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
