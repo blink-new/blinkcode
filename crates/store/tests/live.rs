@@ -4,7 +4,11 @@
 
 mod common;
 
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use blinkcode_protocol::{Access, EventBody, Question, TurnOutcome};
 use blinkcode_store::{ForkPoint, LiveSession, SessionState, SessionWriter, Store, WaitsFor};
@@ -121,16 +125,80 @@ fn a_killed_program_leaves_no_ghost() {
     let id = session.id().clone();
     drop(session);
     let entry = place.store.data().join("sessions/.open").join(id.to_string());
-    let project = fs::read_dir(place.store.data().join("sessions")).unwrap().flatten();
-    let project =
-        project.map(|e| e.file_name().into_string().unwrap()).find(|name| !name.starts_with('.')).unwrap();
+    let project = place.store.project(&place.project).unwrap().id;
     for left in [project.as_str(), "..", "../../etc", ""] {
         fs::create_dir_all(&entry).unwrap();
         fs::write(entry.join("project"), left).unwrap();
+        // One that is empty may be written right now.
+        let file = fs::File::options().write(true).open(entry.join("project")).unwrap();
+        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(7_200)).unwrap();
         let list = place.store.live(None).look(50).unwrap();
         assert_eq!((list.len(), list[0].is_open, list[0].state), (1, false, SessionState::Stopped));
         assert!(!entry.exists());
     }
+}
+
+/// When nobody can tell whether a program has the session, its entry stays.
+#[cfg(unix)]
+#[test]
+fn an_entry_stays_when_its_lock_cannot_be_opened() {
+    use std::os::unix::fs::PermissionsExt;
+    let place = Place::new();
+    let session = place.start();
+    let sessions = place.store.data().join("sessions");
+    let entry = sessions.join(".open").join(session.id().as_str());
+    let project = fs::read_to_string(entry.join("project")).unwrap();
+    let lock = sessions.join(&project).join(format!("{}.lock", session.id()));
+    drop(session);
+    fs::create_dir_all(&entry).unwrap();
+    fs::write(entry.join("project"), project).unwrap();
+    let may = |mode| fs::set_permissions(&lock, fs::Permissions::from_mode(mode)).unwrap();
+    may(0o000);
+    assert!(fs::File::open(&lock).is_err(), "whoever runs this may read everything");
+    place.store.live(None).look(0).unwrap();
+    assert!(entry.exists());
+    may(0o600);
+    place.store.live(None).look(0).unwrap();
+    assert!(!entry.exists());
+}
+
+/// A program writes its entry while others look, and one that goes on with a session of a killed program finds an entry
+/// that is there. Whoever looks in the middle of it may see nothing, but takes nothing away.
+#[test]
+fn nobody_takes_away_the_entry_of_a_program_that_begins() {
+    let place = Place::new();
+    let is_over = AtomicBool::new(false);
+    let missing: Vec<usize> = std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                while !is_over.load(Ordering::Relaxed) {
+                    place.store.live(None).look(0).unwrap();
+                }
+            });
+        }
+        let is_listed = |id| place.store.live(None).look(0).unwrap().iter().any(|one| one.summary.id == id);
+        let mut missing = Vec::new();
+        for round in 0..300 {
+            let session = place.start();
+            let id = session.id().clone();
+            if !is_listed(id.clone()) {
+                missing.push(round);
+            }
+            let entry = place.store.data().join("sessions/.open").join(id.as_str());
+            let project = fs::read(entry.join("project")).unwrap_or_default();
+            drop(session);
+            fs::create_dir_all(&entry).unwrap();
+            let _ = fs::write(entry.join("project"), project);
+            let session = place.store.resume(&id).unwrap();
+            add(&session, user("go on"));
+            if !is_listed(id) {
+                missing.push(round);
+            }
+        }
+        is_over.store(true, Ordering::Relaxed);
+        missing
+    });
+    assert_eq!(missing, [0; 0], "these were open and in no list");
 }
 
 /// F-0495: the copies of a session, and where each began.

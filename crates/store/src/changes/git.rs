@@ -88,10 +88,11 @@ pub struct HeadMove {
 }
 
 /// What Git's own record says of a folder since a time, in milliseconds since 1970, the newest first. What isn't a line
-/// of Git is left out.
+/// of Git is left out. The record has only seconds. In the one in which that time lies, the file of the commit says
+/// whether it was made before.
 pub fn head_moves(folder: &Path, since: u64) -> Vec<HeadMove> {
-    let record = around(folder).and_then(|(_, git)| place::read_some(&git.join("logs/HEAD"), 64 << 20).ok());
-    let record = record.unwrap_or_default();
+    let Some((_, git)) = around(folder) else { return Vec::new() };
+    let record = place::read_some(&git.join("logs/HEAD"), 64 << 20).unwrap_or_default();
     // `<from> <to> <name> <<address>> <seconds> <zone>\t<what>`
     let entry = |line: &[u8]| {
         let line = String::from_utf8_lossy(line);
@@ -104,7 +105,24 @@ pub fn head_moves(folder: &Path, since: u64) -> Vec<HeadMove> {
         Some(HeadMove { at, from: ids.next()??, to: ids.next()??, what: what.to_owned() })
     };
     let lines = record.split(|byte| *byte == b'\n').rev();
-    lines.filter_map(entry).take_while(|went| went.at >= since / 1000).collect()
+    let is_since = |went: &HeadMove| {
+        let in_that_second = went.at == since / 1000 && !since.is_multiple_of(1000);
+        went.at >= since / 1000
+            && (!in_that_second || written_at(&git, &went.to).is_some_and(|at| at >= since))
+    };
+    lines.filter_map(entry).take_while(is_since).collect()
+}
+
+/// When Git wrote a commit, in milliseconds since 1970. None when it has no file of its own, as one that came with
+/// others or is older.
+fn written_at(git: &Path, commit: &ObjectId) -> Option<u64> {
+    // A worktree keeps only its own record. What was committed lies in the repository.
+    let common =
+        place::read_some(&git.join("commondir"), 1 << 16).ok().and_then(|text| String::from_utf8(text).ok());
+    let objects = common.map_or_else(|| git.to_owned(), |common| git.join(common.trim())).join("objects");
+    let (folder, name) = commit.as_str().split_at(2);
+    let written = std::fs::metadata(objects.join(folder).join(name)).and_then(|meta| meta.modified()).ok()?;
+    u64::try_from(written.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis()).ok()
 }
 
 /// The branch of a folder, or the beginning of its commit when it is on none.
@@ -258,7 +276,47 @@ mod tests {
         }
     }
 
-    /// A commit of the same second counts: Git keeps no finer time.
+    /// Git's record has only seconds. What was committed just before isn't taken for what was committed since, also in a
+    /// worktree, which keeps its commits elsewhere.
+    #[test]
+    fn a_commit_of_the_same_second_counts_when_it_was_made_later() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, tree) = (dir.path().join("main"), dir.path().join("tree"));
+        fs::create_dir(&main).unwrap();
+        let git = |folder: &Path, args: &[&str]| {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@b.c", "-c", "commit.gpgsign=false"];
+            let ran =
+                std::process::Command::new("git").current_dir(folder).args(who).args(args).output().unwrap();
+            assert!(ran.status.success(), "{args:?}: {ran:?}");
+        };
+        let commit = |folder: &Path, name: &str| git(folder, &["commit", "-q", "--allow-empty", "-m", name]);
+        let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_millis() as u64;
+        // The clock of a disk goes in steps.
+        let a_step = || std::thread::sleep(std::time::Duration::from_millis(40));
+        git(&main, &["init", "-q"]);
+        commit(&main, "start");
+        git(&main, &["worktree", "add", "-q", "../tree"]);
+        for folder in [&main, &tree] {
+            let mut in_one_second = 0;
+            // Whatever second it is when the test runs.
+            for round in 0..5 {
+                commit(folder, &format!("before {round}"));
+                a_step();
+                let since = now();
+                a_step();
+                let names = |since| -> Vec<String> {
+                    commits_since(folder, since).iter().map(|one| one[8..].to_owned()).collect()
+                };
+                assert_eq!(names(since), Vec::<String>::new(), "{folder:?}");
+                commit(folder, &format!("after {round}"));
+                in_one_second += i32::from(now() / 1000 == since / 1000);
+                assert_eq!(names(since), [format!("after {round}")], "{folder:?}");
+            }
+            assert!(in_one_second > 0);
+        }
+    }
+
+    /// Of a second that began before, one whose commit has no file counts as made before it.
     #[test]
     fn commits_are_named_from_a_time_until_the_branch_is_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -284,7 +342,7 @@ mod tests {
         fs::write(&record, text(&entries[..3])).unwrap();
         let deep = dir.path().join("deep/er");
         let all = ["ccccccc two", "aaaaaaa start"];
-        for (since, count) in [(0, 2), (100_999, 2), (101_000, 1), (201_000, 1), (301_000, 0)] {
+        for (since, count) in [(0, 2), (100_000, 2), (100_001, 1), (101_000, 1), (201_000, 1), (301_000, 0)] {
             assert_eq!(commits_since(&deep, since), all[..count], "since {since}");
         }
         let moves: Vec<_> = head_moves(&deep, 101_000).into_iter().map(|went| (went.at, went.from)).collect();

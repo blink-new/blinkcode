@@ -101,6 +101,32 @@ fn the_session_used_last_is_found_when_its_program_was_killed() {
     }
 }
 
+/// Windows lets go of the lock of a program that was killed only some time after its end. Until then it looks like one
+/// that is open, and its first prompt isn't in the index.
+#[test]
+fn the_first_prompt_of_a_killed_program_is_listed_while_its_lock_is_held() {
+    let place = Place::new();
+    talk(&place, &place.project, &["the one before"]);
+    let session = place.start();
+    let id = session.id().clone();
+    place.store.refresh_index().unwrap();
+    assert_eq!(titles(&place.store, &ListQuery::default()), ["the one before"]);
+
+    // Another store writes the prompt, so this one's index hears nothing of it.
+    let file = sessions_folder(place.store.data()).join(format!("{id}.jsonl"));
+    let killed = Store::open(place.dir.path().join("killed")).unwrap();
+    let project = killed.project(&place.project).unwrap().id;
+    let copy = killed.data().join("sessions").join(project.as_str()).join(file.file_name().unwrap());
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::copy(&file, &copy).unwrap();
+    add(&killed.resume(&id).unwrap(), user("only this"));
+    fs::copy(&copy, &file).unwrap();
+
+    assert!(place.store.is_open(&id));
+    let query = ListQuery { project: Some(project), ..ListQuery::default() };
+    assert_eq!(titles(&place.store, &query), ["only this", "the one before"]);
+}
+
 /// Half a line at the end is what a kill leaves, and a file that is shorter than it was is read anew.
 #[test]
 fn a_file_that_was_cut_is_listed_as_it_is() {
@@ -134,7 +160,8 @@ fn the_session_of_another_window_is_the_last_one_at_once() {
         let session = place.start();
         add(&session, user("and now this"));
         assert_eq!(other.latest(&project).unwrap().unwrap().id, *session.id());
-        let here = SearchQuery { text: "now this".into(), project: Some(project.clone()), limit: 0 };
+        let here =
+            SearchQuery { text: "now this".into(), project: Some(project.clone()), ..SearchQuery::default() };
         assert_eq!(other.search(&here).unwrap()[0].session.id, *session.id());
         open.push(session);
     }
@@ -191,7 +218,7 @@ fn sessions_are_listed_newest_first_and_found_by_text() {
     assert_eq!((hit.seq, hit.snippet.as_str()), (Some(3), "Done: the session cookie was wrong."));
     assert_eq!(&hit.snippet[hit.matches[0].clone()], "wrong");
     let there = store.project(&other).unwrap().id;
-    let query = SearchQuery { text: "a".into(), project: Some(there), limit: 0 };
+    let query = SearchQuery { text: "a".into(), project: Some(there), ..SearchQuery::default() };
     assert_eq!(store.search(&query).unwrap()[0].session.id, second);
 }
 
@@ -284,6 +311,51 @@ fn wait_until_ready(store: &Store) {
     }
 }
 
+/// Another program holds the lock of the one who builds the index, and then is gone without having built it. Nobody gets
+/// stuck by that: lists have everything all the time, a search waits and then does the work itself, and so does the
+/// next list.
+#[test]
+fn whoever_finds_the_builder_busy_is_not_stuck() {
+    for by_search in [true, false] {
+        let place = Place::new();
+        talk(&place, &place.project, &["first marzipan"]);
+        talk(&place, &place.project, &["second marzipan"]);
+        let data = place.dir.path().join("another");
+        let folder = sessions_folder(place.store.data());
+        let copy = data.join("sessions").join(folder.file_name().unwrap());
+        fs::create_dir_all(&copy).unwrap();
+        for entry in fs::read_dir(&folder).unwrap().map(Result::unwrap) {
+            fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+        let builder = fs::File::create(data.join("sessions/index.lock")).unwrap();
+        builder.lock().unwrap();
+
+        let store = Store::open(&data).unwrap();
+        store.refresh_index().unwrap();
+        assert!(matches!(store.index_state(), IndexState::Building { .. }), "{:?}", store.index_state());
+        assert_eq!(titles(&store, &ListQuery::default()).len(), 2);
+        if by_search {
+            std::thread::scope(|scope| {
+                let search = scope.spawn(|| found(&store, "marzipan"));
+                assert_eq!(titles(&store, &ListQuery::default()).len(), 2);
+                assert!(!search.is_finished(), "it answered before everything was read");
+                builder.unlock().unwrap();
+                assert_eq!(search.join().unwrap().len(), 2);
+            });
+        } else {
+            builder.unlock().unwrap();
+            let start = std::time::Instant::now();
+            while store.index_state() != IndexState::Ready {
+                assert_eq!(titles(&store, &ListQuery::default()).len(), 2);
+                assert!(start.elapsed() < Duration::from_secs(60), "no list began it again");
+                std::thread::yield_now();
+            }
+        }
+        assert_eq!(store.index_state(), IndexState::Ready);
+        assert_eq!(found(&store, "marzipan").len(), 2);
+    }
+}
+
 /// F-0495: "nothing" is never said before everything was read, whoever reads it.
 #[test]
 fn the_first_search_of_all_finds_what_is_there() {
@@ -301,7 +373,7 @@ fn the_first_search_of_all_finds_what_is_there() {
                 // As four programs, which know nothing of each other.
                 let store = Store::open(place.store.data()).unwrap();
                 at_once.wait();
-                let query = SearchQuery { text: "marzipan".into(), project: None, limit: 1000 };
+                let query = SearchQuery { text: "marzipan".into(), limit: 1000, ..SearchQuery::default() };
                 assert_eq!(store.search(&query).unwrap().len(), 300);
             });
         }
@@ -590,6 +662,172 @@ fn a_damaged_session_is_marked_and_the_others_are_fine() {
         let is_right = seen == from_index || !refreshed && seen == from_file;
         assert!(is_right, "{refreshed}: {seen:?}");
     }
+}
+
+/// The system doesn't let us read a file, or the folder of the sessions, for a while. They are named in the list all the
+/// time, and are what they were as soon as they can be read again. A project never passes for a new one meanwhile.
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_read_now_is_named_and_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    for is_indexed in [false, true] {
+        let place = Place::new();
+        let one = talk(&place, &place.project, &["the first"]);
+        talk(&place, &place.project, &["the second"]);
+        let project = place.store.project(&place.project).unwrap().id;
+        let folder = sessions_folder(place.store.data());
+        let list = |store: &Store| {
+            let mut all =
+                titles(store, &ListQuery { project: Some(project.clone()), ..ListQuery::default() });
+            all.sort();
+            all
+        };
+        let file = folder.join(format!("{one}.jsonl"));
+        let may = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        if is_indexed {
+            fs::remove_file(index_file(&place)).ok();
+        }
+        // As another program, which knows nothing of it yet.
+        let store = Store::open(place.store.data()).unwrap();
+        may(&file, 0o000);
+        assert!(fs::File::open(&file).is_err(), "whoever runs this may read everything");
+        if is_indexed {
+            store.refresh_index().unwrap();
+            wait_until_ready(&store);
+        }
+        let seen = list(&store);
+        assert!(seen.contains(&"the second".into()) && seen.len() == 2, "{is_indexed}: {seen:?}");
+        may(&file, 0o600);
+        assert_eq!(list(&store), ["the first", "the second"], "{is_indexed}");
+        store.refresh_index().unwrap();
+        wait_until_ready(&store);
+        assert_eq!(list(&store), ["the first", "the second"], "{is_indexed}");
+
+        may(&folder.join("project.json"), 0o000);
+        assert!(store.project(&place.project).is_err(), "it passed for a new one");
+        may(&folder.join("project.json"), 0o600);
+        assert_eq!(store.project(&place.project).unwrap().id, project);
+
+        // Its names can be seen, and nothing else.
+        let fresh = Store::open(place.dir.path().join("fresh")).unwrap();
+        let copy = fresh.data().join("sessions").join(project.as_str());
+        fs::create_dir_all(&copy).unwrap();
+        for entry in fs::read_dir(&folder).unwrap().map(Result::unwrap) {
+            fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+        }
+        may(&copy, 0o600);
+        assert_eq!(list(&fresh), ["(can't be read)", "(can't be read)"], "{is_indexed}");
+        may(&copy, 0o700);
+        assert_eq!(list(&fresh), ["the first", "the second"], "{is_indexed}");
+    }
+}
+
+/// A folder that can't be read for a while has no fewer sessions. Nobody says that there are none, nobody goes on with an
+/// earlier one, and the index forgets nothing.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cannot_be_read_is_not_an_empty_one() {
+    use std::os::unix::fs::PermissionsExt;
+    for is_indexed in [false, true] {
+        let place = Place::new();
+        talk(&place, &place.project, &["the first"]);
+        let last = talk(&place, &place.project, &["the second"]);
+        let other = place.dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        talk(&place, &other, &["elsewhere"]);
+        let project = place.store.project(&place.project).unwrap().id;
+        let folder = place.store.data().join("sessions").join(project.as_str());
+        let may = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        fs::remove_file(index_file(&place)).ok();
+        let store = Store::open(place.store.data()).unwrap();
+        if is_indexed {
+            store.refresh_index().unwrap();
+            wait_until_ready(&store);
+        }
+        let query = ListQuery { project: Some(project.clone()), ..ListQuery::default() };
+        may(&folder, 0o000);
+        assert!(fs::read_dir(&folder).is_err(), "whoever runs this may read everything");
+        assert!(store.project(&place.project).is_err(), "{is_indexed}");
+        assert!(store.list(&query).is_err(), "{is_indexed}");
+        assert!(store.latest(&project).is_err(), "{is_indexed}");
+        // The others are there, and a list of all says when some are missing.
+        store.refresh_index().unwrap();
+        let all = store.list(&ListQuery::default()).unwrap();
+        assert!(all.sessions.iter().any(|one| one.title == "elsewhere"), "{is_indexed}: {all:?}");
+        if is_indexed {
+            assert_eq!(all.sessions.len(), 3, "what was known stays: {all:?}");
+        }
+        may(&folder, 0o700);
+        let page = store.list(&query).unwrap();
+        assert!(page.is_whole, "{is_indexed}");
+        assert_eq!(titles(&store, &query), ["the second", "the first"], "{is_indexed}");
+
+        // Only the last one is closed. It is the last one all the same.
+        let file = folder.join(format!("{last}.jsonl"));
+        let fresh = Store::open(place.dir.path().join("fresh")).unwrap();
+        let copy = fresh.data().join("sessions").join(project.as_str());
+        fs::create_dir_all(&copy).unwrap();
+        for entry in fs::read_dir(&folder).unwrap().map(Result::unwrap) {
+            if entry.path() != file {
+                fs::copy(entry.path(), copy.join(entry.file_name())).unwrap();
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let copy = copy.join(file.file_name().unwrap());
+        fs::copy(&file, &copy).unwrap();
+        may(&copy, 0o000);
+        if is_indexed {
+            fresh.refresh_index().unwrap();
+            wait_until_ready(&fresh);
+        }
+        let latest = fresh.latest(&project).unwrap().unwrap();
+        assert!(latest.id == last && latest.is_unread(), "{is_indexed}: {latest:?}");
+        assert!(!fresh.list(&query).unwrap().is_whole, "{is_indexed}");
+        may(&copy, 0o600);
+        let latest = fresh.latest(&project).unwrap().unwrap();
+        assert!(latest.id == last && !latest.is_unread(), "{is_indexed}: {latest:?}");
+        assert!(fresh.list(&query).unwrap().is_whole, "{is_indexed}");
+    }
+}
+
+/// An empty file is no session, and nobody waits for it.
+#[test]
+fn a_list_with_an_empty_file_is_whole() {
+    let place = Place::new();
+    let one = talk(&place, &place.project, &["the first"]);
+    let project = place.store.project(&place.project).unwrap().id;
+    let (id, last) = one.as_str().split_at(one.as_str().len() - 1);
+    let empty = format!("{id}{}.jsonl", if last == "x" { "y" } else { "x" });
+    fs::write(place.store.data().join("sessions").join(project.as_str()).join(empty), "").unwrap();
+    let query = ListQuery { project: Some(project), ..ListQuery::default() };
+    for _ in 0..2 {
+        assert!(place.store.list(&query).unwrap().is_whole);
+        place.store.refresh_index().unwrap();
+        wait_until_ready(&place.store);
+    }
+}
+
+/// Another program has the file for itself. When that is over in a moment, nobody notices.
+#[cfg(windows)]
+#[test]
+fn a_file_that_another_program_has_for_itself_is_named() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let place = Place::new();
+    let one = talk(&place, &place.project, &["the first"]);
+    let project = Some(place.store.project(&place.project).unwrap().id);
+    let file = sessions_folder(place.store.data()).join(format!("{one}.jsonl"));
+    let data = place.dir.path().join("another");
+    let copy = data.join("sessions").join(project.as_ref().unwrap().as_str());
+    fs::create_dir_all(&copy).unwrap();
+    let copy = copy.join(file.file_name().unwrap());
+    fs::copy(&file, &copy).unwrap();
+    let alone = || fs::File::options().read(true).share_mode(0).open(&copy).unwrap();
+    let query = ListQuery { project, ..ListQuery::default() };
+    let store = Store::open(&data).unwrap();
+    let held = alone();
+    assert_eq!(titles(&store, &query), ["(can't be read)"]);
+    drop(held);
+    assert_eq!(titles(&store, &query), ["the first"]);
 }
 
 /// STATE-043: a clock that was set back does not put new sessions behind old ones.

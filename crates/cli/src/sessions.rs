@@ -11,7 +11,8 @@ use blinkcode_store::{
     ExportFormat, ExportOptions, ForkPoint, ListQuery, NewSession, SearchQuery, SessionId, SessionSummary,
     Store, StoreError,
 };
-use blinkcode_tui::{SessionReply, SessionWish};
+use blinkcode_tui::{AGAIN, SessionReply, SessionWish};
+use clap::builder::TypedValueParser;
 use serde_json::{Value, json};
 
 use crate::{exit::Exit, out};
@@ -38,9 +39,9 @@ enum What {
         #[arg(long, conflicts_with = "archived")]
         deleted: bool,
         /// So many at most
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, value_parser = at_least_one())]
         limit: usize,
-        /// For scripts: one JSON object
+        /// For scripts: one JSON object. Its `missing` is only there when some sessions can't be read, and says so
         #[arg(long)]
         json: bool,
     },
@@ -118,14 +119,39 @@ fn act(what: What, store: &Store, here: &Path) -> Result<Exit, Failure> {
                 // Also those whose program was killed. The list of one folder looks for them itself.
                 let _ = store.refresh_index();
             }
-            let found = if words.is_empty() {
-                let query = ListQuery { project, archived, deleted, limit, ..ListQuery::default() };
-                store.list(&query).map_err(failed)?.sessions
-            } else {
-                let query = SearchQuery { text: words.join(" "), project, limit };
-                store.search(&query).map_err(failed)?.into_iter().map(|hit| hit.session).collect()
+            // One more shows whether there are more.
+            let most = limit.saturating_add(1);
+            let text = words.join(" ");
+            let search = |archived| {
+                let (text, project) = (text.clone(), project.clone());
+                let query = SearchQuery { text, project, archived, deleted, limit: most };
+                store.search(&query).map_err(failed)
             };
-            show(store, &found, json);
+            let mut is_whole = true;
+            let mut found: Vec<SessionSummary> = if words.is_empty() {
+                let project = project.clone();
+                let query = ListQuery { project, archived, deleted, limit: most, ..ListQuery::default() };
+                let page = store.list(&query).map_err(failed)?;
+                is_whole = page.is_whole;
+                page.sessions
+            } else {
+                search((!deleted).then_some(archived))?.into_iter().map(|hit| hit.session).collect()
+            };
+            let has_more = found.len() > limit;
+            found.truncate(limit);
+            show(store, &found, (has_more, is_whole), json);
+            if !words.is_empty() && !archived && !deleted && !json {
+                match search(Some(true))?.len() {
+                    0 => {}
+                    1 => out::note("1 archived session fits too. --archived shows it."),
+                    many if many > limit => {
+                        out::note(&format!(
+                            "More than {limit} archived sessions fit too. --archived shows them."
+                        ));
+                    }
+                    many => out::note(&format!("{many} archived sessions fit too. --archived shows them.")),
+                }
+            }
         }
         What::Export { session, output, format, without_contents } => {
             let id = find(store, &session, here)?;
@@ -190,17 +216,40 @@ fn act(what: What, store: &Store, here: &Path) -> Result<Exit, Failure> {
     Ok(Exit::Done)
 }
 
-fn show(store: &Store, sessions: &[SessionSummary], as_json: bool) {
+/// For `--limit`.
+pub fn at_least_one() -> impl TypedValueParser<Value = usize> {
+    // More than anybody has, and a number that the store can add to.
+    clap::value_parser!(u32).range(1..).map(|limit| limit as usize)
+}
+
+/// Nobody takes the beginning of a list for all of it.
+pub fn say_there_are_more(limit: usize) {
+    out::note(&format!(
+        "There are more than these {limit}. --limit {} shows up to so many.",
+        limit.saturating_mul(4)
+    ));
+}
+
+fn show(store: &Store, sessions: &[SessionSummary], (has_more, is_whole): (bool, bool), as_json: bool) {
     if as_json {
         let list: Vec<Value> = sessions.iter().map(|one| in_json(store, one)).collect();
-        return out::line(&json!({ "sessions": list }).to_string());
+        let mut all = json!({ "sessions": list, "more": has_more });
+        if !is_whole {
+            all["missing"] = SOME_UNREAD.into();
+        }
+        return out::line(&all.to_string());
     }
     let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |now| now.as_millis() as u64);
     for one in sessions {
         let ago = crate::interactive::ago(now.saturating_sub(one.used_at));
         out::line(&format!("{}  {:<14}  {}", one.id, ago, one.title));
     }
-    if sessions.is_empty() {
+    if has_more {
+        say_there_are_more(sessions.len());
+    }
+    if !is_whole {
+        out::note(SOME_UNREAD);
+    } else if sessions.is_empty() {
         out::note("No sessions here. --all shows those of every folder.");
     }
 }
@@ -245,6 +294,49 @@ pub fn find(store: &Store, text: &str, here: &Path) -> Result<SessionId, Failure
         }
         Err(error) => Err((Exit::Usage, error.to_string())),
     }
+}
+
+/// Said where a list isn't whole.
+const SOME_UNREAD: &str = "Some sessions can't be read right now. Try again in a moment.";
+
+/// The session that was used last in these folders, to go on with it. Another program may have a file for itself, which
+/// is over in a moment, so this looks more than once. When it still can't look, that is an error for the person: to go on
+/// with an earlier session or to say that there is none would be wrong. An earlier one that can't be read is in nobody's
+/// way.
+pub fn latest(store: &Store, folders: &[&Path]) -> Result<Option<SessionSummary>, String> {
+    let latest_in = |folder: &&Path| store.latest(&store.project(folder)?.id);
+    for pause in AGAIN.iter().map(Some).chain([None]) {
+        let all = folders.iter().map(latest_in).collect::<Result<Vec<_>, _>>();
+        let time = |one: &SessionSummary| (one.used_at, one.id.to_string());
+        let latest = all.map(|all| all.into_iter().flatten().max_by_key(time));
+        match (latest, pause) {
+            (Ok(None), _) => return Ok(None),
+            (Ok(Some(latest)), _) if !latest.is_unread() => return Ok(Some(latest)),
+            (_, Some(pause)) => std::thread::sleep(*pause),
+            (Ok(Some(_)), None) => break,
+            (Err(error), None) => {
+                return Err(format!(
+                    "Your sessions can't be read right now ({error}). Try again in a moment"
+                ));
+            }
+        }
+    }
+    Err("The last session can't be read right now. Try again in a moment, or choose another one with --resume"
+        .to_owned())
+}
+
+/// Before the screen opens: whether there is a session to go on with in this folder.
+pub fn has_last(here: &Path) -> Result<bool, String> {
+    let (store, _) = open().map_err(|(_, why)| why)?;
+    latest(&store, &[here]).map(|latest| latest.is_some())
+}
+
+/// Before the list opens: whether it is sure that it would be empty. What can't be read the list says itself, and the
+/// others can be chosen there.
+pub fn has_none(here: &Path) -> bool {
+    open().is_ok_and(|(store, _)| {
+        matches!(store.project(here).and_then(|project| store.latest(&project.id)), Ok(None))
+    })
 }
 
 /// Before the screen opens: without this session it is of no use to anybody.

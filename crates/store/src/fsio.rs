@@ -4,7 +4,8 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 /// Milliseconds since 1970. A clock before that counts as 1970.
@@ -85,6 +86,52 @@ pub(crate) fn private_dir(path: &Path) -> io::Result<()> {
 /// was last closed, and a session is open for hours.
 pub(crate) fn metadata_now(entry: &fs::DirEntry) -> io::Result<fs::Metadata> {
     if cfg!(windows) { fs::symlink_metadata(entry.path()) } else { entry.metadata() }
+}
+
+/// Windows refuses a file while another program has it open in its own way, such as one that looks for viruses, and
+/// while it is replaced. That is over in a moment. It says the same of a file that is closed to us for good, and there
+/// may be a folder full of them, so all of them together wait no longer than one.
+pub(crate) fn patiently<T>(run: impl Fn() -> io::Result<T>) -> io::Result<T> {
+    /// Access denied, sharing violation, lock violation.
+    const BUSY: [i32; 3] = [5, 32, 33];
+    static WAITS: Waits = Waits(Mutex::new(None));
+    loop {
+        match run() {
+            Err(error)
+                if cfg!(windows)
+                    && error.raw_os_error().is_some_and(|code| BUSY.contains(&code))
+                    && WAITS.may_wait(Instant::now()) =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return other,
+        }
+    }
+}
+
+/// What is in a folder. One that isn't there is empty, and one that can't be read now is an error: nobody may say of it
+/// that there is nothing in it.
+pub(crate) fn entries(folder: &Path) -> io::Result<Vec<fs::DirEntry>> {
+    match patiently(|| fs::read_dir(folder).and_then(Iterator::collect)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        found => found,
+    }
+}
+
+/// So many short waits in each second, for the whole program.
+struct Waits(Mutex<Option<(Instant, u32)>>);
+
+impl Waits {
+    const MOST: u32 = 20;
+
+    fn may_wait(&self, now: Instant) -> bool {
+        let mut since = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (began, count) = since
+            .filter(|(began, _)| now.saturating_duration_since(*began) < Duration::from_secs(1))
+            .unwrap_or((now, 0));
+        *since = Some((began, count + 1));
+        count < Self::MOST
+    }
 }
 
 /// Options for a file of ours: private, and never through a link.
@@ -214,6 +261,18 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder full of files that are closed for good costs no more waiting than one of them.
+    #[test]
+    fn all_waiting_together_has_an_end() {
+        let waits = Waits(Mutex::new(None));
+        let now = Instant::now();
+        let after =
+            |millis| (0..1_000).filter(|_| waits.may_wait(now + Duration::from_millis(millis))).count();
+        assert_eq!(after(0), Waits::MOST as usize);
+        assert_eq!(after(999), 0);
+        assert_eq!(after(1_000), Waits::MOST as usize);
+    }
 
     /// STATE-148, STATE-149, AGENT-478: private whatever the umask or an earlier program left.
     #[cfg(unix)]

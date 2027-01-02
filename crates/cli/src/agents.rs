@@ -3,14 +3,14 @@
 
 use std::path::Path;
 
-use blinkcode_store::{ExportOptions, LiveSession, SessionState, Store};
+use blinkcode_store::{ExportFormat, ExportOptions, LiveSession, SessionState, Store};
 use serde_json::{Value, json};
 
 use crate::{
     exit::Exit,
     interactive::branch,
     out,
-    sessions::{Failure, failed, find, finish, in_json, open},
+    sessions::{Failure, at_least_one, failed, find, finish, in_json, open, say_there_are_more},
 };
 
 #[derive(Debug, clap::Args)]
@@ -22,6 +22,9 @@ pub struct Arguments {
     /// Those that ended, too
     #[arg(long, short)]
     all: bool,
+    /// With --all, so many at most. Those that are open are always there
+    #[arg(long, default_value_t = 50, value_parser = at_least_one())]
+    limit: usize,
     #[command(subcommand)]
     what: Option<What>,
 }
@@ -41,13 +44,26 @@ fn act(arguments: Arguments, store: &Store, here: &Path) -> Result<Exit, Failure
         if arguments.all {
             let _ = store.refresh_index();
         }
-        let live = store.live(None).look(if arguments.all { 50 } else { 0 }).map_err(failed)?;
-        let live: Vec<&LiveSession> = live.iter().filter(|one| arguments.all || one.is_open).collect();
+        let mut list = store.live(None);
+        let mut live = list.look(0).map_err(failed)?;
+        let mut has_more = false;
+        if arguments.all {
+            let most = arguments.limit.max(live.len());
+            // One more shows whether there are more.
+            live = list.look(most.saturating_add(1)).map_err(failed)?;
+            has_more = live.len() > most;
+            live.truncate(most);
+        } else {
+            live.retain(|one| one.is_open);
+        }
         if arguments.json {
             let list: Vec<Value> = live.iter().map(|one| about(store, one)).collect();
-            out::line(&json!({ "agents": list }).to_string());
+            out::line(&json!({ "agents": list, "more": has_more }).to_string());
         } else {
-            live.iter().for_each(|one| row(one));
+            live.iter().for_each(row);
+            if has_more {
+                say_there_are_more(live.len());
+            }
             if live.is_empty() {
                 out::note("No session is open.");
             }
@@ -57,7 +73,9 @@ fn act(arguments: Arguments, store: &Store, here: &Path) -> Result<Exit, Failure
     match what {
         What::Show { session } => {
             let id = find(store, &session, here)?;
-            store.export(&id, &ExportOptions::default(), &mut std::io::stdout().lock()).map_err(failed)?;
+            let format = if arguments.json { ExportFormat::Json } else { ExportFormat::Markdown };
+            let options = ExportOptions { format, ..ExportOptions::default() };
+            store.export(&id, &options, &mut std::io::stdout().lock()).map_err(failed)?;
         }
     }
     Ok(Exit::Done)

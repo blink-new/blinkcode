@@ -11,6 +11,7 @@ mod notify;
 mod open;
 mod parser;
 mod saver;
+mod sessions;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
@@ -41,6 +42,7 @@ use inline::Inline;
 use modes::Kind;
 use parser::{Answer, Parser, Report};
 use saver::Saver;
+pub use sessions::{AGAIN, Sessions};
 pub(crate) use system::columns;
 #[cfg(unix)]
 use unix as system;
@@ -453,15 +455,21 @@ impl Window<'_> {
                     Effect::FindSessions { asked, query, everywhere } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
-                            let sessions = host.sessions(&query, everywhere);
-                            inbox.system(Message::Sessions { asked, sessions });
+                            sessions::find(&*host, &inbox, (asked, &query, everywhere), &sessions::AGAIN);
                         });
                     }
                     Effect::FindReviews { asked, query } => {
                         let (host, inbox) = (Arc::clone(&self.host), self.inbox.clone());
                         thread::spawn(move || {
                             let sessions = host.reviews(&query);
-                            inbox.system(Message::Sessions { asked, sessions });
+                            inbox.system(Message::Sessions {
+                                asked,
+                                sessions,
+                                elsewhere: 0,
+                                is_whole: true,
+                                is_first: true,
+                                is_last: true,
+                            });
                         });
                     }
                     Effect::Suspend => self.suspend(app)?,
@@ -832,8 +840,13 @@ impl Window<'_> {
                     app.found(asked, files, is_first);
                     self.is_dirty = true;
                 }
-                Message::Sessions { asked, sessions } => {
-                    app.found_sessions(asked, sessions);
+                Message::Sessions { asked, sessions, elsewhere, is_whole, is_first, is_last } => {
+                    app.fit_elsewhere(asked, elsewhere);
+                    match (is_whole, is_first) {
+                        (false, _) => app.part_of_sessions(asked, sessions, is_first, is_last),
+                        (true, true) => app.found_sessions(asked, sessions),
+                        (true, false) => app.sessions_again(asked, sessions),
+                    }
                     self.is_dirty = true;
                 }
                 Message::Themes(files) => {

@@ -12,7 +12,7 @@ use blinkcode_store::{
 use tempfile::TempDir;
 
 use super::{Before, Failure, failed, usage};
-use crate::{headless::args::RunArgs, sessions, uninstall::cache_folder};
+use crate::{exit::Exit, headless::args::RunArgs, sessions, uninstall::cache_folder};
 
 pub struct Saved {
     pub store: Store,
@@ -55,11 +55,11 @@ pub fn open_session(cli: &RunArgs, data: &Path, cwd: PathBuf, may_copy: bool) ->
         });
     }
     let store = Store::open(data).map_err(failed)?;
-    let project = store.project(&cwd).map_err(failed)?;
     let earlier = if let Some(text) = &cli.resume {
         Some(sessions::find(&store, text, &cwd).map_err(|(exit, message)| Failure { exit, message })?)
     } else if cli.continue_last {
-        let last = store.latest(&project.id).map_err(failed)?;
+        let last = sessions::latest(&store, &[&cwd])
+            .map_err(|why| Failure { exit: Exit::Failed, message: format!("{why}.") })?;
         Some(last.ok_or_else(|| usage("No session to resume in this folder"))?.id)
     } else {
         None

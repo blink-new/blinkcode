@@ -1,7 +1,6 @@
 //! Which folder a session belongs to, also after the folder has moved.
 
 use std::{
-    fs,
     io::{self, Read},
     path::{Path, PathBuf},
     time::SystemTime,
@@ -59,6 +58,15 @@ const FILE: &str = "project.json";
 
 /// Find the project of a folder. Writes nothing for a folder that has no sessions.
 pub(crate) fn find(sessions: &Path, folder: &Path) -> Result<Project> {
+    find_with(sessions, folder, &|id| try_to_read(sessions, id))
+}
+
+/// `look` gives what the file of a project says at that moment. Another program can write it between two looks.
+fn find_with(
+    sessions: &Path,
+    folder: &Path,
+    look: &dyn Fn(&ProjectId) -> io::Result<Option<Known>>,
+) -> Result<Project> {
     let path = real(folder).map_err(StoreError::io(folder))?;
     let here =
         Known { path: name_of(&path), folder: identity(&path), remote: git_remote(&path), moved_from: None };
@@ -78,13 +86,18 @@ pub(crate) fn find(sessions: &Path, folder: &Path) -> Result<Project> {
         }
         known
     };
-    if let Some(known) = read(sessions, &first).filter(|known| known.path == here.path) {
+    // Without an answer this folder would pass for a new project, and its sessions would be gone.
+    let look_at = |id: &ProjectId| look(id).map_err(StoreError::io(sessions.join(&id.0).join(FILE)));
+    let named_so = look_at(&first)?;
+    if let Some(known) = named_so.filter(|known| known.path == here.path) {
         let known = complete(&first, known);
         return Ok(found(first, known));
     }
 
     let mut maybe = Vec::new();
-    for (id, known) in all(sessions) {
+    let all = try_folders(sessions).map_err(StoreError::io(sessions))?;
+    let all = all.into_iter().filter_map(|id| Some((id.clone(), look(&id).ok()??)));
+    for (id, known) in all {
         if known.path == here.path {
             let known = complete(&id, known);
             return Ok(found(id, known));
@@ -97,7 +110,8 @@ pub(crate) fn find(sessions: &Path, folder: &Path) -> Result<Project> {
             // Another name for a folder that is still there, such as a second mount of it,
             // is the same project and hasn't moved.
             if moved {
-                write(sessions, &id, &now)?;
+                // The next one that looks tries it again.
+                let _ = write(sessions, &id, &now);
             }
             return Ok(found(id, now));
         }
@@ -105,9 +119,20 @@ pub(crate) fn find(sessions: &Path, folder: &Path) -> Result<Project> {
             maybe.push((id, PathBuf::from(known.path)));
         }
     }
-    // The name may be taken by a project that has moved away from here.
-    let free = (0..).map(|n| id_for(&path, n)).find(|id| read(sessions, id).is_none()).unwrap_or(first);
-    Ok(Project { id: free, path, moved_from: None, maybe_moved_from: maybe })
+    // The name may be taken by a project that has moved away from here. One with our own path isn't taken: another
+    // program has begun here since the first look, and with the next name its sessions and ours would part.
+    let mut n = 0;
+    loop {
+        let id = id_for(&path, n);
+        match look_at(&id)? {
+            None => return Ok(Project { id, path, moved_from: None, maybe_moved_from: maybe }),
+            Some(known) if known.path == here.path => {
+                let known = complete(&id, known);
+                return Ok(found(id, known));
+            }
+            Some(_) => n += 1,
+        }
+    }
 }
 
 /// Remember where a project is, once there is a session in it.
@@ -153,24 +178,40 @@ pub(crate) fn was_at(sessions: &Path, id: &str, path: &Path) -> bool {
 
 /// Every folder with sessions, whether it says where its project is or not.
 pub(crate) fn folders(sessions: &Path) -> Vec<ProjectId> {
-    let entries = fs::read_dir(sessions).into_iter().flatten().flatten();
-    entries
+    try_folders(sessions).unwrap_or_default()
+}
+
+/// The same for whoever must not take a folder that can't be read for an empty one.
+pub(crate) fn try_folders(sessions: &Path) -> io::Result<Vec<ProjectId>> {
+    let entries = fsio::entries(sessions)?.into_iter();
+    let names = entries
         .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
         .filter_map(|entry| entry.file_name().into_string().ok())
         .filter(|name| !name.starts_with('.'))
-        .map(ProjectId)
-        .collect()
-}
-
-fn all(sessions: &Path) -> impl Iterator<Item = (ProjectId, Known)> {
-    folders(sessions).into_iter().filter_map(|id| Some((id.clone(), read(sessions, &id)?)))
+        .map(ProjectId);
+    Ok(names.collect())
 }
 
 fn read(sessions: &Path, id: &ProjectId) -> Option<Known> {
-    let file = fsio::open_ours(&sessions.join(&id.0).join(FILE), fsio::private_file().read(true)).ok()?;
-    let mut text = Vec::new();
-    file.take(1 << 20).read_to_end(&mut text).ok()?;
-    serde_json::from_slice(&text).ok()
+    try_to_read(sessions, id).ok().flatten()
+}
+
+/// `None` when there is none, or when nobody can make sense of it. An error when it is there and can't be read now.
+fn try_to_read(sessions: &Path, id: &ProjectId) -> io::Result<Option<Known>> {
+    let path = sessions.join(&id.0).join(FILE);
+    let text = fsio::patiently(|| {
+        let file = fsio::open_ours(&path, fsio::private_file().read(true))?;
+        let mut text = Vec::new();
+        file.take(1 << 20).read_to_end(&mut text)?;
+        Ok(text)
+    });
+    match text {
+        Ok(text) => Ok(serde_json::from_slice(&text).ok()),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidInput) => {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn write(sessions: &Path, id: &ProjectId, known: &Known) -> Result<()> {
@@ -241,7 +282,7 @@ fn number_and_birth(path: &Path) -> Option<(u128, SystemTime)> {
 
 #[cfg(windows)]
 fn number_and_birth(path: &Path) -> Option<(u128, SystemTime)> {
-    let made = fs::metadata(path).ok()?.created().ok()?;
+    let made = std::fs::metadata(path).ok()?.created().ok()?;
     let number = match file_id::get_file_id(path).ok()? {
         file_id::FileId::Inode { inode_number, .. } => u128::from(inode_number),
         file_id::FileId::LowRes { file_index, .. } => u128::from(file_index),
@@ -276,6 +317,8 @@ fn git_remote(path: &Path) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn project(root: &Path, name: &str, remote: Option<&str>) -> PathBuf {
@@ -328,6 +371,103 @@ mod tests {
         }
         fs::create_dir(&place).unwrap();
         assert_ne!(identity(&place), Some(first), "a later one in the same place");
+    }
+
+    /// Another program begins the first session of a folder while this one looks for its project. Whenever that
+    /// happens between two looks, both go on in the same place, or what one saves is in no list of the other.
+    #[test]
+    fn two_that_begin_in_a_new_folder_have_one_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = project(dir.path(), "app", None);
+        // There are three looks at most.
+        for before in 0..4 {
+            for has_folder in [false, true] {
+                let sessions = dir.path().join(format!("sessions-{before}-{has_folder}"));
+                let first = find(&sessions, &app).unwrap();
+                if has_folder {
+                    fs::create_dir_all(sessions.join(&first.id.0)).unwrap();
+                }
+                let looks = std::cell::Cell::new(0);
+                let look = |id: &ProjectId| {
+                    if looks.replace(looks.get() + 1) == before {
+                        // One that couldn't tell when the folder was made.
+                        let path = name_of(&first.path);
+                        let known = Known { path, folder: None, remote: None, moved_from: None };
+                        write(&sessions, &first.id, &known).unwrap();
+                    }
+                    try_to_read(&sessions, id)
+                };
+                let found = find_with(&sessions, &app, &look).unwrap();
+                assert_eq!(found.id, first.id, "before look {before}, with its folder: {has_folder}");
+                if looks.get() > before {
+                    let known = read(&sessions, &first.id).unwrap();
+                    assert_eq!(known.folder, identity(&app), "before look {before}: it can move from now on");
+                }
+            }
+        }
+    }
+
+    /// A file that is closed at one of the looks is no free name. Either it is found out all the same, or nobody
+    /// says anything.
+    #[test]
+    fn a_closed_file_is_no_free_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let old = project(dir.path(), "app", None);
+        let moved = find(&sessions, &old).unwrap();
+        // The usual name belongs to a project that was here before. Ours has the next one.
+        let other = Known { path: "/gone/elsewhere".into(), folder: None, remote: None, moved_from: None };
+        write(&sessions, &moved.id, &other).unwrap();
+        let ours = find(&sessions, &old).unwrap();
+        assert_eq!(ours.id, id_for(&ours.path, 1));
+        for has_file in [false, true] {
+            if has_file {
+                remember(&sessions, &ours).unwrap();
+            }
+            for closed in 0..6 {
+                let looks = std::cell::Cell::new(0);
+                let look = |id: &ProjectId| {
+                    if looks.replace(looks.get() + 1) == closed {
+                        return Err(io::ErrorKind::PermissionDenied.into());
+                    }
+                    try_to_read(&sessions, id)
+                };
+                if let Ok(found) = find_with(&sessions, &old, &look) {
+                    assert_eq!(found.id, ours.id, "closed at look {closed}, has a file: {has_file}");
+                }
+            }
+        }
+        // The look through all projects goes first: the usual name is free by now, and ours stays ours.
+        fs::remove_dir_all(sessions.join(&moved.id.0)).unwrap();
+        assert_eq!(find(&sessions, &old).unwrap().id, ours.id);
+    }
+
+    /// The disk takes nothing now. The sessions are there all the same, and the move is written down another time.
+    #[cfg(unix)]
+    #[test]
+    fn a_move_that_cannot_be_written_down_hides_no_session() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let (old, new) = (project(dir.path(), "app", None), dir.path().join("renamed"));
+        let first = find(&sessions, &old).unwrap();
+        remember(&sessions, &first).unwrap();
+        fs::rename(&old, &new).unwrap();
+        let place = sessions.join(&first.id.0);
+        let allow = |mode| fs::set_permissions(&place, fs::Permissions::from_mode(mode)).unwrap();
+        allow(0o500);
+        // Root may write anywhere.
+        let is_refused = fs::write(place.join("x"), "").is_err();
+        let found = find(&sessions, &new);
+        allow(0o700);
+        if !can_tell(&new) || !is_refused {
+            return;
+        }
+        let found = found.unwrap();
+        assert_eq!((found.id, found.moved_from), (first.id.clone(), Some(first.path.clone())));
+        assert_eq!(read(&sessions, &first.id).unwrap().path, name_of(&first.path));
+        assert_eq!(find(&sessions, &new).unwrap().moved_from, Some(first.path));
+        assert_eq!(read(&sessions, &first.id).unwrap().path, name_of(&real(&new).unwrap()));
     }
 
     /// Static programs up to 0.1.3 couldn't tell, and left it out.

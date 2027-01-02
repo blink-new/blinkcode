@@ -169,8 +169,24 @@ impl ChosenEffort {
     }
 }
 
-/// Tells the person when a model works at another effort than they asked for.
-pub(crate) fn other_effort(model: &str, asked: Effort, chosen: &ChosenEffort) -> Option<String> {
+/// Why no level can be sent at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoLevel {
+    /// The list of models isn't here yet.
+    NotKnownYet,
+    /// The list says that the model has none.
+    HasNone,
+    /// Nobody can tell how this provider wants to hear it.
+    NoWord,
+}
+
+/// Tells the person when a model works at another effort than they asked for. `why` counts when none was sent.
+pub(crate) fn other_effort(
+    model: &str,
+    asked: Effort,
+    chosen: &ChosenEffort,
+    why: NoLevel,
+) -> Option<String> {
     let asked_word = name(asked);
     match chosen {
         ChosenEffort::Off => None,
@@ -181,9 +197,19 @@ pub(crate) fn other_effort(model: &str, asked: Effort, chosen: &ChosenEffort) ->
         ChosenEffort::Level(word) => {
             Some(format!("{model} doesn't support {asked_word} effort, so it uses {word}"))
         }
-        ChosenEffort::Unset => Some(format!(
-            "Blink Code doesn't know how to set effort for {model}, so {asked_word} has no effect"
-        )),
+        ChosenEffort::Unset => Some(match why {
+            NoLevel::NotKnownYet => {
+                format!(
+                    "{model} thinks at its own level for now, because the list of its levels isn't here yet"
+                )
+            }
+            NoLevel::HasNone => format!("{model} has no effort levels, so {asked_word} has no effect"),
+            NoLevel::NoWord => {
+                format!(
+                    "Blink Code doesn't know how to set effort for {model}, so {asked_word} has no effect"
+                )
+            }
+        }),
     }
 }
 

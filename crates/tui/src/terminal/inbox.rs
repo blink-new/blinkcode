@@ -73,6 +73,14 @@ pub enum Message {
     Sessions {
         asked: u64,
         sessions: Vec<Choice>,
+        /// How many fit in other folders, when none does in this one.
+        elsewhere: usize,
+        /// All could be read.
+        is_whole: bool,
+        /// Nothing came for this question before.
+        is_first: bool,
+        /// Nobody looks again.
+        is_last: bool,
     },
     /// Earlier prompts have been read.
     History(Earlier),

@@ -24,6 +24,7 @@ use crate::{
     headless::args::{RunArgs, WHICH_SESSION},
     out,
     session::{Failure, settings_at},
+    sessions,
 };
 use ours::{Held, Note, Ours, one_at_a_time};
 use repository::{Known, Repository};
@@ -431,19 +432,11 @@ impl Making {
             store.find(text, Some(&here.id)).map_err(|error| error.to_string())?
         } else if args.continue_last {
             let store = store()?;
-            let mut last = None;
-            for ours in Ours::all(&self.repository).iter().filter(|ours| !ours.is_gone()) {
-                let project = store.project(&ours.root).map_err(|error| error.to_string())?;
-                last = last.max(
-                    store
-                        .latest(&project.id)
-                        .ok()
-                        .flatten()
-                        .map(|session| (session.used_at, session.id.to_string())),
-                );
-            }
-            let (_, id) = last.ok_or("No session of this project is in a worktree that is still there.")?;
-            id.parse().map_err(|_| "The last session can't be found.".to_owned())?
+            let all = Ours::all(&self.repository);
+            let folders = all.iter().filter(|ours| !ours.is_gone()).map(|ours| ours.root.as_path());
+            let last =
+                sessions::latest(&store, &folders.collect::<Vec<_>>()).map_err(|why| format!("{why}."))?;
+            last.ok_or("No session of this project is in a worktree that is still there.")?.id
         } else {
             return Ok(None);
         };

@@ -328,3 +328,10 @@ impl Talk {
 pub fn said(text: &str) -> String {
     json!({"type": "user", "message": {"content": text}}).to_string()
 }
+
+/// The file of a session.
+pub fn file_of(stage: &Stage, id: &str) -> PathBuf {
+    let sessions = stage.home.path().join("blinkcode/data/sessions");
+    let folders = std::fs::read_dir(sessions).unwrap().flatten().map(|entry| entry.path());
+    folders.map(|folder| folder.join(format!("{id}.jsonl"))).find(|path| path.exists()).unwrap()
+}

@@ -15,7 +15,10 @@ use blinkcode_testkit::{
 use serde_json::{Value, json};
 use support::{person::*, *};
 
-/// How 0.1.3 was set up when it wrote the file of this name.
+/// Each of them wrote one file for each of the cases.
+const VERSIONS: [&str; 2] = ["0.1.3", "0.1.4"];
+
+/// How the program was set up when it wrote the file of this name.
 struct Case {
     file: &'static str,
     /// Whose model it was, in the settings; none for Blink.
@@ -27,7 +30,7 @@ struct Case {
     key: Option<&'static str>,
 }
 
-const CASES: [Case; 5] = [
+static CASES: [Case; 5] = [
     Case { file: "blink", provider: None, title: "Blink", model: MODEL, by_variable: true, key: None },
     Case {
         file: "env-key",
@@ -63,7 +66,11 @@ const CASES: [Case; 5] = [
     },
 ];
 
-/// A person with this set-up, and the session of 0.1.3.
+fn all() -> impl Iterator<Item = (&'static str, &'static Case)> {
+    VERSIONS.into_iter().flat_map(|version| CASES.iter().map(move |case| (version, case)))
+}
+
+/// A person with this set-up, and the session of that version.
 struct Person {
     stage: Stage,
     /// Who answers them.
@@ -77,7 +84,7 @@ impl Case {
     }
 
     /// `chosen` is the model of today, when it isn't the one of then.
-    async fn person(&self, chosen: Option<&str>) -> Person {
+    async fn person(&self, version: &str, chosen: Option<&str>) -> Person {
         let stage = Stage::new([]).await;
         let there = FakeModel::start([]).await.unwrap();
         // Most have no list, or one that nobody can read.
@@ -103,7 +110,7 @@ impl Case {
         fs::create_dir_all(&home).unwrap();
         fs::write(home.join("settings.json"), settings.to_string()).unwrap();
         let person = Person { stage, there, env };
-        person.has_session(self.file);
+        person.has_session(version, self.file);
         person
     }
 
@@ -114,8 +121,8 @@ impl Case {
 }
 
 impl Person {
-    fn has_session(&self, name: &str) {
-        let recorded = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/sessions/0.1.3");
+    fn has_session(&self, version: &str, name: &str) {
+        let recorded = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/recorded/sessions").join(version);
         let text = fs::read_to_string(recorded.join(format!("{name}.jsonl"))).unwrap();
         let project = self.stage.project.path();
         // As a part of JSON, without the quotes.
@@ -164,14 +171,14 @@ fn went_right(case: &Case, person: &Person, model: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_script_goes_on_with_whom_it_had() {
-    for case in &CASES {
-        let person = case.person(None).await;
-        // The second time the file says whose model it is.
+    for (version, case) in all() {
+        let person = case.person(version, None).await;
+        // The second time the file says whose model it is, whichever version began it.
         for round in 0..2 {
             case.model(&person).push(Reply::text("Still here."));
             let ended = person.run(&["-p", "--continue", "go on"]).await;
-            assert_eq!(ended.stdout, "Still here.\n", "{} {round}: {}", case.file, ended.stderr);
-            assert_eq!(ended.stderr.trim(), "", "{} {round}", case.file);
+            assert_eq!(ended.stdout, "Still here.\n", "{version} {} {round}: {}", case.file, ended.stderr);
+            assert_eq!(ended.stderr.trim(), "", "{version} {} {round}", case.file);
             if round == 0 {
                 went_right(case, &person, case.model);
             }
@@ -181,9 +188,9 @@ async fn a_script_goes_on_with_whom_it_had() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_screen_goes_on_and_says_who_answers() {
-    for case in &CASES {
+    for (version, case) in all() {
         for way in ["--continue", "/resume"] {
-            let person = case.person(None).await;
+            let person = case.person(version, None).await;
             let terminal = if way == "/resume" {
                 let terminal = person.open(&[]);
                 terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -198,12 +205,14 @@ async fn the_screen_goes_on_and_says_who_answers() {
             };
             let says = format!("{} answers with {}", case.title, case.model);
             let is_ready = |screen: &str| {
-                let says = case.provider.is_none() || screen.contains(&says);
+                // Later versions write it down, so there is nothing to tell.
+                let is_told = version == "0.1.3" && case.provider.is_some();
+                let says = screen.contains(&says) == is_told;
                 screen.contains("Hello from then.") && says && is_idle(screen)
             };
             let screen = terminal.wait_until("the session, and who answers", is_ready).unwrap();
             for wrong in ["Not ", "as before", "not signed in"] {
-                assert!(!screen.contains(wrong), "{} {way}: {screen}", case.file);
+                assert!(!screen.contains(wrong), "{version} {} {way}: {screen}", case.file);
             }
             case.model(&person).push(Reply::text("Still here."));
             say(&terminal, "go on");
@@ -226,7 +235,7 @@ async fn the_model_of_then_answers_where_it_is_still_there() {
     for (has, answers) in
         [(Some(&["test", "newer"][..]), Some("test")), (None, Some("newer")), (Some(&["newer"]), None)]
     {
-        let person = case.person(Some("own:newer")).await;
+        let person = case.person("0.1.3", Some("own:newer")).await;
         if let Some(models) = has {
             person.there.route("/v1/models", lists(models));
         }
@@ -250,11 +259,24 @@ async fn the_model_of_then_answers_where_it_is_still_there() {
     }
 }
 
+/// From 0.1.4 on the file says whose model it is, so that one answers, whatever is chosen for new sessions today.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_names_its_provider_keeps_its_model() {
+    let case = &CASES[3];
+    for version in VERSIONS.iter().filter(|version| **version != "0.1.3") {
+        let person = case.person(version, Some("own:newer")).await;
+        person.there.push(Reply::text("Still here."));
+        let ended = person.run(&["-p", "--continue", "go on"]).await;
+        assert_eq!(ended.stdout, "Still here.\n", "{version}: {}", ended.stderr);
+        went_right(case, &person, case.model);
+    }
+}
+
 /// What the command line names comes first, and then nobody has to be told who answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_command_line_comes_first() {
     let case = &CASES[3];
-    let person = case.person(None).await;
+    let person = case.person("0.1.3", None).await;
     person.there.push(Reply::text("Still here."));
     let ended = person.run(&["-p", "--continue", "--model", "own:other", "go on"]).await;
     assert_eq!(ended.stdout, "Still here.\n", "{}", ended.stderr);

@@ -18,8 +18,8 @@ pub use blinkcode_store::branch;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
 use blinkcode_tui::{
     AllOutput, Choice, End, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
-    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, SignedIn, Since, ThemeFile,
-    Trusted, is_usual_file,
+    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, Sessions, SignedIn, Since,
+    ThemeFile, Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::{Known, News},
 };
@@ -182,7 +182,7 @@ impl Host for Folder {
     }
 
     /// Without words the last used ones, with words those in which they were said.
-    fn sessions(&self, query: &str, everywhere: bool) -> Vec<Choice> {
+    fn sessions(&self, query: &str, everywhere: bool) -> Sessions {
         let find = || {
             let store = Store::open(Paths::from_env().ok()?.data).ok()?;
             let here = store.project(&self.path).ok()?.id;
@@ -194,18 +194,18 @@ impl Host for Folder {
             };
             if query.trim().is_empty() {
                 let page = store.list(&ListQuery { project, ..ListQuery::default() }).ok()?;
-                return Some(page.sessions.iter().map(|session| earlier(session, None)).collect());
+                return Some((page.sessions.iter().map(|one| earlier(one, None)).collect(), page.is_whole));
             }
-            let query = SearchQuery { text: query.trim().into(), project, limit: 0 };
+            let query = SearchQuery { text: query.trim().into(), project, ..SearchQuery::default() };
             let hits = store.search(&query).ok()?;
-            Some(hits.iter().map(|hit| earlier(&hit.session, Some(&hit.snippet))).collect())
+            Some((hits.iter().map(|hit| earlier(&hit.session, Some(&hit.snippet))).collect(), true))
         };
-        // A list that can't be read is an empty one, and the session goes on. The one on the screen is no way
-        // to anywhere.
-        let mut found: Vec<Choice> = find().unwrap_or_default();
+        // A list that can't be read isn't whole, and the session goes on.
+        let (mut found, is_whole): (Vec<Choice>, bool) = find().unwrap_or_default();
+        // The one on the screen is no way to anywhere.
         let current = self.waiting.session_id();
         found.retain(|session| Some(&session.value) != current.as_ref());
-        found
+        Sessions { found, is_whole }
     }
 
     fn session(&self, wish: &SessionWish) -> Result<SessionReply, String> {
@@ -610,16 +610,6 @@ pub fn given_name(id: &str) -> Option<String> {
     let store = Store::open(Paths::from_env().ok()?.data).ok()?;
     let summary = store.summary(&id.parse().ok()?).ok()?;
     summary.named.then_some(summary.title)
-}
-
-/// Whether there is a session to go on with in this folder.
-pub fn has_sessions(here: &Path) -> bool {
-    let latest = || {
-        let store = Store::open(Paths::from_env().ok()?.data).ok()?;
-        store.latest(&store.project(here).ok()?.id).ok()
-    };
-    // What can't be read is told by whoever opens it.
-    latest().is_none_or(|latest| latest.is_some())
 }
 
 /// `2 hours ago   ~/code/orders   3 prompts`, with the folder when it is another one. One that is open in another window

@@ -1,7 +1,7 @@
 //! The list over the prompt that completes what is being typed: files after `@`, commands
 //! after `/`, earlier prompts after Ctrl+R.
 
-use std::cmp::Reverse;
+use std::{borrow::Cow, cmp::Reverse};
 
 use crate::{
     fuzzy::{self, Nearness},
@@ -117,7 +117,7 @@ pub struct Menu {
     /// The most items it has had since it was opened, so that nothing around it moves while it gets shorter.
     peak: usize,
     /// What an empty list says, where that is more than that nothing fits.
-    pub nothing: Option<&'static str>,
+    pub nothing: Option<Cow<'static, str>>,
     /// A key that changes what is in the list.
     pub hint: Option<&'static str>,
 }
@@ -351,7 +351,7 @@ impl Menu {
         if rows.is_empty() {
             let what = match (self.is_searching, self.kind) {
                 (true, _) => "Looking …",
-                _ if self.nothing.is_some() => self.nothing.unwrap_or_default(),
+                _ if self.nothing.is_some() => self.nothing.as_deref().unwrap_or_default(),
                 (false, Kind::File) => "No file fits",
                 (false, Kind::Command) => "No command fits. It would be sent as a message",
                 (false, Kind::Argument) if self.grows => "Nothing that is known fits yet",

@@ -26,6 +26,8 @@ const BY_HAND_MS: u64 = 15;
 const CLICK_MS: u64 = 300;
 /// More than this is a file, and not a command.
 const LONGEST_COMMAND: usize = 16 * 1024;
+/// A list of sessions has no more than this, so there may be more.
+const MOST_FOUND: usize = 50;
 /// How many files a list asks for.
 pub const RESULTS: usize = 50;
 /// Agents among the files, while nothing is typed behind `@`.
@@ -1619,11 +1621,13 @@ impl App {
             let is_all = query.trim().is_empty();
             if let Some(menu) = &mut self.menu {
                 menu.searches();
-                menu.nothing = Some(match (is_all, self.everywhere) {
+                let nothing = match (is_all, self.everywhere) {
                     (true, false) => "No earlier sessions in this folder",
                     (true, true) => "No earlier sessions",
-                    (false, _) => "No session matches",
-                });
+                    (false, false) => "No session in this folder matches",
+                    (false, true) => "No session matches",
+                };
+                menu.nothing = Some(nothing.into());
                 menu.hint = Some(if self.everywhere { "ctrl+a this folder" } else { "ctrl+a all folders" });
             }
             self.effects.push(Effect::FindSessions { asked: self.asked, query, everywhere: self.everywhere });
@@ -1631,7 +1635,7 @@ impl App {
         }
         if kind == Kind::Argument && self.finds(self.command_name()) {
             if let Some(menu) = &mut self.menu {
-                (menu.is_searching, menu.nothing) = (true, Some("No commit with these words"));
+                (menu.is_searching, menu.nothing) = (true, Some("No commit with these words".into()));
             }
             self.effects.push(Effect::FindReviews { asked: self.asked, query });
             return;
@@ -1691,7 +1695,7 @@ impl App {
             _ => Some("Nothing matches"),
         };
         if let Some(menu) = &mut self.menu {
-            menu.nothing = nothing;
+            menu.nothing = nothing.map(Into::into);
             menu.grows(more_come);
             menu.show(order.into_iter().map(|index| all[index].clone()).collect(), is_new);
             if !menu.has_moved() {
@@ -1885,14 +1889,54 @@ impl App {
         true
     }
 
+    /// None fits in this folder, and so many do in others. The list says so, beside the key that shows them.
+    pub fn fit_elsewhere(&mut self, asked: u64, count: usize) {
+        let menu = self.menu.as_mut().filter(|menu| menu.asked == asked && count > 0);
+        if let Some(nothing) = menu.and_then(|menu| menu.nothing.as_mut()) {
+            let many = if count < MOST_FOUND { "" } else { " or more" };
+            let others = if count == 1 { "another folder" } else { "other folders" };
+            nothing.to_mut().push_str(&format!(". {count}{many} in {others}"));
+        }
+    }
+
+    /// Not all could be read, so an empty list doesn't say that there are none. And a key that waits for the list means
+    /// what stands on top of the whole one: it goes on waiting, and when this was the last look it means nothing.
+    pub fn part_of_sessions(
+        &mut self,
+        asked: u64,
+        sessions: Vec<commands::Choice>,
+        is_first: bool,
+        is_last: bool,
+    ) {
+        let Some(menu) = self.menu.as_mut().filter(|menu| menu.asked == asked) else { return };
+        menu.nothing = Some("Your sessions can't be read right now. Try again in a moment".into());
+        let waits = menu.waits.take();
+        self.show_sessions(asked, sessions, is_first);
+        if let Some(menu) = &mut self.menu {
+            menu.waits = waits;
+        }
+        if is_last {
+            self.waiting_key_counts(false);
+        }
+    }
+
     /// Sessions that fit, or what can be reviewed, for the list that asked.
     pub fn found_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
+        self.show_sessions(asked, sessions, true);
+    }
+
+    /// The same list after another look. The mark stays where somebody put it.
+    pub fn sessions_again(&mut self, asked: u64, sessions: Vec<commands::Choice>) {
+        self.show_sessions(asked, sessions, false);
+    }
+
+    fn show_sessions(&mut self, asked: u64, sessions: Vec<commands::Choice>, is_first: bool) {
         let item = |session: commands::Choice| {
             let label = session.label.unwrap_or_else(|| session.value.clone());
             let goes_on = session.value.ends_with(' ');
             Item { value: Some(session.value), ..Item::new(label, session.detail) }.that_wants_more(goes_on)
         };
-        self.list_is_here(asked, Kind::Argument, sessions.into_iter().map(item).collect(), true);
+        self.list_is_here(asked, Kind::Argument, sessions.into_iter().map(item).collect(), is_first);
     }
 
     /// Nothing lies over the list at the prompt, so a key means it.
@@ -2778,6 +2822,57 @@ mod tests {
         assert!(all.iter().all(|row| !row.is_empty()), "{all:?}");
     }
 
+    /// Enter that came before the list counts for the whole one. Of a part of it nobody knows whether the session on top
+    /// is the one that somebody meant.
+    #[test]
+    fn a_key_waits_for_the_whole_list() {
+        let choice = |value: &str| commands::Choice { value: value.into(), ..commands::Choice::default() };
+        let opened = |app: &mut App| {
+            let wishes = app.take_effects().into_iter().filter_map(|effect| match effect {
+                Effect::Session(commands::SessionWish::Open(id)) => Some(id),
+                _ => None,
+            });
+            wishes.collect::<Vec<_>>()
+        };
+        for is_whole_at_last in [true, false] {
+            let mut app = App::new(Options::default());
+            typed(&mut app, &[letters("/resume "), vec![Code::Enter]].concat());
+            app.part_of_sessions(app.asked, vec![choice("earlier")], true, false);
+            assert_eq!(opened(&mut app), [""; 0], "more may come");
+            if is_whole_at_last {
+                app.sessions_again(app.asked, vec![choice("last"), choice("earlier")]);
+                assert_eq!(opened(&mut app), ["last"]);
+                continue;
+            }
+            app.part_of_sessions(app.asked, vec![choice("earlier")], false, true);
+            assert_eq!(opened(&mut app), [""; 0], "nobody knows what is missing");
+            typed(&mut app, &[Code::Enter]);
+            assert_eq!(opened(&mut app), ["earlier"], "this one has seen the list");
+        }
+        // The last answer to an older search comes late. The key waits for the newer one.
+        let mut app = App::new(Options::default());
+        typed(&mut app, &letters("/resume the"));
+        let older = app.asked;
+        typed(&mut app, &[letters(" bug"), vec![Code::Enter]].concat());
+        assert_ne!(app.asked, older);
+        app.part_of_sessions(older, vec![choice("earlier")], true, true);
+        assert_eq!(opened(&mut app), [""; 0]);
+        app.found_sessions(app.asked, vec![choice("last")]);
+        assert_eq!(opened(&mut app), ["last"]);
+        // What was written behind the key stays in the line, and the list looks for all of it.
+        let mut app = App::new(Options::default());
+        typed(&mut app, &[letters("/resume the"), vec![Code::Enter], letters(" bug")].concat());
+        let _ = app.take_effects();
+        app.part_of_sessions(app.asked, vec![choice("earlier")], true, false);
+        app.part_of_sessions(app.asked, vec![choice("earlier")], false, true);
+        assert_eq!(app.draft.text(), "/resume the bug");
+        let looks_for =
+            |effect: &Effect| matches!(effect, Effect::FindSessions { query, .. } if query == "the bug");
+        let effects = app.take_effects();
+        assert!(effects.iter().any(looks_for), "{effects:?}");
+        assert!(!effects.iter().any(|effect| matches!(effect, Effect::Session(_))), "{effects:?}");
+    }
+
     /// Whoever has no earlier session hears that, and Enter has nothing to choose.
     #[test]
     fn a_list_without_sessions_says_so() {
@@ -2792,6 +2887,17 @@ mod tests {
             ("No earlier sessions in this folder", 0)
         );
         typed(&mut app, &letters("zebra"));
+        for (elsewhere, words) in [
+            (0, "No session in this folder matches"),
+            (1, "No session in this folder matches. 1 in another folder"),
+            (50, "No session in this folder matches. 50 or more in other folders"),
+        ] {
+            app.look_for("zebra".into(), true);
+            app.fit_elsewhere(app.asked, elsewhere);
+            app.found_sessions(app.asked, Vec::new());
+            assert_eq!(said(&app), words);
+        }
+        app.input(Input::Key(Key { ctrl: true, ..Key::new(Code::Char('a')) }));
         app.found_sessions(app.asked, Vec::new());
         assert_eq!(said(&app), "No session matches");
     }

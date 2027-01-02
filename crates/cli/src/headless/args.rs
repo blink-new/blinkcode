@@ -68,7 +68,7 @@ pub struct RunArgs {
     #[arg(long)]
     pub fork_session: bool,
 
-    /// Set the new session ID
+    /// Set the new session ID. Capital letters become small
     #[arg(long, value_name = "ID")]
     pub session_id: Option<String>,
 
