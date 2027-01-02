@@ -27,6 +27,8 @@ cargo build -p blinkcode-mcp --example mcp_test_server --locked --target x86_64-
 cargo nextest run --workspace --locked --no-fail-fast --target x86_64-unknown-linux-musl
 ```
 
+Write `secure` for `secure_checked` in the line `libmimalloc-sys` of `Cargo.toml` for this run. Then a write past the end of a block ends the program, also one in a C library.
+
 **After npm, the same run makes the release on GitHub:** the tag with its message, the programs for all six systems, `SHA256SUMS`, a list of everything that is built in (`blinkcode.cdx.json`, CycloneDX), and a signed record of the commit and the workflow for each file. [github-release.sh](../scripts/github-release.sh) fills a draft, loads it back, compares it, and only then makes it public. **Nobody can change a public release, us included.** So what is wrong in one is repaired with the next version.
 
 **What people read there first is the beginning of the section in CHANGELOG.md:** one or two sentences and up to three points, before its first heading. Write what matters most to somebody who decides whether to update.
@@ -44,7 +46,8 @@ cargo nextest run --workspace --locked --no-fail-fast --target x86_64-unknown-li
 - **A copy keeps its name.** The starter tells the program which package it is from, and `blinkcode update`, `uninstall` and `doctor` go by that. npm lets only one of the two have the command, and the README says how to change.
 - **Nothing runs during the installation.** npm 12, pnpm and Bun allow no install scripts by default, and an agent with access to your files shouldn't need one.
 - **Node.js stands in front of each start,** which costs about 30 ms. The program can't take the place of the starter at the first start: another start at that moment would read a program as a script. `measure.mjs` says what it costs on a machine.
-- **The program for Linux is static.** It needs no libraries of the system.
+- **The program for Linux is static.** It needs no libraries of the system. Its memory comes from mimalloc, because what musl has for that serves one thread after the other: 50 agents took more than twice as long with it.
+- **`start.mjs` says how long a start takes on every system,** from the packages, beside the version that npm has. The limits in [performance.md](performance.md) are measured with a program that is built in another way. Its numbers stand in the summary of the run. They stop no release.
 - **A download may have 20 MB at most.** `pack.mjs` refuses more, and warns above 19.5 MB. The job `release` packs the largest one, for Linux on Intel, at every pull request.
 
 `node packaging/npm/prove.mjs` installs the packed files with npm, pnpm, Yarn and Bun from a registry on this computer, starts them, has one turn with a scripted model, updates with the line that `blinkcode update` says, and uninstalls with the one of `blinkcode uninstall`. It does so for both names, and from 0.1.0 as npm has it. The job `release` runs it for Linux on Intel at every pull request.

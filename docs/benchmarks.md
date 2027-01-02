@@ -1,5 +1,7 @@
 # Benchmarks
 
+**The speed of Blink Code on this page is that of 0.1.0, main at db4260f, measured on 2026-12-30.** Later versions have other numbers.
+
 Made by `bench/` from its result files; don't edit it by hand. What isn't measured says so.
 
 ## Tasks solved with the same open model
@@ -55,7 +57,7 @@ Measured on 2026-12-30 at commit `f52580b`: 5 rounds, each run in a new containe
 | The same in a small project | 1,592 | 12,783 | 8,657 | 4,586 | 1,176 |
 | Download for 64-bit Linux, MB | — | 166 | 163 | 131 | 27 |
 
-**Blink Code:** Not finished: it can't run commands yet, among other things. Its memory, its tokens and its times will grow.
+**Blink Code:** 0.1.0 couldn't run commands yet, among other things. Later versions need more memory and send more tokens.
 
 **Blink Code, 5 of 20 runs incomplete:** 0 of 24 commands gave their output back to the model. It said: "Not allowed, so it was not run. This version can't run commands yet, in no permission mode, because its sandbox is not ready. Do what you can with the file tools, and say which command is left to run."
 
@@ -69,7 +71,7 @@ Every run: [`bench/results/speed/2026-12-30-b.json`](../bench/results/speed/2026
 
 ### What is measured, and how
 
-- **The programs** are the real releases, pinned with their hashes in `bench/harnesses/*/package-lock.json`. Each runs as its native program where there is one. Blink Code has no release yet and is built from this repository. Settings stay at their defaults, apart from what skips a login, a first-run tour, the question about trust and the check for updates, and lets shell commands run without asking. Codex runs without its own sandbox, because the container is one. All of it is in [`programs.toml`](../bench/harnesses/programs.toml).
+- **The programs** are the real releases, pinned with their hashes in `bench/harnesses/*/package-lock.json`. Each runs as its native program where there is one. Blink Code is built from this repository, as its releases are. Settings stay at their defaults, apart from what skips a login, a first-run tour, the question about trust and the check for updates, and lets shell commands run without asking. Codex runs without its own sandbox, because the container is one. All of it is in [`programs.toml`](../bench/harnesses/programs.toml).
 - **The model** is a scripted server on the same machine. It speaks Chat Completions, Responses and Messages, and gives every program the same work. The container reaches nothing else, so no run costs money or depends on the network.
 - **Start until the prompt takes a key:** from the start of the program in a pseudo-terminal of 120 by 40 until a typed letter shows on the screen. A letter is typed every 10 ms. The terminal answers questions as xterm does. The program has run before on this machine, so its file is in the disk cache; its home folder is new.
 - **From Enter to the first request:** a prompt can take keys before the program behind it is ready. So a question is typed as soon as it does, which takes about a second, and the time from Enter until the request reaches the model server shows what was still to do. Without a request within half a second Enter is pressed again, and the time runs on from the first one. Such a time can be up to half a second too long.

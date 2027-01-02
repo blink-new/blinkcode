@@ -21,6 +21,7 @@ mod import;
 mod interactive;
 mod login;
 mod logout;
+mod memory;
 mod mistakes;
 mod models;
 mod out;
@@ -135,6 +136,7 @@ enum Command {
 
 /// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
+    memory::begin();
     blinkcode_sandbox::hide_own_variables();
     mistakes::end_cleanly();
     let words = typos::with_continue(std::env::args_os().collect());

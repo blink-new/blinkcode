@@ -31,6 +31,8 @@ blinkcode-update = { path = "crates/update" }
 anyhow = "1"
 async-trait = "0.1"
 futures-core = "0.3"
+# For the program of Linux alone, see `crates/cli/src/memory.rs`.
+libmimalloc-sys = { version = "3.7.3", default-features = false, features = ["override", "secure_checked"] }
 reqwest = { version = "0.13.6", default-features = false, features = ["http2", "rustls", "system-proxy", "socks"] }
 rustls = { version = "0.23", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive", "rc"] }

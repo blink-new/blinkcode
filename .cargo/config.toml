@@ -1,0 +1,4 @@
+[env]
+# For the program of Linux that npm has. With 50 agents it needs a third less memory this way. The feature `no_thp` saves
+# as much, but every command the agent starts would inherit it.
+MIMALLOC_DEFINES = "MI_DEFAULT_ARENA_EAGER_COMMIT=0"

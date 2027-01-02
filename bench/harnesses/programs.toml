@@ -3,10 +3,10 @@
 # Only what lets a program start without a login, a first-run tour or a question about trust is set;
 # everything else stays at its default.
 
-# Built from this checkout until there is a release.
+# Built from this checkout, as a release is, so that a change is measured before it goes out.
 [blinkcode]
 label = "Blink Code"
-note = "Not finished: it can't run commands yet, among other things. Its memory, its tokens and its times will grow."
+note = "0.1.0 couldn't run commands yet, among other things. Later versions need more memory and send more tokens."
 from_source = true
 argv = ["/opt/agent/blinkcode"]
 args = ["--model", "bench:{model}"]

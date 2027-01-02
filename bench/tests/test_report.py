@@ -61,5 +61,13 @@ def test_the_newest_result_is_the_one_measured_last_whatever_its_name(tmp_path):
     assert report.newest_speed_result(tmp_path).name == "2026-01-02-b.json"
 
 
+def test_the_page_begins_with_the_version_that_was_measured():
+    measured = {"measured_at": "2026-01-02T03:00:00+00:00", "programs": {"blinkcode": {"version": "0.1.2"}}}
+    first = report.measured_version(measured)
+    assert "is that of 0.1.2, measured on 2026-01-02" in first
+    assert report.measured_version({**measured, "programs": {}}) == ""
+    assert "**The speed of Blink Code on this page is that of" in report.document().split("\n\n")[1]
+
+
 def test_the_document_is_made_from_the_newest_result():
     assert report.DOCUMENT.read_text() == report.document()
