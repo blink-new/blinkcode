@@ -6,6 +6,7 @@
 # Built from this checkout, as a release is, so that a change is measured before it goes out.
 [blinkcode]
 label = "Blink Code"
+note = "0.1.0 couldn't run commands yet, among other things. Later versions need more memory and send more tokens."
 from_source = true
 argv = ["/opt/agent/blinkcode"]
 args = ["--model", "bench:{model}"]

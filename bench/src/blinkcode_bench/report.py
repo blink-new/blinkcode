@@ -65,6 +65,18 @@ def _notes() -> dict[str, str]:
     return {entry["label"]: entry["note"] for entry in listed.values() if "note" in entry}
 
 
+def measured_version(result: dict[str, Any]) -> str:
+    """The first line of the page: a program that grows has other numbers than it had when it was measured."""
+    ours = result["programs"].get("blinkcode")
+    if not ours:
+        return ""
+    day = result["measured_at"][:10]
+    return (
+        f"**The speed of Blink Code on this page is that of {ours['version']}, measured on {day}.** "
+        "Later versions have other numbers.\n\n"
+    )
+
+
 def speed_section(result: dict[str, Any], notes: Mapping[str, str]) -> list[str]:
     programs = list(result["programs"].values())
     machine = result["machine"]
@@ -114,9 +126,10 @@ def document() -> str:
     text = TEMPLATE.read_text().replace("{solved}", solved.document(RESULTS / "runs"))
     newest = newest_speed_result()
     if newest is None:
-        return text.replace("{speed}", "**Not measured yet.**")
+        return text.replace("{measured}", "").replace("{speed}", "**Not measured yet.**")
     result = json.loads(newest.read_text())
     parts = {
+        "{measured}": measured_version(result),
         "{speed}": "\n".join(speed_section(result, _notes())),
         "{source}": f"[`bench/results/speed/{newest.name}`](../bench/results/speed/{newest.name})",
         "{idle}": f"{result['idle_seconds']:g}",

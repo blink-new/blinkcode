@@ -1,6 +1,6 @@
 # Benchmarks
 
-Made by `bench/` from its result files; don't edit it by hand. What isn't measured says so.
+{measured}Made by `bench/` from its result files; don't edit it by hand. What isn't measured says so.
 
 ## Tasks solved with the same open model
 
