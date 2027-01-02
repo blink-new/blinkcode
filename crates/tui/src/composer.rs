@@ -315,6 +315,11 @@ impl Composer {
         self.cut = words.clone();
     }
 
+    /// Whether Ctrl+Y puts exactly these there.
+    pub fn brings_back(&self, words: &Words) -> bool {
+        self.cut == *words
+    }
+
     /// The cursor stays behind this place, or at the end when the text ends before it.
     pub fn hold_behind(&mut self, from: usize) {
         self.now.cursor = self.now.cursor.max(from).min(self.now.text().len());

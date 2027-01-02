@@ -491,6 +491,9 @@ impl App {
         if self.line_key(key) {
             return;
         }
+        if key == (Key { ctrl: true, ..Key::new(Code::Char('y')) }) && self.bring_removed() {
+            return;
+        }
         if self.draft.is_own() && self.own_key(key) {
             return;
         }
