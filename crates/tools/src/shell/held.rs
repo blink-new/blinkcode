@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use blinkcode_api::Confinement;
+use blinkcode_protocol::within_reach;
 
 use super::wanted;
 
@@ -111,8 +112,8 @@ fn closed_place(said: &str, cwd: &Path, writable: &[PathBuf]) -> Option<PathBuf>
         .filter(|line| has_one(line, &NOT_WRITTEN) || of_git && line.trim_start().starts_with("To "));
     lines.take(MOST).flat_map(|line| places_in(line, cwd)).find_map(|place| {
         // What isn't there yet is made in the folder around it.
-        let there = place.ancestors().find(|path| may_look(path) && path.symlink_metadata().is_ok())?;
-        let real = there.canonicalize().ok().filter(|real| may_look(real))?;
+        let is_there = |path: &&Path| within_reach(path).is_some_and(|path| path.symlink_metadata().is_ok());
+        let real = place.ancestors().find(is_there)?.canonicalize().ok()?;
         let is_shut = !open.iter().any(|open| real.starts_with(open));
         (is_shut && may_write(&real)).then_some(place)
     })
@@ -135,11 +136,6 @@ fn places_in(line: &str, cwd: &Path) -> Vec<PathBuf> {
     let all =
         of_git.chain(quoted).chain(between).chain(whole).filter(|word| !word.is_empty() && word.len() < 1024);
     all.map(|word| cwd.join(word)).filter(|place| !place.as_os_str().is_empty()).collect()
-}
-
-/// A program can print any path, and to look below one of these is to go to another computer.
-fn may_look(path: &Path) -> bool {
-    !["/net", "/afs"].iter().any(|gate| path.starts_with(gate))
 }
 
 #[cfg(unix)]

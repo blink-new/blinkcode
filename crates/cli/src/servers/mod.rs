@@ -122,7 +122,8 @@ impl ServerFiles {
         let Some(home) = &config.paths().home else { return Vec::new() };
         let project = config.project();
         let places = Places::new(home, Some(project.root.clone()), |name| std::env::var(name).ok());
-        let places = Places { folder: Some(project.cwd.clone()), ..places };
+        let without = Vec::from_iter((!config.reads_claude_code()).then_some("Claude Code"));
+        let places = Places { folder: Some(project.cwd.clone()), without, ..places };
         find_elsewhere(&places, &here, &taken, &options(&config).environment)
     }
 

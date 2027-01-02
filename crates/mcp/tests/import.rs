@@ -24,6 +24,7 @@ fn places(bench: &Bench) -> Places {
         home,
         folder: Some(project.join("sub")),
         project: Some(project),
+        without: Vec::new(),
     }
 }
 
@@ -246,4 +247,25 @@ async fn what_needs_thought_says_why() {
     }
     let broken = row(&all, "mcp.json");
     assert!(broken.server.problem.is_some() && !broken.is_plain, "a broken file is told, not hidden");
+}
+
+/// Somebody doesn't want a tool's files opened. One that can't be read would show that somebody tried.
+#[tokio::test]
+async fn the_files_of_a_tool_that_is_left_out_are_not_opened() {
+    let bench = Bench::new(&[]);
+    write(&bench.path("home"), ".claude.json", "{ not finished");
+    write(
+        &bench.path("home"),
+        ".cursor/mcp.json",
+        r#"{"mcpServers": {"docs": {"url": "https://docs.example"}}}"#,
+    );
+    let tools = |places: &Places| {
+        let mut tools: Vec<_> = find_foreign(places).iter().map(|found| found.tool).collect();
+        // It has servers for everywhere and for single projects, and each look names the same file.
+        tools.dedup();
+        tools
+    };
+    assert_eq!(tools(&places(&bench)), ["Claude Code", "Cursor"]);
+    let without = Places { without: vec!["Claude Code"], ..places(&bench) };
+    assert_eq!(tools(&without), ["Cursor"]);
 }

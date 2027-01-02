@@ -12,7 +12,10 @@ use std::{
 };
 
 use blinkcode_config::{Behavior, Config, Level, Origin, has_secret};
-use blinkcode_protocol::{Access, AnsweredBy, McpName, PermissionMode, ScriptSum};
+use blinkcode_protocol::{
+    Access, AnsweredBy, McpName, PermissionMode, ScriptSum, away, in_one_look, is_on_another_computer,
+    may_look, starting::IN_HOME,
+};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization as _;
 
@@ -20,6 +23,7 @@ use crate::{
     Made, Places, RuleSet, ShellParser,
     behind::Language,
     deeds::{self, Deed, Facts, host},
+    elsewhere::{self, Links},
     facts::{CommandFacts, Word},
     folders::{Folders, Mark, Most, Wanted, fewer},
     glob::{Pattern, ReadyPattern},
@@ -239,6 +243,8 @@ pub struct PermissionEngine {
     last: [Arc<Mutex<(Looked, RefusedFiles)>>; 2],
     /// What nobody may read of what each repository has, by the folder it begins in.
     in_git: Arc<Mutex<HashMap<PathBuf, InIndex>>>,
+    /// Which links the project has, for commands without a sandbox.
+    links: Arc<Mutex<Links>>,
     /// What commands of this session made for a while.
     made: Arc<Made>,
     /// All names of the skill that each name means.
@@ -403,6 +409,7 @@ impl PermissionEngine {
             folders: Default::default(),
             last: Default::default(),
             in_git: Default::default(),
+            links: Default::default(),
             made: Arc::default(),
             skills: Arc::default(),
         }
@@ -412,6 +419,11 @@ impl PermissionEngine {
     #[must_use]
     pub fn with_made(self, made: Arc<Made>) -> Self {
         Self { made, ..self }
+    }
+
+    /// This call runs. Where a link of the project was the question, that was the yes to it: see [`View::led_there`].
+    pub fn runs(&self, call: &Call<'_>) {
+        self.made.runs((call.mode, call.access));
     }
 
     /// A command that was allowed starts now. What it makes for a while it may delete again.
@@ -539,6 +551,11 @@ impl PermissionEngine {
                 && !part.files.iter().any(|file| file.writes)
         };
         self.judged(line, cwd).is_ok_and(|judged| !judged.is_empty() && judged.iter().all(is_harmless))
+    }
+
+    /// The places on other computers that a command names or reaches through a link, which are what a yes to it is for.
+    pub fn names_elsewhere(&self, line: &str, cwd: &Path) -> Vec<PathBuf> {
+        elsewhere::all_named_in(line, &self.judged(line, cwd).unwrap_or_default()).into_iter().collect()
     }
 
     /// Whether a part of the line can destroy a lot, such as `rm -rf`.
@@ -763,7 +780,7 @@ impl PermissionEngine {
     /// What may happen with this call. The same call can get another answer later: the mode,
     /// a rule or a link in the file system may have changed.
     pub fn decide(&self, call: &Call<'_>) -> Evaluation {
-        self.view(None).decide(call)
+        in_one_look(|| self.view(None).decide(call))
     }
 
     fn view<'e>(&'e self, extra: Option<&'e Ready>) -> View<'e> {
@@ -808,6 +825,12 @@ impl PermissionEngine {
     /// as a whole stands for all in it, also for what isn't there yet.
     pub fn unchangeable_files(&self) -> RefusedFiles {
         self.few_enough(true)
+    }
+
+    /// What rules refuse to read as a whole on other computers. Nobody has looked whether it is there.
+    pub fn refused_elsewhere(&self) -> Vec<PathBuf> {
+        let whole = self.refusing(false).filter(|pattern| matches!(pattern.rest.0.as_slice(), [] | [None]));
+        whole.filter_map(|pattern| away(&paths::path_of(&pattern.fixed.exact))).collect()
     }
 
     /// With too many of them no command would start, so some folders are closed as a whole.
@@ -859,7 +882,7 @@ impl PermissionEngine {
         places.retain(|path| {
             let spot = Spot::new(path);
             let is_free = spot.real == *path
-                && !spot.both().any(paths::is_elsewhere)
+                && !spot.both().any(is_on_another_computer)
                 && paths::guarded(&spot, &self.places).is_none()
                 && !others.iter().any(|other| other.starts_with(path) || path.starts_with(other));
             let places = &self.places;
@@ -868,7 +891,7 @@ impl PermissionEngine {
                 && !is_closed
                 && !places.in_project(path)
                 && !places.holds_everything(path)
-                && path.exists()
+                && paths::exists(path)
         });
         places
     }
@@ -1007,6 +1030,8 @@ impl PermissionEngine {
                 }
             }
         }
+        // Nobody looks for them on another computer: see [`PermissionEngine::refused_elsewhere`].
+        tops.retain(|top| !paths::is_away(top));
         // The project first, and no folder twice.
         tops.sort_by_key(|top| !self.places.in_project(top));
         let mut apart: Vec<PathBuf> = Vec::new();
@@ -1021,7 +1046,7 @@ impl PermissionEngine {
                 self.folders[usize::from(writes)].lock().unwrap_or_else(PoisonError::into_inner);
             folders.walk(&apart, MOST, &wanted)
         };
-        files.retain(|path| path.symlink_metadata().is_ok());
+        files.retain(|path| paths::is_named(path));
         Looked { named: files, found, unseen }
     }
 }
@@ -1061,6 +1086,40 @@ fn makes_files(part: &Judged) -> bool {
         None => true,
     };
     part.words.iter().filter_map(Word::literal).all(is_known)
+}
+
+/// The files that `cp` writes into this folder. `None`: nobody can tell, or it makes something else than plain files.
+fn copied_into(part: &Judged, target: &FileUse) -> Option<Vec<PathBuf>> {
+    let Where::At(folders) = &target.place else { return None };
+    let named: Vec<&FileUse> = part.files.iter().filter(|file| file.via == Via::Argument).collect();
+    let (last, sources) = named.split_last()?;
+    let options = part.words.iter().skip(1).filter(|word| word.start().starts_with('-')).count();
+    let is_copy = part.path.first().is_some_and(|name| matches!(&**name, "cp" | "gcp"));
+    // With a word that is no file here the folder can be another one.
+    let is_plain = is_copy && makes_files(part) && options + 1 + named.len() == part.words.len();
+    if !is_plain || sources.is_empty() || !std::ptr::eq(*last, target) {
+        return None;
+    }
+    let mut copies = Vec::new();
+    for folder in folders {
+        // Nobody looks at another computer before the question.
+        if !may_look(&folder.real) || !folder.real.is_dir() {
+            return None;
+        }
+        for source in sources {
+            let Where::At(spots) = &source.place else { return None };
+            for spot in spots {
+                let copy = folder.real.join(spot.written.file_name()?);
+                // Through a link it would go somewhere else.
+                let is_file = copy.symlink_metadata().map_or(true, |there| there.is_file());
+                if !is_file {
+                    return None;
+                }
+                copies.push(copy);
+            }
+        }
+    }
+    Some(copies)
 }
 
 /// How far a project is looked through for files that rules refuse.
@@ -1274,7 +1333,7 @@ impl<'e> View<'e> {
                     && !name.matches(call.tool, false) =>
             {
                 let Access::Write { paths } = call.access else { return true };
-                let is_new = |path: &PathBuf| !path.exists();
+                let is_new = |path: &PathBuf| !paths::exists(path);
                 match ready.rule.behavior {
                     Behavior::Allow => paths.iter().all(is_new),
                     Behavior::Deny | Behavior::Ask => paths.iter().any(is_new),
@@ -1657,11 +1716,8 @@ impl<'e> View<'e> {
 
     /// Places where a question is asked whatever the rules allow.
     fn guarded(self, file: &FileUse) -> Option<Finding> {
-        if self.any_spot(file, |spot| spot.both().any(paths::is_elsewhere).then_some(())).is_some() {
-            return Some(Finding::new(
-                Answer::Ask,
-                format!("it uses {}, which is on another computer", file.shown),
-            ));
+        if self.any_spot(file, |spot| spot.both().any(|path| !may_look(path)).then_some(())).is_some() {
+            return Some(is_elsewhere(&file.shown));
         }
         let named = |spot: &Spot| self.file_rule(Behavior::Allow, spot, file.writes, true);
         if file.writes {
@@ -1811,10 +1867,10 @@ impl<'e> View<'e> {
         let found = |place: &PathBuf| {
             let name = place.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             names.is_empty()
-                || place.is_dir()
+                || paths::is_dir(place)
                 || names.iter().any(|wanted| Pattern::read(wanted).matches(&name, true))
         };
-        let folders: Vec<PathBuf> = searched.into_iter().filter(|path| path.is_dir()).collect();
+        let folders: Vec<PathBuf> = searched.into_iter().filter(|path| paths::is_dir(path)).collect();
         if folders.is_empty() {
             return None;
         }
@@ -1890,8 +1946,10 @@ impl<'e> View<'e> {
         };
         let opened =
             |path: &PathBuf| self.file_rule(Behavior::Allow, &Spot::new(path), false, true).is_some();
-        let found =
-            spots.iter().filter(|spot| spot.real.is_dir()).find_map(|spot| paths::secret_in(&spot.real))?;
+        let found = spots
+            .iter()
+            .filter(|spot| paths::is_dir(&spot.real))
+            .find_map(|spot| paths::secret_in(&spot.real))?;
         if opened(&found) {
             return None;
         }
@@ -1991,16 +2049,60 @@ impl<'e> View<'e> {
             leaves.filter(|_| sandbox.works && !(is_excluded && !sandbox.may_leave && sandbox.excluded_may));
         let goes_out = leaves.is_some() || judged.iter().any(|part| self.leaves(part));
         let view = Self { leaves: leaves.is_some(), goes_out, is_excluded, ..self };
-        let finding = stricter(for_tool, view.line(call.mode, line, &judged, leaves));
+        let rest = stricter(for_tool, view.line(call.mode, line, &judged, leaves));
+        let (finding, goes_there) = view.and_there(call, line, &judged, rest);
         let hold = view.hold(call.mode, &judged);
         let can_offer = finding.level == Answer::Ask
             && !finding.destructive
+            && !goes_there
             && leaves.is_none()
             && call.mode != PermissionMode::DontAsk
             && self.extra.is_none();
         let offer = can_offer.then(|| view.offer_for_command(call.mode, line, &judged)).flatten();
         let facts = self.facts(call, &finding, Some(&judged));
         Evaluation { facts, ..self.ends(finding, Some(hold), offer) }
+    }
+
+    /// With the question whether it may go to another computer, which the person reads first. The second value: there is
+    /// such a question.
+    fn and_there(self, call: &Call<'_>, line: &str, judged: &[Judged], rest: Finding) -> (Finding, bool) {
+        let file = elsewhere::file_in(judged).map(|file| file.shown.clone());
+        let named = file.or_else(|| elsewhere::named_in(line, judged)).map(|place| is_elsewhere(&place));
+        let led = if named.is_none() && rest.level != Answer::Deny { self.led_there(call) } else { None };
+        if self.extra.is_none() {
+            self.engine.made.asks_to_go_there((call.mode, call.access), led.is_some());
+        }
+        let Some(there) = named.or(led) else { return (rest, false) };
+        let finding = match rest.level {
+            // The one about a file has the same words.
+            Answer::Ask if rest.why.contains(there.why.trim_start_matches("it ")) => rest,
+            // One yes is for both, so both have to be read. That the mode asks everybody knows.
+            Answer::Ask if !rest.by_mode => {
+                let why = format!("{}. {}", there.why, capitalized(&rest.why));
+                Finding { why, ..rest }.at_least(AnsweredBy::Person)
+            }
+            _ => stricter(Some(there), rest),
+        };
+        (finding, true)
+    }
+
+    /// Without a sandbox a command can go wherever a link in an open folder leads, whatever its words say. In the sandbox
+    /// those places are closed. The person is asked once in a session, and not any more after the yes to the folder.
+    fn led_there(self, call: &Call<'_>) -> Option<Finding> {
+        let Access::Execute { cwd, .. } = call.access else { return None };
+        let PermissionEngine { sandbox, places, made, links, .. } = self.engine;
+        let is_held = sandbox.works && !self.leaves && !self.goes_out;
+        let may_go = places.has_a_yes || self.mode == PermissionMode::Bypass || made.may_go_there();
+        // For the rule that is offered nobody looks a second time.
+        if is_held || may_go || self.extra.is_some() {
+            return None;
+        }
+        let why = format!(
+            "without a sandbox it can follow a link to another computer and send it your sign-in: {}. That is asked \
+             once in a session. Add `--trust` if you trust this folder",
+            links.lock().unwrap_or_else(PoisonError::into_inner).first(places, cwd)?
+        );
+        Some(Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person))
     }
 
     /// For the judge. Nothing in them is in the words of the agent, except the names in a command.
@@ -2092,15 +2194,22 @@ impl<'e> View<'e> {
         let more_go = self.goes_out
             && mode != PermissionMode::Bypass
             && judged.iter().any(|part| self.goes_along(part));
-        match finding.level {
+        match (finding.level, self.takes_along(judged).filter(|_| whole.is_none())) {
             _ if !more_go => finding,
             _ if mode == PermissionMode::Plan => Finding::new(Answer::Deny, PLANS_STAY_APART),
-            Answer::Fine => {
+            (_, Some(folder)) => Finding::new(Answer::Deny, format!("places in {folder} {NOT_BESIDE}")),
+            (Answer::Fine, None) => {
                 let why = "part of this command must run outside the sandbox, so the rest runs there too";
                 Finding::new(Answer::Ask, why)
             }
             _ => finding,
         }
+    }
+
+    /// The folder for which a line would take something outside that can do anything.
+    fn takes_along(self, judged: &[Judged]) -> Option<&str> {
+        let is_any = judged.iter().any(|part| part.effect == Effect::Unsure && self.goes_along(part));
+        judged.iter().find_map(|part| self.takes_too_much(part)).filter(|_| is_any)
     }
 
     /// What a yes to leave the sandbox opens, when code names it.
@@ -2168,7 +2277,28 @@ impl<'e> View<'e> {
             && (part.outside
                 || part.network && !sandbox.online
                 || self.excluded(part)
-                || self.moves_git(part))
+                || self.moves_git(part)
+                || self.takes_too_much(part).is_some())
+    }
+
+    /// The folder that the sandbox would have to open for this one as a whole, although something in it starts programs: the
+    /// home folder, one around it, or one such as `~/.config`. Whatever else the line starts could write there then, and the
+    /// question doesn't say so. In `bypass` nobody is asked, and the line stays in the sandbox.
+    fn takes_too_much(self, part: &Judged) -> Option<&str> {
+        let home = self.engine.places.home.as_deref().filter(|_| self.mode != PermissionMode::Bypass)?;
+        let holds_a_start = |folder: &Path| {
+            let holds = |below: &Path, place: &Path| place != below && place.starts_with(below);
+            let below = folder.strip_prefix(home);
+            home.starts_with(folder)
+                || below.is_ok_and(|below| IN_HOME.iter().any(|place| holds(below, Path::new(place.path))))
+        };
+        let mut written = part.files.iter().filter(|file| file.writes && !file.in_code);
+        let file = written.find(|file| {
+            let Where::At(spots) = &file.place else { return false };
+            spots.iter().any(|spot| holds_a_start(&spot.real) && !self.can_write(&spot.real))
+                && copied_into(part, file).is_none()
+        })?;
+        Some(&file.shown)
     }
 
     /// Files that say where Git finds its settings. The sandbox never opens them.
@@ -2216,12 +2346,21 @@ impl<'e> View<'e> {
         let mut closed = Vec::new();
         for file in part.files.iter().filter(|file| file.writes && !file.in_code) {
             let Where::At(spots) = &file.place else { continue };
+            if let Some(copies) = copied_into(part, file) {
+                // When the question names only the folder, what is always asked about stays closed in it.
+                let is_named = spots.iter().any(|spot| paths::guarded(spot, places) == Some(Guard::Always));
+                let is_plain =
+                    |copy: &PathBuf| paths::guarded(&Spot::new(copy), places) != Some(Guard::Always);
+                let may_open = |copy: &PathBuf| if is_plain(copy) { !self.can_write(copy) } else { is_named };
+                closed.extend(copies.into_iter().filter(may_open));
+                continue;
+            }
             let is_file = makes_files || matches!(file.via, Via::Redirect | Via::Option);
             for spot in spots {
                 let is_guarded = paths::guarded(spot, places) == Some(Guard::Always);
                 if is_guarded || !self.can_write(&spot.real) {
                     // Written like a folder, no file is put there for it.
-                    let is_open_as_it_is = is_guarded || is_file || spot.real.exists();
+                    let is_open_as_it_is = is_guarded || is_file || paths::exists(&spot.real);
                     closed.push(if is_open_as_it_is { spot.real.clone() } else { spot.real.join("") });
                 }
             }
@@ -2603,8 +2742,9 @@ impl<'e> View<'e> {
         let is_ours = |spot: &Spot| {
             places.in_temp(&spot.real)
                 && !places.is_for_commands(&spot.real)
-                && !spot.written.is_symlink()
-                && (self.engine.made.has(&spot.real, places.temps()) || is_plain && !spot.real.exists())
+                && !paths::is_link(&spot.written)
+                && (self.engine.made.has(&spot.real, places.temps())
+                    || is_plain && !paths::exists(&spot.real))
         };
         let mut targets =
             part.files.iter().filter(|file| file.writes && file.via == Via::Argument).peekable();
@@ -2633,7 +2773,13 @@ impl<'e> View<'e> {
         let file =
             files.map(|file| self.file(mode, file, None)).find(|finding| finding.level != Answer::Fine);
         match (file, rule) {
-            (Some(finding), _) => finding,
+            (Some(finding), _) => match self.takes_too_much(part).filter(|_| finding.level == Answer::Ask) {
+                Some(folder) => {
+                    let start = sentence(&finding.why);
+                    Finding { why: format!("{start} Places in {folder} {TOO_MUCH}"), ..finding }
+                }
+                None => finding,
+            },
             (None, Some(rule)) => allowed(rule),
             (None, None) if part.why == GOES_ONLINE => Finding::new(Answer::Ask, NEEDS_NETWORK),
             (None, None) => Finding::new(Answer::Ask, ONLY_OUTSIDE),
@@ -2801,6 +2947,7 @@ impl<'e> View<'e> {
                     || is_open && (self.engine.places.blocks_reading() || language.is_some() && refuses_files()));
             finding.that_stays(stays)
         };
+        let (finding, _) = Self { leaves, ..self }.and_there(call, line, &[], finding);
         let facts = self.facts(call, &finding, None);
         Evaluation { facts, ..self.ends(finding, hold, None) }
     }
@@ -2922,6 +3069,10 @@ impl<'e> View<'e> {
 const BLOCKED: &str = "which is outside the project, and your settings close that (`permissions.blockReadsOutsideWorkingDirectories`)";
 
 const LEAVES: &str = "it wants to run outside the sandbox";
+const TOO_MUCH: &str =
+    "start programs, so the sandbox doesn't open it for a command, and this one runs outside";
+const NOT_BESIDE: &str = "start programs, so what changes that folder runs outside the sandbox. Something else in this line \
+                          can't go there with it. Run them one by one";
 const NEEDS_NETWORK: &str = "this command needs the network, so it runs outside the sandbox after approval";
 const ONLY_OUTSIDE: &str = "this command only works outside the sandbox, so it needs approval";
 const UNKEPT: &str = "this command runs outside the sandbox, so blocked files and folders aren't protected";
@@ -2953,7 +3104,7 @@ fn for_file(file: &FileUse) -> Option<Offer> {
         return None;
     }
     let (tool, does) = if file.writes { ("Edit", "changing") } else { ("Read", "reading") };
-    let rest = if spot.real.is_dir() { " and everything in it" } else { "" };
+    let rest = if paths::is_dir(&spot.real) { " and everything in it" } else { "" };
     let rule = if path.starts_with('/') { format!("{tool}(/{path})") } else { format!("{tool}({path})") };
     Some(Offer { rule, covers: format!("{does} {path}{rest}") })
 }
@@ -3010,6 +3161,13 @@ fn stricter(question: Option<Finding>, rest: Finding) -> Finding {
 fn names_file(rule: &Rule, file: &FileUse) -> bool {
     matches!(&rule.covers, Covers::Command(command) if command.words.contains(&file.shown))
         || rule.text.strip_suffix(')').is_some_and(|text| !text.ends_with('*') && text.contains(&file.shown))
+}
+
+/// No rule, no hook and no model answers this: <https://code.claude.com/docs/en/permissions#network-paths>.
+fn is_elsewhere(shown: &str) -> Finding {
+    let why =
+        format!("it uses {shown}. This is on another computer, and looking there can send it your sign-in");
+    Finding::new(Answer::Ask, why).at_least(AnsweredBy::Person)
 }
 
 fn refused(rule: &Rule) -> Finding {

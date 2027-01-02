@@ -4,11 +4,13 @@
 //! happens the first time somebody asks: the first frame never waits for it.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::OnceLock,
 };
 
+use blinkcode_protocol::in_one_look;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
@@ -17,7 +19,7 @@ use crate::{
     Agent, Config, Customization, Entry, HeldBack, Hook, HookGroup, Kind as Thing, Level, McpEntry,
     MemoryScope, Origin, OutputStyle, Plugin, Problem, Severity, Skill, State, Switch,
     check::{Check, clean, distance, fields_of, is_hidden, nearest},
-    files::{self, Stamp, Unread},
+    files::{self, AWAY, Stamp, Unread},
     front,
     instructions::{holds_login, markdown_in},
     jsonc::{Kind, Node},
@@ -473,7 +475,9 @@ impl Config {
     ) -> Extensions {
         let mut found = Vec::new();
         for (index, place) in places.iter().enumerate() {
-            find(index, place, &mut found, &mut out);
+            let goes_away = !place.level.is_project() || self.trust().has_a_yes();
+            // A thousand skills lie in one folder.
+            in_one_look(|| find(index, place, goes_away, &mut found, &mut out));
         }
         read_all(&mut found);
         out.stamps.extend(found.iter().map(|found| (found.file.clone(), found.stamp)));
@@ -521,7 +525,10 @@ impl Config {
             for part in ["skills", "agents", "commands", "output-styles"] {
                 let inside = Path::new(hidden).join(part);
                 let main = project.main.join(&inside);
-                if main.is_dir() && !files::is_there(&project.root.join(&inside)) {
+                if files::away(&main).is_none()
+                    && main.is_dir()
+                    && !files::is_there(&project.root.join(&inside))
+                {
                     let message = format!(
                         "The main folder has {} and this worktree doesn't. If Git ignores it, link it here.",
                         inside.display()
@@ -685,24 +692,56 @@ impl Config {
         }
         // Also when one of the two is reached through a link, as with the dotfiles of many people.
         let mut known = HashSet::new();
+        let has_a_yes = self.trust().has_a_yes();
         places.retain(|place| {
-            let real = files::canonical(&place.folder).unwrap_or_else(|_| place.folder.clone());
+            let stays = place.level.is_project() && !has_a_yes && files::away(&place.folder).is_some();
+            let real = (!stays).then(|| files::canonical(&place.folder).ok()).flatten();
+            let real = real.unwrap_or_else(|| place.folder.clone());
             known.insert((real, place.plugin.is_some()))
         });
         places
     }
 }
 
-/// Lists the files of one place.
-fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extensions) {
+/// Lists the files of one place. What leads to another computer counts only when it `goes_away`, and is named.
+fn find(index: usize, place: &Place, goes_away: bool, found: &mut Vec<Found>, out: &mut Extensions) {
+    let problems = RefCell::new(Vec::new());
+    let leads_away = |path: &Path| {
+        let there = (!goes_away).then(|| files::away(path)).flatten();
+        if let Some(there) = &there {
+            let message = format!("It leads to another computer, {}. {AWAY}", there.display());
+            let origin = Origin { level: place.level, file: path.into(), line: 0 };
+            problems.borrow_mut().push(Problem { severity: Severity::Warning, origin, message });
+        }
+        there.is_some()
+    };
+    list(index, place, goes_away, &leads_away, found, out);
+    out.problems.append(&mut problems.into_inner());
+}
+
+fn list(
+    index: usize,
+    place: &Place,
+    goes_away: bool,
+    leads_away: &dyn Fn(&Path) -> bool,
+    found: &mut Vec<Found>,
+    out: &mut Extensions,
+) {
+    // Once for all that would be in it.
+    if leads_away(&place.folder) {
+        return;
+    }
     let mut look = |folder: PathBuf| {
+        if leads_away(&folder) {
+            return None;
+        }
         let stamp = Stamp::of(&folder);
         let there = stamp.is_some();
         out.stamps.push((folder.clone(), stamp));
         there.then_some(folder)
     };
     let mut push = |file: PathBuf, kind: Thing, name: String| {
-        if found.len() < MOST {
+        if found.len() < MOST && !leads_away(&file) {
             found.push(Found {
                 file,
                 place: index,
@@ -722,13 +761,17 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
     };
     for (folder, _) in folders("skills", Thing::Skill) {
         let Some(folder) = look(folder) else { continue };
-        if folder.join("SKILL.md").is_file() {
+        let top = folder.join("SKILL.md");
+        if leads_away(&top) {
+            continue;
+        }
+        if top.is_file() {
             // At the top of a plugin the folder is only a version of it.
             let name = match &place.plugin {
                 Some((_, plugin)) if folder == place.folder => plugin.clone(),
                 _ => folder.file_name().unwrap_or_default().to_string_lossy().into_owned(),
             };
-            push(folder.join("SKILL.md"), Thing::Skill, name);
+            push(top, Thing::Skill, name);
             continue;
         }
         let entries = std::fs::read_dir(&folder).into_iter().flatten().take(MOST).flatten();
@@ -738,6 +781,9 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
         for name in names.into_iter().filter(|name| !name.starts_with('.')) {
             let file = folder.join(&name).join("SKILL.md");
             // One stat for each folder. A folder without the file holds something else.
+            if leads_away(&folder.join(&name)) {
+                continue;
+            }
             if files::is_there(&file) {
                 push(file, Thing::Skill, name);
             }
@@ -748,7 +794,8 @@ fn find(index: usize, place: &Place, found: &mut Vec<Found>, out: &mut Extension
     {
         for (folder, given) in folders(part, kind) {
             let Some(folder) = look(folder) else { continue };
-            let files = if folder.is_file() { vec![folder.clone()] } else { markdown_in(&folder, 6) };
+            let files =
+                if folder.is_file() { vec![folder.clone()] } else { markdown_in(&folder, 6, goes_away) };
             for file in files {
                 let inside = file
                     .strip_prefix(folder.parent().filter(|_| folder == file).unwrap_or(&folder))

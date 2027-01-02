@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use self::story::Story;
 use crate::{
-    NewSession, Result, SessionWriter, Store, StoreError, meta,
+    NewSession, Result, SessionReader, SessionWriter, Store, StoreError, fsio, meta, project,
     session::{Builder, Imported},
 };
 
@@ -201,6 +201,8 @@ impl Homes {
     /// what is inside it. One agent's damaged files never hide the others.
     pub fn sessions(&self, project: Option<&Path>, limit: usize) -> Vec<ForeignSession> {
         let mut all = Vec::new();
+        let wanted = project.map(Wanted::new);
+        let project = wanted.as_ref();
         if let Some(home) = &self.claude_code {
             all.extend(claude_code::sessions(home, project, limit));
         }
@@ -221,15 +223,36 @@ impl Homes {
     /// What it was about and how it ended, without any call to a model.
     pub fn summary(&self, of: &ForeignSession) -> Result<ForeignSummary> {
         let story = read(of, self.scratch.as_deref())?;
-        let still_open = match of.agent {
+        Ok(story.summary(of, self.is_open(of)))
+    }
+
+    /// Whether the other program has it open right now. `None` when there is no telling.
+    fn is_open(&self, of: &ForeignSession) -> Option<bool> {
+        match of.agent {
             Agent::ClaudeCode => {
                 self.claude_code.as_ref().and_then(|home| claude_code::is_open(home, &of.id))
             }
             Agent::Codex => self.codex.as_ref().and_then(|home| codex::is_open(home, &of.id)),
             // One server holds all of its sessions, and says nothing about a single one.
             Agent::OpenCode => None,
-        };
-        Ok(story.summary(of, still_open))
+        }
+    }
+
+    /// Whether somebody may still be at work in it over there. Where the other program doesn't say, one that was
+    /// written to a moment ago counts as open.
+    pub fn is_being_written(&self, of: &ForeignSession) -> bool {
+        self.is_open(of).unwrap_or_else(|| fsio::now_ms().saturating_sub(of.used_at) < A_MOMENT_MS)
+    }
+}
+
+impl SessionReader {
+    /// The program this was brought in from, and with how many prompts, as long as nothing was said in it here.
+    pub fn untouched_since(&self) -> Option<(Agent, usize)> {
+        let from = self.header().imported_from.as_ref()?;
+        let agent = Agent::ALL.into_iter().find(|one| one.id() == from.agent)?;
+        let prompts = self.prompts().ok()?;
+        let is_untouched = prompts.last().is_none_or(|last| last.at < self.header().created_at);
+        is_untouched.then_some((agent, prompts.len()))
     }
 }
 
@@ -323,6 +346,8 @@ fn ends(path: &Path, start: u64, end: u64) -> Option<Vec<Value>> {
     Some(lines)
 }
 
+/// Somebody may still be at work in a file that was written to since.
+const A_MOMENT_MS: u64 = 60_000;
 /// Older sessions than this many are not looked at for a list.
 const MOST_FILES: usize = 5000;
 
@@ -346,9 +371,42 @@ fn newest(folder: &Path, depth: usize, wanted: &dyn Fn(&str) -> bool) -> Vec<(u6
     out
 }
 
+/// The folder that a list is for, in each form that another program may have written down. Windows hands a folder out as
+/// it was typed, with other capital letters or as `RUNNER~1`, and takes all of them for the same.
+struct Wanted {
+    forms: Vec<PathBuf>,
+    any_case: bool,
+}
+
+impl Wanted {
+    fn new(folder: &Path) -> Self {
+        let real = if cfg!(windows) { project::real(folder).ok() } else { None };
+        Self::of([Some(folder.to_owned()), real].into_iter().flatten(), cfg!(windows))
+    }
+
+    fn of(forms: impl IntoIterator<Item = PathBuf>, any_case: bool) -> Self {
+        let mut wanted = Self { forms: Vec::new(), any_case };
+        wanted.forms = forms.into_iter().map(|form| wanted.comparable(&form)).collect();
+        wanted
+    }
+
+    fn comparable(&self, path: &Path) -> PathBuf {
+        if !self.any_case {
+            return path.to_owned();
+        }
+        project::plain(path.to_owned()).to_string_lossy().to_lowercase().into()
+    }
+
+    /// Whether this is the folder, or one inside it.
+    fn has(&self, folder: &Path) -> bool {
+        let folder = self.comparable(folder);
+        self.forms.iter().any(|form| folder.starts_with(form))
+    }
+}
+
 /// Whether a session that ran in `cwd` belongs to a project.
-fn belongs(cwd: Option<&Path>, project: Option<&Path>) -> bool {
-    project.is_none_or(|project| cwd.is_some_and(|cwd| cwd.starts_with(project)))
+fn belongs(cwd: Option<&Path>, project: Option<&Wanted>) -> bool {
+    project.is_none_or(|wanted| cwd.is_some_and(|cwd| wanted.has(cwd)))
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> Option<&'a str> {

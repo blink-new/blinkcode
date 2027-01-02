@@ -43,6 +43,6 @@ How to read this list: [parity.md](../parity.md).
 
 | ID | What a person can do or notice | What a test must see | Tier | Sources |
 |---|---|---|---|---|
-| F-0519 | Go on with an unfinished session of Claude Code, Codex or OpenCode: a card shows task, progress, why it stopped, price and where the data goes | With a cut-off session of each, Enter sends the first request with the task, and nothing left the computer before | core | ours |
-| F-0520 | See exactly what would be sent before you take over | `v` shows the text of the first request, without keys | core | ours |
-| F-0521 | The card says when the other program still has the session open | With the other program's file still being written, the card names it, and nothing is changed there | core | ours |
+| F-0519 | Open a conversation of Claude Code, Codex or OpenCode by its id or title; a plain start is always a new chat | With one of each left behind, a plain start offers nothing and sends nothing; `--resume` with its name opens it | core | ours |
+| F-0520 | Nothing of another conversation is sent before you write something | It opens with an empty prompt and a line about its size; the first request is your first prompt, without keys | core | ours |
+| F-0521 | A conversation that the other program is writing right now is left alone | It is neither listed nor opened, the other program is named, and nothing is changed there | core | ours |

@@ -6,6 +6,7 @@ use std::{
 };
 
 use blinkcode_api::Start as _;
+use blinkcode_protocol::away;
 
 /// What the person is told afterwards.
 pub fn open(address: &str) -> String {
@@ -51,6 +52,10 @@ fn may_open(address: &str) -> bool {
     if address.contains("://") || address.starts_with('-') || address.contains(':') && !cfg!(windows) {
         return false;
     }
+    // To look there would already be to go there.
+    if away(Path::new(address)).is_some() {
+        return false;
+    }
     let Ok(here) = std::env::current_dir().and_then(|here| here.canonicalize()) else { return false };
     Path::new(address).canonicalize().is_ok_and(|path| path.is_file() && path.starts_with(here))
 }
@@ -75,6 +80,7 @@ mod tests {
             "-a Calculator",
             "https://a.b/\nrm",
             "no-such-file",
+            "/net/fileserver.invalid/share/a.txt",
         ] {
             assert!(!may_open(address), "{address}");
         }

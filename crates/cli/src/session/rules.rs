@@ -14,7 +14,7 @@ use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
     Action, Call, Evaluation, Hold, Led, Made, NotTaken, PermissionEngine, Places, RuleSet,
 };
-use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
+use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum, in_one_look};
 use blinkcode_store::SessionWriter;
 use blinkcode_tools::{HoldHelpers, PassesOver};
 use serde_json::json;
@@ -513,7 +513,14 @@ impl Permissions for Rules {
             Some(Hold::Outside) => true,
             None => false,
         };
-        let verdict = verdict(request, found, &closed(&engine, &config, walls), walls);
+        let mut closed = closed(&engine, &config, walls);
+        // Most computers have no such folder, and then a command needs no second look.
+        if let Access::Execute { command, cwd, .. } = request.access
+            && !walls::other_computers().is_empty()
+        {
+            closed.readable.extend(engine.names_elsewhere(command, cwd));
+        }
+        let verdict = verdict(request, found, &closed, walls);
         if let (Verdict::Allow { confinement, .. }, Access::Execute { command, cwd, .. }) =
             (&verdict, request.access)
         {
@@ -543,7 +550,10 @@ impl Permissions for Rules {
 
     /// Only where commands need a yes at all. What it makes there is its own from then on.
     fn begins(&self, request: &PermissionCheck<'_>) -> Option<Box<dyn FnOnce() + Send>> {
-        let (engine, walls) = self.engine_for(self.live.now());
+        let config = self.live.now();
+        let request = &PermissionCheck { mode: self.mode(request.mode, &config), ..*request };
+        let (engine, walls) = self.engine_for(config);
+        engine.runs(&call(request));
         if walls.wide().is_empty() {
             return None;
         }
@@ -738,7 +748,7 @@ fn closed(engine: &PermissionEngine, config: &Config, walls: &Walls) -> Closed {
     }
     Closed {
         read_only: [&*engine.unchangeable_files().files, read_only].concat(),
-        unreadable: [&**refused, &*shut].concat(),
+        unreadable: [&**refused, &*shut, &*engine.refused_elsewhere()].concat(),
         readable,
         changeable,
         not_open: walls.folders().iter().filter(|folder| places.closes(folder)).cloned().collect(),
@@ -761,7 +771,9 @@ pub fn kept_closed(config: &Config) -> Vec<String> {
 
 /// What nobody reads: the same places that the sandbox hides.
 fn with_private_places(config: &Config, places: Places) -> Places {
-    let places = places.with_private(private_places(config));
+    // Hundreds, nearly all in one home folder.
+    let private = private_places(config);
+    let places = in_one_look(|| places.with_private(private));
     // The same that commands may read, so that a tool doesn't refuse what `cat` shows.
     let opened = walls::readable(config);
     let places = places.with_outside(outside::of(config));
@@ -865,6 +877,22 @@ mod tests {
 
     fn is_allowed(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Allow { .. })
+    }
+
+    /// Each list of private places is a look of its own: what has become a link since is followed.
+    #[test]
+    fn a_private_folder_that_became_a_link_is_closed_where_it_leads() {
+        let desk = Desk::new(walls(), &json!({}));
+        let moved = desk.folder.path().join("project/moved");
+        let read = |desk: &Desk| desk.check("Read", &Access::Read { paths: vec![moved.join("key")] });
+        std::fs::rename(desk.folder.path().join("data"), &moved).unwrap();
+        desk.write("project/moved/key", "x");
+        assert!(is_allowed(&read(&desk)), "a file of the project");
+        std::os::unix::fs::symlink(&moved, desk.folder.path().join("data")).unwrap();
+        let walls = Both { usual: walls(), careful: walls() };
+        let (live, outputs) = (Arc::clone(&desk.live), moved.join("outputs"));
+        let rules = Rules::new(live, walls, Arc::default(), &Led::default(), &outputs, None);
+        assert!(!is_allowed(&read(&Desk { rules, ..desk })));
     }
 
     /// From the next call on, in the file where it stands, and nothing else in that file changes. One that the company

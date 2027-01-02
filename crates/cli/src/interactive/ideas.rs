@@ -7,6 +7,7 @@ use std::{
 };
 
 use blinkcode_api::holds_a_home;
+use blinkcode_tools::{stay_here, stays_here};
 use ignore::WalkBuilder;
 
 /// A large project gives what was found by then.
@@ -45,7 +46,9 @@ fn ask(file: &str) -> String {
 /// The file that was changed last, of those that Git knows and that hold code.
 fn newest(folder: &Path) -> Option<String> {
     let begun = Instant::now();
-    let walk = WalkBuilder::new(folder).build().flatten();
+    let mut walk = WalkBuilder::new(folder);
+    stay_here(&mut walk, folder);
+    let walk = walk.filter_entry(stays_here).build().flatten();
     let in_time = walk.take(MOST_FILES).take_while(|_| begun.elapsed() < PATIENCE);
     let named = in_time.filter_map(|entry| {
         let path = entry.path().strip_prefix(folder).ok()?.to_str()?.replace('\\', "/");

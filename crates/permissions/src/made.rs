@@ -9,6 +9,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use blinkcode_protocol::{Access, PermissionMode};
+
 /// So long after its start a command may still make what it names.
 const LONGEST: Duration = Duration::from_secs(60);
 
@@ -22,6 +24,10 @@ struct Known {
     begun: Vec<(PathBuf, SystemTime)>,
     /// What was there afterwards and is younger than its command.
     ours: HashMap<PathBuf, Thing>,
+    /// The calls that are a question right now because a link of the project leads to another computer, and whether one
+    /// of them got its yes. That holds for the session.
+    asked: Vec<(PermissionMode, Access)>,
+    may_go_there: bool,
 }
 
 /// One file or folder. Another one of the same name differs in this.
@@ -49,6 +55,25 @@ pub(crate) fn clock() -> SystemTime {
 impl Made {
     fn known(&self) -> MutexGuard<'_, Known> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn may_go_there(&self) -> bool {
+        self.known().may_go_there
+    }
+
+    /// Whether this call is such a question now. The same one can be none the next time, as in the sandbox.
+    pub(crate) fn asks_to_go_there(&self, call: (PermissionMode, &Access), is_asked: bool) {
+        let mut known = self.known();
+        known.asked.retain(|(mode, access)| (*mode, access) != call);
+        if is_asked {
+            known.asked.push((call.0, call.1.clone()));
+        }
+    }
+
+    /// This call runs, so a question about it got a yes.
+    pub(crate) fn runs(&self, call: (PermissionMode, &Access)) {
+        let mut known = self.known();
+        known.may_go_there |= known.asked.iter().any(|(mode, access)| (*mode, access) == call);
     }
 
     /// A command starts now that names these places to make something there.

@@ -182,12 +182,25 @@ fn shown(file: &Path, folder: &Path) -> String {
 /// What a project wrote, for a question: one short line, and nothing that moves the cursor.
 fn short(text: &str) -> String {
     const LONGEST: usize = 80;
-    let clean = text.trim().chars().map(|c| if c.is_control() || c == '`' { ' ' } else { c });
-    let mut short: String = clean.take(LONGEST).collect();
+    let mut short: String = clean(text).chars().take(LONGEST).collect();
     if text.trim().chars().count() > LONGEST {
         short.push('…');
     }
     short
+}
+
+/// The same for what the person has to find. The end of a long path tells it apart.
+pub(crate) fn short_to_its_end(text: &str) -> String {
+    const LONGEST: usize = 200;
+    let clean = clean(text);
+    match clean.chars().count().checked_sub(LONGEST) {
+        None | Some(0) => clean,
+        Some(more) => format!("…{}", clean.chars().skip(more).collect::<String>()),
+    }
+}
+
+fn clean(text: &str) -> String {
+    text.trim().chars().map(|c| if c.is_control() || c == '`' { ' ' } else { c }).collect()
 }
 
 // ---- Git

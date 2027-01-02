@@ -5,11 +5,15 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::OsStr,
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path, PathBuf, Prefix},
     sync::LazyLock,
 };
 
 use blinkcode_config::{Config, Level, Origin, is_pattern, with_tilde};
+use blinkcode_protocol::{
+    away, is_its_real_name, look, may_look, open_to_look,
+    starting::{ANYWHERE, FOLDERS_ANYWHERE},
+};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
@@ -32,6 +36,8 @@ pub struct Places {
     /// Our own settings and data. Writing there is always a question.
     pub(crate) own: Vec<PathBuf>,
     pub(crate) home: Option<PathBuf>,
+    /// The person said yes to the folder, so its links may lead a command to another computer.
+    pub(crate) has_a_yes: bool,
     /// Keys and logins. Nothing reads them, unless a rule names the file.
     pub(crate) private: Vec<PathBuf>,
     /// Folders inside those that hold no keys.
@@ -105,6 +111,8 @@ impl Places {
         self.temp = temp.into_iter().map(|folder| self.lead(folder)).collect();
         self.temp.dedup();
         self.session.push(straight(&project));
+        // The person started here, and this is their home folder. Either can be on a server.
+        std::iter::once(&project).chain(&home).for_each(|folder| open_to_look(folder));
         let project = self.lead(project);
         self.session.push(project.clone());
         self.roots.push(project);
@@ -155,11 +163,9 @@ impl Places {
         let named = |list: &[String]| -> Vec<PathBuf> {
             let places = list.iter().map(|text| (text, paths.resolve(&project.root, text)));
             // Of the others the rules know what fits.
-            places
-                .filter(|(text, path)| !is_pattern(text) || path.symlink_metadata().is_ok())
-                .map(|(_, path)| path)
-                .collect()
+            places.filter(|(text, path)| !is_pattern(text) || is_named(path)).map(|(_, path)| path).collect()
         };
+        places.has_a_yes = config.trust().has_a_yes();
         let places = places
             .with_closed(named(&sandbox.read_only), named(&sandbox.unreadable))
             .closed_by_company(of_company(config, "readOnly"), of_company(config, "unreadable"))
@@ -215,6 +221,7 @@ impl Places {
     #[must_use]
     pub fn with_folder(mut self, folder: impl Into<PathBuf>) -> Self {
         let folder = folder.into();
+        open_to_look(&folder);
         if let Some(real) = self.lead_safely(folder.clone()) {
             self.session.extend([straight(&folder), real.clone()]);
             self.roots.push(real);
@@ -396,7 +403,7 @@ impl Places {
         let closed = self.shut_by_company.iter().filter(|place| place.starts_with(folder));
         closed
             .filter(|place| self.closed_by_company_with(place, false).is_some())
-            .find(|place| place.exists())
+            .find(|place| is_away(place) || place.exists())
             .map(PathBuf::as_path)
     }
 
@@ -498,7 +505,7 @@ impl Places {
         let all = [&*self.session, &*self.readable, &*self.legible, needed].concat().into_iter();
         let mut inside: Vec<PathBuf> = all
             .filter(|path| shut.iter().any(|place| path.starts_with(place)) && !self.is_shut(path))
-            .filter(|path| !self.is_private_to_read(path) && !self.is_blocked(path) && path.exists())
+            .filter(|path| !self.is_private_to_read(path) && !self.is_blocked(path) && exists(path))
             .collect();
         inside.sort();
         inside.dedup();
@@ -527,7 +534,7 @@ impl Places {
         let closed = self.private.iter().chain(&self.shut).chain(around);
         let closed = closed.filter(|place| place.starts_with(folder));
         let is_closed = |place: &&PathBuf| self.is_private_to_read(place) || self.is_blocked(place);
-        closed.filter(is_closed).find(|place| place.exists()).map(PathBuf::as_path)
+        closed.filter(is_closed).find(|place| is_away(place) || place.exists()).map(PathBuf::as_path)
     }
 
     /// Whether the person opened exactly this file for reading, and not only a folder around it. `real` is
@@ -644,7 +651,7 @@ fn beside_bin(bin: &Path, closed: &[PathBuf]) -> Vec<PathBuf> {
         return Vec::new();
     }
     let beside = ["lib", "libexec", "share"].map(|name| around.join(name));
-    beside.into_iter().filter(|folder| folder.is_dir() && real(folder) == *folder).collect()
+    beside.into_iter().filter(|folder| is_dir(folder) && real(folder) == *folder).collect()
 }
 
 /// The toolchains in a home folder, and the sources that package managers keep there.
@@ -830,6 +837,9 @@ pub(crate) fn has_a_link_through_proc(path: &Path) -> bool {
     for _ in 0..400 {
         let Some(part) = rest.pop() else { return false };
         let next = straight(&at.join(part));
+        if !may_look(&next) {
+            return false;
+        }
         match fs::read_link(&next) {
             Ok(target) => {
                 if through_proc(&at.join(&target)).is_none() {
@@ -871,10 +881,15 @@ pub(crate) fn straight(path: &Path) -> PathBuf {
 
 /// Where a path leads in the end, whether the file is there yet or not.
 pub(crate) fn real(path: &Path) -> PathBuf {
-    let mut path = plain(path.to_path_buf());
-    // Looking there sends the person's sign-in to that computer, before anybody was asked.
-    if cfg!(windows) && is_elsewhere(&path) {
-        return straight(&path);
+    let path = plain(path.to_path_buf());
+    if is_its_real_name(&path) { path } else { followed(path) }
+}
+
+/// The same the long way, name by name.
+fn followed(mut path: PathBuf) -> PathBuf {
+    // Nobody was asked yet, and to look at another computer is to go there.
+    if let Some(away) = away(&path) {
+        return straight(&away);
     }
     'links: for _ in 0..40 {
         if let Ok(real) = fs::canonicalize(&path) {
@@ -898,6 +913,43 @@ pub(crate) fn real(path: &Path) -> PathBuf {
         return plain(straight(&path));
     }
     plain(straight(&path))
+}
+
+/// What stands at a path that somebody else named. Nothing, where it leads to another computer: nobody was asked yet.
+pub(crate) fn about(path: &Path) -> Option<fs::Metadata> {
+    look(path)?.ok()
+}
+
+/// Whether a path leads to another computer, where nobody may look yet.
+pub(crate) fn is_away(path: &Path) -> bool {
+    away(path).is_some()
+}
+
+/// Whether something has just this name, and be it a link that leads nowhere.
+pub(crate) fn is_named(path: &Path) -> bool {
+    !is_away(path) && path.symlink_metadata().is_ok()
+}
+
+pub(crate) fn exists(path: &Path) -> bool {
+    about(path).is_some()
+}
+
+pub(crate) fn is_file(path: &Path) -> bool {
+    about(path).is_some_and(|about| about.is_file())
+}
+
+pub(crate) fn is_dir(path: &Path) -> bool {
+    about(path).is_some_and(|about| about.is_dir())
+}
+
+/// Whether the last name of a path is a link, under the same condition.
+pub(crate) fn is_link(path: &Path) -> bool {
+    path.parent().is_some_and(exists) && path.is_symlink()
+}
+
+/// What is in a folder, under the same condition.
+pub(crate) fn entries(folder: &Path) -> Option<fs::ReadDir> {
+    about(folder).and_then(|_| fs::read_dir(folder).ok())
 }
 
 /// Where a path leads, unless it goes through a link in a place where something can change it.
@@ -948,14 +1000,22 @@ pub(crate) fn without_long_form(text: &str) -> Option<&str> {
 
 /// The names of a path, for comparing with a pattern. The drive of Windows is a name too.
 pub(crate) fn names(path: &Path) -> Vec<String> {
-    path.components()
-        .filter_map(|part| match part {
-            Component::Normal(name) => Some(name.to_string_lossy().nfc().collect()),
-            Component::Prefix(prefix) => Some(prefix.as_os_str().to_string_lossy().to_lowercase()),
-            Component::ParentDir => Some("..".to_owned()),
-            Component::CurDir | Component::RootDir => None,
-        })
-        .collect()
+    let mut names = Vec::new();
+    for part in path.components() {
+        match part {
+            Component::Normal(name) => names.push(name.to_string_lossy().nfc().collect()),
+            Component::Prefix(prefix) => match prefix.kind() {
+                // A rule names a share as `//server/share/**`.
+                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                    names.extend([server, share].map(|name| name.to_string_lossy().to_lowercase()));
+                }
+                _ => names.push(prefix.as_os_str().to_string_lossy().to_lowercase()),
+            },
+            Component::ParentDir => names.push("..".to_owned()),
+            Component::CurDir | Component::RootDir => {}
+        }
+    }
+    names
 }
 
 /// The path that these names make from the top of the disk.
@@ -986,70 +1046,6 @@ fn careless_names(path: &Path) -> Vec<String> {
         })
         .collect()
 }
-
-/// Folders and files that decide what runs or what is allowed.
-const PROTECTED: [&str; 60] = [
-    ".git",
-    ".blinkcode",
-    ".claude",
-    ".claude.json",
-    ".agents",
-    ".codex",
-    ".cursor",
-    ".gemini",
-    ".opencode",
-    ".vscode",
-    ".idea",
-    ".zed",
-    ".husky",
-    ".mcp.json",
-    ".gitconfig",
-    ".gitmodules",
-    ".gitattributes",
-    ".bashrc",
-    ".bash_profile",
-    ".bash_login",
-    ".bash_logout",
-    ".bash_aliases",
-    ".profile",
-    ".zshrc",
-    ".zshenv",
-    ".zprofile",
-    ".zlogin",
-    ".zlogout",
-    ".kshrc",
-    ".cshrc",
-    ".tcshrc",
-    ".login",
-    ".inputrc",
-    ".envrc",
-    ".cargo",
-    "rust-toolchain",
-    "rust-toolchain.toml",
-    ".npmrc",
-    ".yarnrc",
-    ".yarnrc.yml",
-    ".yarn",
-    ".pnpmfile.cjs",
-    ".mvn",
-    ".ripgreprc",
-    ".tool-versions",
-    ".mise.toml",
-    "mise.toml",
-    ".python-version",
-    ".ruby-version",
-    ".node-version",
-    "global.json",
-    ".ssh",
-    ".gnupg",
-    ".aws",
-    ".kube",
-    ".netrc",
-    "launchagents",
-    "launchdaemons",
-    "autostart",
-    "authorized_keys",
-];
 
 /// What the agent is told to do. A rule that names the file can allow changing it.
 const INSTRUCTIONS: [&str; 6] =
@@ -1091,7 +1087,7 @@ pub(crate) fn guarded(spot: &Spot, places: &Places) -> Option<Guard> {
 }
 
 fn is_protected(name: &str) -> bool {
-    PROTECTED.contains(&name)
+    ANYWHERE.contains(&name)
 }
 
 /// `x.git/config`: a repository without a `.git` around its files.
@@ -1100,16 +1096,12 @@ fn is_in_bare_repository(path: &Path) -> bool {
         folder
             .ancestors()
             .take(3)
-            .any(|folder| folder.join("HEAD").is_file() && folder.join("objects").is_dir())
+            .any(|folder| is_file(&folder.join("HEAD")) && is_dir(&folder.join("objects")))
     })
 }
 
 fn starts_programs(names: &[String]) -> bool {
-    let holds = |parts: &[&str]| names.windows(parts.len()).any(|window| window == parts);
-    holds(&[".config", "fish"])
-        || holds(&[".config", "systemd"])
-        || holds(&[".config", "git"])
-        || holds(&["etc", "cron.d"])
+    FOLDERS_ANYWHERE.iter().any(|parts| names.windows(parts.len()).any(|window| window == parts))
 }
 
 /// Files that hold keys and logins, for a question even inside the project.
@@ -1175,13 +1167,13 @@ pub(crate) fn moves_git(path: &Path) -> bool {
     let last = names.last().map(String::as_str);
     matches!(last, Some("commondir" | "config.worktree" | "gitdir"))
         && names.iter().any(|name| name.ends_with(".git"))
-        || last == Some(".git") && !path.is_dir()
+        || last == Some(".git") && !is_dir(path)
 }
 
 /// A file with keys that stands in this folder, when it is one.
 pub(crate) fn secret_in(folder: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(folder).ok()?;
-    entries.flatten().map(|entry| entry.path()).find(|path| is_secret(path) && path.is_file())
+    let entries = entries(folder)?;
+    entries.flatten().map(|entry| entry.path()).find(|path| is_secret(path) && is_file(path))
 }
 
 /// Whether a pattern for names can stand for a file with keys.
@@ -1204,16 +1196,6 @@ pub(crate) fn may_name_a_secret(pattern: &Pattern) -> bool {
         "sudoers",
     ];
     SOME.iter().any(|name| pattern.matches(name, true))
-}
-
-/// A path that leads to another computer: `\\host\share`, `//host/share`, `/net/host`.
-pub(crate) fn is_elsewhere(path: &Path) -> bool {
-    let text = path.to_string_lossy();
-    text.starts_with(r"\\")
-        || cfg!(windows) && text.starts_with("//")
-        || matches!(path.components().nth(1), Some(Component::Normal(name)) if name == "net" || name == "afs")
-            && path.has_root()
-            && path.components().count() > 2
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1270,7 +1252,7 @@ fn device_of_windows(text: &str) -> Option<Device> {
 
 /// The folder of the repository around this one.
 pub(crate) fn repository(folder: &Path) -> Option<PathBuf> {
-    folder.ancestors().find(|folder| folder.join(".git").exists()).map(Path::to_path_buf)
+    folder.ancestors().find(|folder| exists(&folder.join(".git"))).map(Path::to_path_buf)
 }
 
 /// What Git finds in a folder.
@@ -1301,12 +1283,13 @@ pub(crate) fn holds_bare_repository(folder: &Path) -> bool {
 /// that is no repository, so an empty one hides nothing.
 pub(crate) fn git_folder(folder: &Path) -> Repository {
     let git = folder.join(".git");
+    let Some(about) = look(&git) else { return Repository::Unclear };
     let is_one = |git: PathBuf| match is_repository(&git) {
         Some(true) => Repository::At(git),
         Some(false) => Repository::None,
         None => Repository::Unclear,
     };
-    match fs::metadata(&git) {
+    match about {
         Err(error) if is_missing(&error) => Repository::None,
         Ok(about) if about.is_dir() => is_one(git),
         Ok(about) if about.is_file() => {
@@ -1383,7 +1366,8 @@ impl Text {
 pub(crate) fn small_text(file: &Path) -> Text {
     /// More than any settings file has.
     const LARGEST: u64 = 1 << 20;
-    match fs::metadata(file) {
+    let Some(about) = look(file) else { return Text::Unreadable };
+    match about {
         Err(error) if is_missing(&error) => Text::Missing,
         // Reading a pipe would wait for ever.
         Ok(about) if about.is_file() && about.len() <= LARGEST => {
@@ -1414,7 +1398,7 @@ pub(crate) fn expand(folder: &Path, parts: &[Vec<Token>], absolute: bool) -> Opt
             let mut at = 0;
             while let Some(path) = found.get(at).cloned() {
                 at += 1;
-                let Ok(entries) = fs::read_dir(folder.join(&path)) else { continue };
+                let Some(entries) = entries(&folder.join(&path)) else { continue };
                 for entry in entries.flatten() {
                     seen += 1;
                     if seen > MOST {
@@ -1435,7 +1419,7 @@ pub(crate) fn expand(folder: &Path, parts: &[Vec<Token>], absolute: bool) -> Opt
             && Pattern(part[..1].to_vec()).matches(".", false);
         let mut next = Vec::new();
         for path in &found {
-            let Ok(entries) = fs::read_dir(folder.join(path)) else { continue };
+            let Some(entries) = entries(&folder.join(path)) else { continue };
             for entry in entries.flatten() {
                 seen += 1;
                 if seen > MOST {
@@ -1470,6 +1454,36 @@ mod tests {
 
     fn places() -> Places {
         Places { roots: vec!["/work/app".into()], home: Some("/home/me".into()), ..Places::default() }
+    }
+
+    /// The short way, for a path without a link on it, says just what the long one does.
+    #[cfg(unix)]
+    #[test]
+    fn a_path_leads_to_the_same_place_by_the_short_way_and_the_long_one() {
+        use std::os::unix::fs::symlink;
+        let folder = tempfile::tempdir().unwrap();
+        let top = folder.path().canonicalize().unwrap();
+        fs::create_dir_all(top.join("real/inside")).unwrap();
+        fs::write(top.join("real/file"), "x").unwrap();
+        symlink("real", top.join("linked")).unwrap();
+        symlink("nowhere/else", top.join("broken")).unwrap();
+        for (path, leads_to) in [
+            ("real/file", "real/file"),
+            ("real/new", "real/new"),
+            ("real/new/with/more", "real/new/with/more"),
+            ("real/file/below", "real/file/below"),
+            ("linked/file", "real/file"),
+            ("linked/new/more", "real/new/more"),
+            ("broken", "nowhere/else"),
+            ("broken/more", "nowhere/else/more"),
+            ("real/new/../file", "real/file"),
+            ("real/./new", "real/new"),
+            ("real//new/", "real/new"),
+        ] {
+            let whole = top.join(path);
+            assert_eq!(real(&whole), followed(whole), "{path}");
+            assert_eq!(real(&top.join(path)), top.join(leads_to), "{path}");
+        }
     }
 
     /// SAFE-039 SAFE-040: a different spelling of a protected name is the same name.
@@ -1629,7 +1643,7 @@ mod tests {
         assert_eq!(device_of_windows(r"\\.\pipe\x"), Some(Device::Other));
         for share in [r"\\?\UNC\server\share\x", r"\\server\share"] {
             assert_eq!(device_of_windows(share), None);
-            assert!(is_elsewhere(Path::new(share)));
+            assert!(blinkcode_protocol::is_on_another_computer(Path::new(share)));
         }
     }
 

@@ -6,13 +6,15 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use blinkcode_account::Wanted;
 use blinkcode_api::ModelError;
 use blinkcode_config::Config;
 use blinkcode_models::{Endpoint, ModelInfo};
+use blinkcode_net::Net;
 use tokio::task::JoinSet;
 
-use super::{BLINK, Notes, connect, other_provider};
-use crate::{exit::Exit, headless::args::RunArgs};
+use super::{BLINK, Notes, connect_for, other_provider};
+use crate::{blink_key, exit::Exit, headless::args::RunArgs};
 
 /// A server on this computer answers at once.
 const LOCAL_PATIENCE: Duration = Duration::from_secs(1);
@@ -48,14 +50,15 @@ pub async fn offered(cli: &RunArgs, config: &Config, mut tell: impl FnMut(SoFar<
     let mut names: BTreeSet<String> = own.chain(known).collect();
     names.remove(BLINK);
     let (cli, config) = (Arc::new(cli.clone()), Arc::new(config.clone()));
+    let net = Net::new(blinkcode_net::Settings::from_env());
     let is_allowed = |name: &String| config.policy().provider(name).is_ok();
     let names: Vec<String> = std::iter::once(BLINK.to_owned()).chain(names).filter(is_allowed).collect();
     let mut answers: Vec<Option<Offered>> = names.iter().map(|_| None).collect();
     let mut waits_for_blink = names.first().is_some_and(|name| name == BLINK);
     let mut asked = JoinSet::new();
     for (at, name) in names.into_iter().enumerate() {
-        let (cli, config) = (Arc::clone(&cli), Arc::clone(&config));
-        asked.spawn(async move { (at, name == BLINK, of(&cli, &config, name).await) });
+        let (cli, config, net) = (Arc::clone(&cli), Arc::clone(&config), net.clone());
+        asked.spawn(async move { (at, name == BLINK, of(&net, &cli, &config, name).await) });
     }
     while let Some(answer) = asked.join_next().await {
         let Ok((at, is_blink, answer)) = answer else { continue };
@@ -78,12 +81,16 @@ fn at<'a>(config: &Config, provider: &str, name: &'a str) -> Option<&'a str> {
     }
 }
 
-async fn of(cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
+async fn of(net: &Net, cli: &RunArgs, config: &Config, provider: String) -> Option<Offered> {
+    // The words for somebody who isn't signed in are for a session, and take a look at all other keys.
+    if provider == BLINK && blink_key::is_signed_out(config, cli.profile.as_deref()) {
+        return None;
+    }
     let own = config.settings().providers.get(&provider);
     let prefix = if provider == BLINK { String::new() } else { format!("{provider}:") };
     // What is said about a key is for a session, not for a list.
     let notes = Notes::new(true);
-    let client = match connect(cli, config, &prefix, &notes).await {
+    let client = match connect_for(Wanted::ForList, net, cli, config, &prefix, &notes).await {
         Ok(connected) => connected.client,
         Err(failure) if failure.exit == Exit::SignIn => return None,
         Err(failure) => {

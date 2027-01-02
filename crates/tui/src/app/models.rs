@@ -60,6 +60,12 @@ impl App {
         self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument) && is("model", self.command_name())
     }
 
+    /// A list is open that shows the models or what one of them can do.
+    pub(crate) fn needs_models(&self) -> bool {
+        let is_argument = self.menu.as_ref().is_some_and(|menu| menu.kind == Kind::Argument);
+        is_argument && ["model", "effort"].iter().any(|name| is(name, self.command_name()))
+    }
+
     /// The one in use has changed, and it stands first in the list.
     pub(super) fn models_again(&mut self) {
         if self.is_choosing_model() {

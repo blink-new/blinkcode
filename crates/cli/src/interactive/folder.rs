@@ -16,10 +16,11 @@ use blinkcode_protocol::{Effort, ErrorKind};
 /// Read from its file: no program is started before the first frame.
 pub use blinkcode_store::branch;
 use blinkcode_store::{ListQuery, SearchQuery, SessionSummary, Store, open_output};
+use blinkcode_tools::{stay_here, stays_here};
 use blinkcode_tui::{
-    AllOutput, Choice, End, HeldBack, Help, HookRow, Host, Model, MoreServers, OtherServer, Others, Price,
-    RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, Sessions, SignedIn, Since,
-    ThemeFile, Trusted, is_usual_file,
+    AllOutput, Choice, End, HeldBack, Help, HookRow, Host, LookedAt, Looks, Model, MoreServers, OtherServer,
+    Others, Price, RuleOrder, RuleRow, RuleTrouble, ServerOrder, SessionReply, SessionWish, Sessions,
+    SignedIn, Since, ThemeFile, Trusted, is_usual_file,
     settings::{Configured, Kept},
     usage::{Known, News},
 };
@@ -36,7 +37,7 @@ use super::{
 use crate::{
     debug_log,
     headless::args::RunArgs,
-    import, models, out, presence,
+    import, models, out, presence, provider_key,
     session::{
         BLINK, may_be_shown,
         offered::{Offered, SoFar, offered},
@@ -118,6 +119,10 @@ impl Host for Folder {
         presence::TERMINAL.set(is_front);
     }
 
+    fn comes_back(&self) {
+        presence::TERMINAL.is_used_again();
+    }
+
     /// What the ignore files hide stays hidden unless the settings say otherwise, and `.git` always. The screen
     /// decides about other dotfiles.
     fn files(&self, found: &mut dyn FnMut(Vec<String>) -> bool) -> Vec<String> {
@@ -136,16 +141,17 @@ impl Host for Folder {
         let began = Instant::now();
         let settings = look::load(&self.path).ok();
         let hides = settings.is_none_or(|all| all.settings().screen.respect_gitignore != Some(false));
-        let walk = WalkBuilder::new(&self.path)
-            .hidden(false)
+        let mut walk = WalkBuilder::new(&self.path);
+        walk.hidden(false)
             .require_git(false)
             .ignore(hides)
             .git_ignore(hides)
             .git_exclude(hides)
             .git_global(hides)
             .parents(hides)
-            .filter_entry(|entry| entry.file_name() != ".git")
-            .build();
+            .filter_entry(|entry| entry.file_name() != ".git" && stays_here(entry));
+        stay_here(&mut walk, &self.path);
+        let walk = walk.build();
         // A folder that can't be read has no files to offer.
         for entry in walk.flatten().take_while(|_| began.elapsed() < LONGEST_WALK) {
             let Ok(path) = entry.path().strip_prefix(&self.path) else { continue };
@@ -418,7 +424,7 @@ impl Host for Folder {
 
     /// First those of Blink as this program knows them, at once. Then those of every provider that
     /// is set up, asked now: Blink's first, and each other one's together.
-    fn models(&self, show: &mut dyn FnMut(Vec<Choice>, bool)) {
+    fn models(&self, looks: &Looks, show: &mut dyn FnMut(Vec<Choice>, bool)) {
         let cache = Paths::from_env().ok().map(|paths| paths.data.join("cache"));
         let read = || Catalog::new(&Endpoint::blink().id, cache.clone());
         let config = look::load(&self.path).ok();
@@ -438,13 +444,16 @@ impl Host for Folder {
         // Nobody waits for the sessions to be looked through.
         show(chosen(wanted, known(&catalog, &marks)), true);
         marks.used = used_lately();
-        let mut pause = FIRST_PAUSE;
+        let (mut pause, mut is_first) = (FIRST_PAUSE, true);
         loop {
             let mut ask = || {
                 let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
+                // Keys may have come and gone in other windows. The names are asked for once more, and no key twice.
+                if !is_first {
+                    runtime.block_on(provider_key::look_again());
+                }
                 let mut tell = |so_far: SoFar<'_>| {
                     // Later there is the list of the round before, and nothing goes away from it meanwhile.
-                    let is_first = pause == FIRST_PAUSE;
                     if is_first && so_far.offered.iter().any(|one| !one.models.is_empty()) {
                         let mut list =
                             if so_far.waits_for_blink { known(&catalog, &marks) } else { Vec::new() };
@@ -464,11 +473,25 @@ impl Host for Folder {
             let list = if has_models { of_all(&all, &marks) } else { known(&catalog, &marks) };
             show(chosen(wanted, list), false);
             // On a bad line the one of the account still comes, from here or through the session that fetches it.
-            if (has_models && !has_failed) || catalog.age().is_some() || pause > LAST_PAUSE {
-                return;
+            let is_whole = (has_models && !has_failed) || catalog.age().is_some();
+            let asked = Instant::now();
+            loop {
+                match looks.wait((!is_whole).then_some(pause)) {
+                    LookedAt::Over => return,
+                    LookedAt::Opened if is_whole && asked.elapsed() < FRESH => {}
+                    LookedAt::Opened => {
+                        pause = FIRST_PAUSE;
+                        break;
+                    }
+                    LookedAt::StillOpen => {
+                        pause = (pause * 2).min(LAST_PAUSE);
+                        break;
+                    }
+                }
             }
-            std::thread::sleep(pause);
-            pause *= 2;
+            is_first = false;
+            // It may be hours later.
+            marks.used = used_lately();
             catalog = read();
         }
     }
@@ -600,10 +623,12 @@ fn of_another(models: &[(String, ModelInfo)], place: &Place<'_>, marks: &Marks) 
     models.iter().map(marked).collect()
 }
 
-/// When the first list of the account didn't come at once, somebody asks again after this long, and then after
-/// twice as long each time. Each session on the screen does so for itself.
+/// Somebody has the list open and it isn't whole: it is asked for again after this long, and then after twice as long
+/// each time. Never while nobody looks.
 const FIRST_PAUSE: Duration = Duration::from_secs(2);
 const LAST_PAUSE: Duration = Duration::from_secs(60);
+/// Who opens the list again so soon gets the same one. A program may have to print a key for a new one.
+const FRESH: Duration = Duration::from_secs(60);
 
 /// The name that somebody gave this session.
 pub fn given_name(id: &str) -> Option<String> {

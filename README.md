@@ -133,7 +133,7 @@ Let it use GitHub, Figma, Playwright, Sentry and any other tool that has an MCP 
 
 ## Coming from Claude Code, Codex or OpenCode?
 
-Run `blinkcode` in the same folder. It finds your MCP servers and settings, and you choose what to bring. If a session there stopped halfway, it can continue it. Your old setup stays as it is.
+Run `blinkcode` in the same folder. It finds your MCP servers and settings, and you choose what to bring. `blinkcode --resume` opens a conversation from there by its title. Your old setup stays as it is.
 
 ## For teams
 

@@ -11,6 +11,8 @@ use std::{
     sync::Arc,
 };
 
+use blinkcode_protocol::may_look;
+
 use crate::{
     Places,
     behind::{self, Language},
@@ -298,7 +300,7 @@ fn follow_new_links(all: &mut [Judged]) {
         let mut new = Vec::new();
         for cwd in part.cwds.0.iter().flatten() {
             let place = cwd.join(made.place.unwrap_or("."));
-            let is_folder = made.is_folder || made.files.len() > 1 || place.is_dir();
+            let is_folder = made.is_folder || made.files.len() > 1 || paths::is_dir(&place);
             for file in &made.files {
                 let name = Path::new(file).file_name().unwrap_or_default();
                 let link = paths::straight(&if is_folder { place.join(name) } else { place.clone() });
@@ -992,7 +994,7 @@ impl Judge<'_> {
                 let at = |cwd: &PathBuf| {
                     let all = named.iter().filter_map(Word::literal).map(|name| cwd.join(name));
                     // Without `--` a word can be a branch, too.
-                    all.filter(|path| behind.is_some() || path.exists())
+                    all.filter(|path| behind.is_some() || paths::exists(path))
                         .map(|path| paths::real(&path))
                         .collect::<Vec<_>>()
                 };
@@ -2252,8 +2254,7 @@ impl Judge<'_> {
         let code = code.unwrap_or(judged.words.len());
         for name in code::files_with_keys(&judged.words[code..], inputs) {
             // `event.key` is mostly no file. When there is one, it is.
-            let is_there =
-                || judged.cwds.0.iter().flatten().any(|cwd| fs::symlink_metadata(cwd.join(&name)).is_ok());
+            let is_there = || judged.cwds.0.iter().flatten().any(|cwd| paths::exists(&cwd.join(&name)));
             if name.contains('/') || !name.ends_with(".key") || is_there() {
                 let named = self.file(&Word::text(&*name), &judged.cwds, false, Via::Perhaps);
                 let closed = self.closed_at_home(&name);
@@ -2263,6 +2264,13 @@ impl Judge<'_> {
                 }));
             }
         }
+        // A program is a file, too, and mostly nobody asks where it lies.
+        let program = judged.words.first().cloned().unwrap_or_default();
+        let lies_away = |file: &FileUse| matches!(&file.place, Where::At(spots) if !spots.iter().all(|spot| may_look(&spot.real)));
+        let files = self.file(&program, &judged.cwds, false, Via::Perhaps);
+        judged
+            .files
+            .extend(files.into_iter().filter(|_| program.start().contains(['/', '\\'])).filter(lies_away));
         for (at, word) in judged.words.clone().iter().enumerate().skip(1) {
             let value = match word.start().split_once('=') {
                 Some((name, _)) => word.after(name.len() + 1),
@@ -2458,9 +2466,11 @@ impl Judge<'_> {
             .or_insert_with_key(|folder| paths::real(folder))
             .clone();
         let there = folder.join(name);
-        let real = match fs::symlink_metadata(&there) {
-            Ok(about) if !about.is_symlink() => there,
-            _ => paths::real(path),
+        let real = match may_look(&there).then(|| fs::symlink_metadata(&there)) {
+            // Nobody was asked yet whether we go to that computer.
+            None => there,
+            Some(Ok(about)) if !about.is_symlink() => there,
+            Some(_) => paths::real(path),
         };
         // A link can lead there too. Only Linux has such places.
         let is_veiled = cfg!(target_os = "linux") && real != written && paths::has_a_link_through_proc(path);
@@ -2986,7 +2996,7 @@ impl Judge<'_> {
                 let has = |cwd: &PathBuf, program: &str| {
                     cwd.ancestors()
                         .take_while(|folder| self.places.in_project(&paths::real(folder)))
-                        .any(|folder| folder.join("node_modules/.bin").join(program).exists())
+                        .any(|folder| paths::exists(&folder.join("node_modules/.bin").join(program)))
                 };
                 matches!((program, &cwds.0), (Some(program), Some(cwds))
                     if !cwds.is_empty() && cwds.iter().all(|cwd| has(cwd, program)))
@@ -3578,7 +3588,8 @@ pub(crate) fn shown_word(word: &Word) -> String {
     if plain { shown } else { format!("'{}'", shown.replace('\'', r"'\''")) }
 }
 
-fn tokens(word: &Word) -> Vec<Vec<Token>> {
+/// The names of a path, as the shell looks for them. Without the empty ones and `.`.
+pub(crate) fn tokens(word: &Word) -> Vec<Vec<Token>> {
     let mut names = vec![Vec::new()];
     for part in &word.parts {
         let token = match part {

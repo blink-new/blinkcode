@@ -14,7 +14,7 @@ use agent_client_protocol_schema::v1::{
 };
 use blinkcode_protocol::{
     Access, Command, Decision, ErrorKind, Event, EventBody, Message, Part, PermissionMode, PlanAnswer, Role,
-    RuleScope, TodoStatus, ToolCall, ToolContent, ToolResult, TurnOutcome,
+    RuleScope, TodoStatus, ToolCall, ToolContent, ToolResult, TurnOutcome, away,
 };
 use serde_json::Value;
 
@@ -400,7 +400,9 @@ impl Work {
     fn compare(&self, call: &ToolCall) -> Option<Diff> {
         let input: Value = serde_json::from_str(&call.arguments).ok()?;
         let path = self.cwd.join(input["file_path"].as_str()?);
-        let small = std::fs::metadata(&path).is_ok_and(|file| file.len() <= WHOLE_FILE);
+        // Whether we go to another computer is what is being asked.
+        let is_here = away(&path).is_none();
+        let small = is_here && std::fs::metadata(&path).is_ok_and(|file| file.len() <= WHOLE_FILE);
         let now = small.then(|| std::fs::read_to_string(&path).ok()).flatten();
         match call.name.as_str() {
             "Write" => Some(Diff::new(path, input["content"].as_str()?).old_text(now)),

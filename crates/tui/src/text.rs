@@ -3,7 +3,11 @@
 //! Everything that comes from a model, a tool or a file passes through [`prose`], [`exact`]
 //! or [`output`] before it is laid out, so no control code can reach the terminal.
 
-use std::borrow::Cow;
+// A mistake here would end the program with each answer that has it, and each time the session is opened again. So no
+// place in a text is taken without asking: [`part`] has nothing where there is none.
+#![deny(clippy::indexing_slicing, clippy::string_slice)]
+
+use std::{borrow::Cow, slice::SliceIndex};
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -24,6 +28,12 @@ pub fn cells(text: &str) -> Cells<'_> {
     Cells { text, at: 0 }
 }
 
+/// A part of a text, by its bytes. Where the places don't fit there is nothing: that costs a few letters on the screen,
+/// and not the program.
+pub fn part(text: &str, range: impl SliceIndex<str, Output = str>) -> &str {
+    text.get(range).unwrap_or_default()
+}
+
 pub struct Cells<'a> {
     text: &'a str,
     at: usize,
@@ -36,11 +46,11 @@ impl<'a> Iterator for Cells<'a> {
         let bytes = self.text.as_bytes();
         let first = *bytes.get(self.at)?;
         if first.is_ascii() && bytes.get(self.at + 1).is_none_or(u8::is_ascii) {
-            let cluster = &self.text[self.at..=self.at];
+            let cluster = part(self.text, self.at..=self.at);
             self.at += 1;
             return Some((cluster, usize::from((0x20..0x7f).contains(&first))));
         }
-        let cluster = self.text[self.at..].graphemes(true).next()?;
+        let cluster = part(self.text, self.at..).graphemes(true).next()?;
         self.at += cluster.len();
         Some((cluster, cluster_width(cluster)))
     }
@@ -55,12 +65,12 @@ pub fn shorten_cluster(cluster: &str) -> &str {
     while !cluster.is_char_boundary(end) {
         end -= 1;
     }
-    &cluster[..end]
+    part(cluster, ..end)
 }
 
 fn cluster_width(cluster: &str) -> usize {
-    if cluster.len() == 1 {
-        return usize::from((0x20..0x7f).contains(&cluster.as_bytes()[0]));
+    if let [byte] = cluster.as_bytes() {
+        return usize::from((0x20..0x7f).contains(byte));
     }
     shorten_cluster(cluster).width().clamp(1, 4)
 }
@@ -93,7 +103,11 @@ pub fn shorten(text: &str, max: usize) -> Cow<'_, str> {
     for (cluster, width) in cells(text) {
         column += advance(cluster, width, column);
         if column > max {
-            return if max == 0 { Cow::Borrowed("") } else { Cow::Owned(format!("{}…", &text[..cut])) };
+            return if max == 0 {
+                Cow::Borrowed("")
+            } else {
+                Cow::Owned(format!("{}…", part(text, ..cut)))
+            };
         }
         at += cluster.len();
         if column < max {
@@ -107,9 +121,9 @@ pub fn shorten(text: &str, max: usize) -> Cow<'_, str> {
 pub fn shorten_words(text: &str, max: usize) -> Cow<'_, str> {
     let cut = shorten(text, max);
     let Some(kept) = cut.strip_suffix('…').filter(|kept| kept.len() < text.len()) else { return cut };
-    let is_whole = text[kept.len()..].starts_with(char::is_whitespace);
+    let is_whole = part(text, kept.len()..).starts_with(char::is_whitespace);
     match kept.rfind(char::is_whitespace).filter(|at| !is_whole && *at > kept.len() / 2) {
-        Some(at) => Cow::Owned(format!("{}…", kept[..at].trim_end())),
+        Some(at) => Cow::Owned(format!("{}…", part(kept, ..at).trim_end())),
         None => cut,
     }
 }
@@ -134,7 +148,12 @@ pub fn shorten_middle(text: &str, max: usize) -> Cow<'_, str> {
     };
     let start = take(head, &mut clusters.iter());
     let end = take(tail, &mut clusters.iter().rev());
-    Cow::Owned(format!("{}…{}", &text[..start], &text[text.len() - end..]))
+    Cow::Owned(format!("{}…{}", part(text, ..start), part(text, text.len() - end..)))
+}
+
+/// A terminal obeys it, or it turns the order of the letters behind it around. It is never a letter of a text.
+pub fn is_order(letter: char) -> bool {
+    letter.is_control() || matches!(letter, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Text written by a model or a person. Joiners inside words and emoji stay.
@@ -210,8 +229,8 @@ pub fn output(text: &str) -> Cow<'_, str> {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(['\x1b', '\u{9b}', '\u{9d}', '\u{90}']) {
-        plain.push_str(&rest[..at]);
-        rest = &rest[at + escape_length(&rest[at..])..];
+        plain.push_str(part(rest, ..at));
+        rest = part(rest, at + escape_length(part(rest, at..))..);
     }
     plain.push_str(rest);
     let mut out = String::with_capacity(plain.len());
@@ -234,15 +253,15 @@ fn overstrike(line: &str) -> Cow<'_, str> {
     let letters: Vec<char> = line.chars().filter(|letter| *letter != '\x07').collect();
     let mut out = String::with_capacity(line.len());
     let mut at = 0;
-    while at < letters.len() {
+    while let Some(letter) = letters.get(at) {
         let pair = (letters.get(at + 1), letters.get(at + 2));
-        if let (Some('\x08'), Some(&next)) = pair
-            && (next == letters[at] || letters[at] == '_')
+        if let (Some('\x08'), Some(next)) = pair
+            && (next == letter || *letter == '_')
         {
             at += 2;
             continue;
         }
-        out.push(letters[at]);
+        out.push(*letter);
         at += 1;
     }
     Cow::Owned(out)
@@ -372,7 +391,7 @@ impl Line {
     pub fn push_line(&mut self, other: &Self) {
         let mut start = 0;
         for run in &other.runs {
-            self.push_link(&other.text[start..run.end], run.style, run.link.clone());
+            self.push_link(part(&other.text, start..run.end), run.style, run.link.clone());
             start = run.end;
         }
     }
@@ -400,7 +419,7 @@ impl Line {
         for run in &self.runs {
             let (low, high) = (start.max(from), run.end.min(to));
             if low < high {
-                line.push_link(&self.text[low..high], run.style, run.link.clone());
+                line.push_link(part(&self.text, low..high), run.style, run.link.clone());
             }
             start = run.end;
         }
@@ -413,10 +432,10 @@ impl Line {
         let mut start = 0;
         for run in &self.runs {
             let cuts = [start, from.clamp(start, run.end), to.clamp(start, run.end), run.end];
-            for pair in cuts.windows(2) {
-                let inside = pair[0] >= from && pair[1] <= to;
+            for (low, high) in cuts.iter().zip(cuts.iter().skip(1)).map(|(low, high)| (*low, *high)) {
+                let inside = low >= from && high <= to;
                 let style = if inside { change(run.style) } else { run.style };
-                out.push_link(&self.text[pair[0]..pair[1]], style, run.link.clone());
+                out.push_link(part(&self.text, low..high), style, run.link.clone());
             }
             start = run.end;
         }
@@ -466,7 +485,7 @@ fn break_at(text: &str, start: usize, room: usize) -> (usize, usize) {
     // The best place to break so far: the row's end, and the next row's start.
     let mut best: Option<(usize, usize)> = None;
     let (mut before, mut previous) = ("", "");
-    for (cluster, width) in cells(&text[start..]) {
+    for (cluster, width) in cells(part(text, start..)) {
         let step = advance(cluster, width, column);
         let is_space = matches!(cluster, " " | "\t");
         if is_space {
@@ -515,6 +534,7 @@ fn may_break(start: &str, previous: &str, next: &str) -> bool {
 }
 
 #[cfg(test)]
+#[allow(clippy::indexing_slicing, clippy::string_slice, reason = "a test that reads too far should fail")]
 mod tests {
     use super::*;
 

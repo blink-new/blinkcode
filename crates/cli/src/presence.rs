@@ -21,9 +21,14 @@ impl Presence {
         Self { since: Mutex::new(None), came: Notify::const_new() }
     }
 
-    /// Ends when the person comes back to this terminal.
+    /// Ends when the person comes back to this terminal, or begins to type after a while.
     pub async fn came(&self) {
         self.came.notified().await;
+    }
+
+    /// Says nothing about where the person was meanwhile.
+    pub fn is_used_again(&self) {
+        self.came.notify_one();
     }
 
     pub fn set(&self, is_in_front: bool) {

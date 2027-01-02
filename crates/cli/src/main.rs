@@ -14,6 +14,7 @@ mod completion;
 mod dare;
 mod debug_log;
 mod doctor;
+mod elsewhere;
 mod exit;
 mod first;
 mod headless;

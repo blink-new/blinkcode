@@ -7,6 +7,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use blinkcode_protocol::starting::{IN_HOME, IN_PROJECTS, InHome, Kind};
+
 use crate::private;
 
 /// In order of strength: of two rules for the same place the later one counts.
@@ -21,64 +23,27 @@ pub enum Rule {
     Hidden,
 }
 
-/// Read by programs that then run what it says, or by us to learn what may run.
-const PROTECTED: &[&str] = &[".blinkcode", ".claude", ".agents", ".vscode", ".mcp.json"];
-
-/// The same in the home folder, for a session that may write there, and what stands in for each that isn't
-/// there. Git reads nothing any more, in no folder of the person, when `.gitconfig` is a folder. Of the first
-/// three Bash only reads the first one it finds, so each leads on to the next.
-const PROTECTED_AT_HOME: &[(&str, Filler)] = &[
-    (".bash_profile", Filler::File(". ~/.bash_login\n")),
-    (".bash_login", Filler::File(". ~/.profile\n")),
-    (".profile", Filler::File("")),
-    (".bash_logout", Filler::File("")),
-    (".bashrc", Filler::File("")),
-    (".zlogin", Filler::File("")),
-    (".zlogout", Filler::File("")),
-    (".zprofile", Filler::File("")),
-    (".zshenv", Filler::File("")),
-    (".zshrc", Filler::File("")),
-    (".gitconfig", Filler::File("")),
-    (".config/autostart", Filler::Folder),
-    (".config/fish", Filler::Folder),
-    (".config/git", Filler::Folder),
-    (".config/systemd", Filler::Folder),
-    (".local/share/blinkcode", Filler::Folder),
-    #[cfg(target_os = "macos")]
-    ("Library/LaunchAgents", Filler::Folder),
-];
-
-/// The same for more start-up files, folders that are usually in the `PATH`, and places of keys. What exists of the
-/// keys is hidden anyway. Where one of these is a link, what it leads to is kept.
-const ALSO_AT_HOME: &[(&str, Filler)] = &[
-    (".bash_aliases", Filler::File("")),
-    (".cargo/bin", Filler::Folder),
-    (".cargo/config.toml", Filler::File("")),
-    (".cargo/env", Filler::File("")),
-    (".config/environment.d", Filler::Folder),
-    (".config/nvim", Filler::Folder),
-    // With an empty one the keys that the system sets are gone.
-    (".inputrc", Filler::File("$include /etc/inputrc\n")),
-    (".local/bin", Filler::Folder),
-    (".nvm/nvm.sh", Filler::File("")),
-    (".pam_environment", Filler::File("")),
-    (".tmux.conf", Filler::File("")),
-    (".vim", Filler::Folder),
-    // Vim reads only the first one it finds, and its own defaults only without any.
-    (
-        ".vimrc",
-        Filler::File("if filereadable($HOME.'/.vim/vimrc')|so ~/.vim/vimrc|else|ru defaults.vim|en\n"),
-    ),
-    (".xprofile", Filler::File("")),
-    ("bin", Filler::Folder),
-    (".aws", Filler::OwnFolder),
-    (".docker", Filler::OwnFolder),
-    (".gnupg", Filler::OwnFolder),
-    (".kube", Filler::OwnFolder),
-    (".netrc", Filler::OwnFile),
-    (".npmrc", Filler::OwnFile),
-    (".ssh", Filler::OwnFolder),
-];
+/// What stands in for a place of the home folder that isn't there. Git reads nothing any more, in no folder of the
+/// person, when `.gitconfig` is a folder.
+fn stands_in(place: &InHome) -> Filler {
+    match place.path {
+        // Of these three Bash only reads the first one it finds, so each leads on to the next.
+        ".bash_profile" => Filler::File(". ~/.bash_login\n"),
+        ".bash_login" => Filler::File(". ~/.profile\n"),
+        // With an empty one the keys that the system sets are gone.
+        ".inputrc" => Filler::File("$include /etc/inputrc\n"),
+        // Vim reads only the first one it finds, and its own defaults only without any.
+        ".vimrc" => {
+            Filler::File("if filereadable($HOME.'/.vim/vimrc')|so ~/.vim/vimrc|else|ru defaults.vim|en\n")
+        }
+        _ => match place.kind {
+            Kind::File => Filler::File(""),
+            Kind::Folder => Filler::Folder,
+            Kind::KeyFile => Filler::OwnFile,
+            Kind::KeyFolder => Filler::OwnFolder,
+        },
+    }
+}
 
 /// Kept only where it is. An empty one would end a session of the desktop as soon as it starts.
 const WHEN_THERE: &str = ".xsession";
@@ -86,7 +51,7 @@ const WHEN_THERE: &str = ".xsession";
 /// What of these isn't in this project. Without a repository that includes the one there could be.
 #[cfg(target_os = "linux")]
 pub fn missing_in(project: &Path) -> Vec<&'static str> {
-    let all = PROTECTED.iter().chain(&[".git"]);
+    let all = IN_PROJECTS.iter().chain(&[".git"]);
     let is_missing = |place: &Path| place.symlink_metadata().is_err() || crate::is_placeholder(place);
     all.copied().filter(|place| is_missing(&project.join(place))).collect()
 }
@@ -118,12 +83,12 @@ pub fn at_home() -> Vec<AtHome> {
 }
 
 fn names_at_home() -> impl Iterator<Item = (&'static str, Filler)> {
-    PROTECTED_AT_HOME.iter().chain(ALSO_AT_HOME).copied()
+    IN_HOME.iter().map(|place| (place.path, stands_in(place)))
 }
 
 /// Whether it has to be the file or folder itself.
 fn has_to_be_itself(name: &str) -> bool {
-    PROTECTED_AT_HOME.iter().any(|(place, _)| place.ends_with(name))
+    IN_HOME.iter().any(|place| place.is_itself && place.path.ends_with(name))
 }
 
 /// Where the person's shell looks for programs.
@@ -406,7 +371,7 @@ struct Guard<'a> {
 
 impl Guard<'_> {
     fn project(&mut self, root: &Path) -> Result<(), String> {
-        for place in PROTECTED {
+        for place in &IN_PROJECTS {
             self.place(root, Path::new(place), Filler::Folder, Yes::Opens)?;
         }
         let git = root.join(".git");

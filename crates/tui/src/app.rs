@@ -239,6 +239,8 @@ struct Turn {
     heard: u64,
     /// Esc was pressed, and the engine hasn't ended the turn yet.
     is_stopping: bool,
+    /// It ran when the person chose another session, and may be stopped for that.
+    is_left: bool,
     retry: Option<Retry>,
     /// The provider that is silent, and whether the connection to it isn't even open.
     silent: Option<(String, bool)>,
@@ -337,6 +339,8 @@ pub struct App {
     /// Another session comes in a moment. What is written goes along, and what would be sent now would be lost with this
     /// one.
     is_leaving: bool,
+    /// Where it goes as soon as the work here has stopped: to that session, or to a new one.
+    goes_to: Option<Option<String>>,
     /// A key was pressed that does something only the second time.
     pressed_once: Option<Once>,
     /// What the key that is handled now does, because it is the second one.
@@ -805,6 +809,7 @@ impl App {
             refused: HashMap::new(),
             is_answering: false,
             is_leaving: false,
+            goes_to: None,
             pressed_once: None,
             second: None,
             has_asked: false,
@@ -980,6 +985,22 @@ impl App {
     }
 
     pub fn event(&mut self, event: Event) {
+        self.hear(event);
+        if self.goes_to.is_some()
+            && let Some(why) = self.begun_since()
+        {
+            (self.is_leaving, self.goes_to) = (false, None);
+            self.say(why);
+        }
+        if !self.has_work()
+            && let Some(session) = self.goes_to.take()
+        {
+            self.go(session);
+        }
+        self.say_keys_of_sessions();
+    }
+
+    fn hear(&mut self, event: Event) {
         self.changes += 1;
         if !self.has_clock {
             self.now = self.now.max(event.at);
@@ -1323,8 +1344,15 @@ impl App {
                     self.panel = None;
                 }
                 self.paying_is_over();
-                self.turn =
-                    Some(Turn { since: now, heard: now, is_stopping: false, retry: None, silent: None });
+                let (since, heard) = (now, now);
+                self.turn = Some(Turn {
+                    since,
+                    heard,
+                    is_stopping: false,
+                    is_left: false,
+                    retry: None,
+                    silent: None,
+                });
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
                 self.meter.prompts += 1;
@@ -2148,6 +2176,46 @@ impl App {
         }
     }
 
+    /// A turn, or a command of the person's own.
+    pub(crate) fn has_work(&self) -> bool {
+        self.turn.is_some() || !self.own.is_empty()
+    }
+
+    /// The person chooses another session, or a new one. What runs now may be stopped for it.
+    pub(crate) fn leaves_work(&mut self) {
+        if let Some(turn) = &mut self.turn {
+            turn.is_left = true;
+        }
+        for own in &mut self.own {
+            own.is_left = true;
+        }
+    }
+
+    /// Why nobody is taken away from here: something began after the choice.
+    fn begun_since(&self) -> Option<&'static str> {
+        if self.turn.as_ref().is_some_and(|turn| !turn.is_left) {
+            return Some("Not now: it is working again");
+        }
+        self.own.iter().any(|own| !own.is_left).then_some("Not now: your command still runs")
+    }
+
+    /// Goes to another session, or to a new one. What works here is stopped first, as Esc does it, and this session
+    /// stays in the list with all that it has until then.
+    pub(crate) fn stop_and_go(&mut self, session: Option<String>) {
+        if !self.has_work() {
+            return self.go(session);
+        }
+        // What waits for its turn goes along in the prompt, and doesn't begin the next one here.
+        self.take_back_queue();
+        while self.own.iter().any(|own| !own.is_stopping) {
+            self.stop_own();
+        }
+        if self.turn.as_ref().is_some_and(|turn| !turn.is_stopping) {
+            self.stop();
+        }
+        (self.is_leaving, self.goes_to) = (true, Some(session));
+    }
+
     /// Leaves this session for another one, or for a new one.
     pub(crate) fn go(&mut self, session: Option<String>) {
         self.is_leaving = true;
@@ -2159,10 +2227,10 @@ impl App {
     pub fn session_replied(&mut self, reply: Result<SessionReply, String>) {
         self.is_leaving = false;
         match reply {
-            // The person began something in the meantime, and nothing takes them away from it.
-            Ok(SessionReply::Go(_)) if self.turn.is_some() => self.say("Not now: it is working again"),
-            Ok(SessionReply::Go(_)) if !self.own.is_empty() => self.say("Not now: your command still runs"),
-            Ok(SessionReply::Go(id)) => self.go(Some(id)),
+            Ok(SessionReply::Go(id)) => match self.begun_since() {
+                Some(why) => self.say(why),
+                None => self.stop_and_go(Some(id)),
+            },
             Ok(SessionReply::Named(name)) => {
                 self.set_name(&name);
                 self.say(&format!("It is called “{name}” now"));
@@ -2291,7 +2359,11 @@ impl App {
         if self.page.as_ref().is_some_and(|page| page.moves) {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
-        if self.may_move && self.began_to_move.is_some() {
+        // Only the start page ends the movement, and something may cover that page.
+        if self.may_move
+            && let Some(began) = self.began_to_move
+            && self.now < began + wordmark::MOVES_MS
+        {
             times.push(after(self.now + wordmark::FRAME_MS));
         }
         if !self.options.still && self.transcript.has_moment(self.now) {

@@ -149,8 +149,7 @@ impl Found<'_> {
                 return Err(format!("`{}` runs a module, and only it knows which files", part.shown));
             }
             Some(Given::File(word)) => {
-                let path = paths::join(&folder, &word).filter(|path| path.is_file());
-                let path = path.ok_or_else(|| format!("the script {word} isn't there"))?;
+                let path = there(&folder, &word, "script")?;
                 return self.script(&path, &folder, SHELLS.contains(&base), depth);
             }
             None => {}
@@ -161,8 +160,7 @@ impl Found<'_> {
         if deeds::is_of_the_system(name) {
             return Ok(());
         }
-        let path = paths::join(&folder, name).filter(|path| path.is_file());
-        let path = path.ok_or_else(|| format!("the program {name} isn't there"))?;
+        let path = there(&folder, name, "program")?;
         self.script(&path, &folder, false, depth)
     }
 
@@ -212,6 +210,15 @@ impl Found<'_> {
         self.files.insert(name, deeds::sum(&content));
         Ok(String::from_utf8_lossy(&content).into_owned())
     }
+}
+
+/// A file that runs, or why nobody can say what is in it.
+fn there(folder: &Path, name: &str, what: &str) -> Result<PathBuf, String> {
+    let path = paths::join(folder, name);
+    if path.as_deref().is_some_and(paths::is_away) {
+        return Err(format!("the {what} {name} is on another computer, and nobody has looked at it"));
+    }
+    path.filter(|path| path.is_file()).ok_or_else(|| format!("the {what} {name} isn't there"))
 }
 
 /// What an interpreter gets to run.

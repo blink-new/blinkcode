@@ -2,14 +2,20 @@
 //! everything else goes to standard error.
 
 use std::{
+    borrow::Cow,
     io::{self, BufRead, IsTerminal, Write},
     path::MAIN_SEPARATOR,
 };
 
+/// The words as this stream gets them. A terminal gets text only, a pipe and a file every letter as it is.
+pub fn fit<'a>(stream: &impl IsTerminal, text: &'a str) -> Cow<'a, str> {
+    if stream.is_terminal() { blinkcode_tui::prose(text) } else { Cow::Borrowed(text) }
+}
+
 /// A line of the result.
 pub fn line(text: &str) {
     // A reader that closed the pipe, such as `head`, has what it wants.
-    let _ = writeln!(io::stdout(), "{text}");
+    let _ = writeln!(io::stdout(), "{}", fit(&io::stdout(), text));
 }
 
 /// A line of the result, broken between words where the terminal ends. A pipe gets it whole.
@@ -46,7 +52,7 @@ fn fold(text: &str, width: usize) -> Vec<String> {
 
 /// Commands, paths and other data to show verbatim beside the result.
 pub fn literal_note(text: &str) {
-    let _ = writeln!(io::stderr(), "{text}");
+    let _ = writeln!(io::stderr(), "{}", fit(&io::stderr(), text));
 }
 
 /// Only app messages carry markup. Leave pipes, commands, JSON and other literal output alone.
@@ -57,6 +63,7 @@ fn message(mut stream: impl Write + IsTerminal, text: &str) {
         shown.push(b'\n');
         let _ = stream.write_all(&shown);
     } else {
+        let text = fit(&stream, text);
         let _ = writeln!(stream, "{text}");
     }
 }
@@ -106,7 +113,7 @@ pub fn ask(question: &str) -> io::Result<bool> {
 
 /// Asks for a few words. Without anybody there it gets none.
 pub fn answer(question: &str) -> io::Result<String> {
-    write!(io::stderr(), "{question}")?;
+    write!(io::stderr(), "{}", fit(&io::stderr(), question))?;
     io::stderr().flush()?;
     let mut answer = String::new();
     io::stdin().lock().read_line(&mut answer)?;

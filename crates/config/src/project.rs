@@ -5,6 +5,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_protocol::{away, open_to_look};
+
 use crate::files::canonical;
 
 /// The project around the folder the program works in.
@@ -23,14 +25,16 @@ impl Project {
     pub(crate) fn find(cwd: &Path, home: Option<&Path>) -> io::Result<Self> {
         let cwd = canonical(cwd)?;
         let home = home.and_then(|home| canonical(home).ok());
+        home.iter().chain([&cwd]).for_each(|folder| open_to_look(folder));
         for folder in cwd.ancestors() {
             // A home folder under Git holds dotfiles. It is not the project of all below it.
             if Some(folder) == home.as_deref() || folder.parent().is_none() {
                 break;
             }
             let git = folder.join(".git");
-            let Ok(meta) = fs::metadata(&git) else { continue };
-            if meta.is_dir() && git.join("HEAD").exists() {
+            // A project begins where it stands, and no link is followed to find that out.
+            let Ok(meta) = git.symlink_metadata() else { continue };
+            if meta.is_symlink() || meta.is_dir() && git.join("HEAD").symlink_metadata().is_ok() {
                 return Ok(Self { root: folder.into(), main: folder.into(), cwd });
             }
             if meta.is_file() {
@@ -66,10 +70,14 @@ pub(crate) fn folders_between(root: &Path, folder: &Path) -> Vec<PathBuf> {
 /// Follows a worktree's `.git` file to the main folder, and checks that the main folder knows
 /// this worktree. Otherwise a downloaded folder could claim to belong to a trusted one.
 fn main_of_worktree(folder: &Path, git: &Path) -> Option<PathBuf> {
+    let canonical = |path: &Path| {
+        let is_here = away(path).is_none();
+        is_here.then(|| canonical(path).ok()).flatten()
+    };
     let text = fs::read_to_string(git).ok()?;
-    let entry = canonical(&folder.join(text.strip_prefix("gitdir:")?.trim())).ok()?;
+    let entry = canonical(&folder.join(text.strip_prefix("gitdir:")?.trim()))?;
     let back = fs::read_to_string(entry.join("gitdir")).ok()?;
-    if canonical(Path::new(back.trim())).ok()? != canonical(git).ok()? {
+    if canonical(Path::new(back.trim()))? != canonical(git)? {
         return None;
     }
     let common = entry.parent().filter(|parent| parent.ends_with("worktrees"))?.parent()?;

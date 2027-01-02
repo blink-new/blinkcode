@@ -23,7 +23,7 @@ use globset::{GlobBuilder, GlobMatcher};
 use crate::{
     Config, HeldBack, Level, Levels, Origin, Severity,
     check::{Check, clean, fields_of},
-    files::{self, Stamp, Unread},
+    files::{self, AWAY, Stamp, Unread},
     front,
     jsonc::{Kind, Node},
     project::folders_between,
@@ -469,6 +469,7 @@ struct Reader {
     file_bytes: u64,
     room: u64,
     approved: BTreeSet<String>,
+    has_a_yes: bool,
     exclude: Vec<(GlobMatcher, Level)>,
     #[cfg(unix)]
     owners: Vec<u32>,
@@ -542,6 +543,7 @@ impl Reader {
             file_bytes: limits.max_file_bytes.unwrap_or(FILE_BYTES),
             room: limits.max_total_bytes.unwrap_or(TOTAL_BYTES),
             approved: config.trust().approved.clone(),
+            has_a_yes: config.trust().has_a_yes(),
             exclude: exclude.collect(),
             #[cfg(unix)]
             owners: owners(config),
@@ -634,7 +636,8 @@ impl Reader {
     }
 
     fn names(&mut self, folder: &Path, names: &[&str], level: Level, refuses: &Refuses) {
-        if !self.levels.has(level) {
+        // A folder that leads away as a whole is named with the skills and commands in it.
+        if !self.levels.has(level) || self.away(folder, level).is_some() {
             return;
         }
         for name in names {
@@ -658,11 +661,16 @@ impl Reader {
     }
 
     fn rules_in(&mut self, folder: &Path, base: &Path, level: Level, refuses: &Refuses) {
-        if !self.levels.has(level) {
+        let is_named = folder.parent().is_some_and(|around| self.away(around, level).is_some());
+        if !self.levels.has(level) || is_named {
+            return;
+        }
+        if self.away(folder, level).is_some() {
+            self.file(folder, Step::first(level), refuses);
             return;
         }
         self.stamps.push((folder.into(), Stamp::of(folder)));
-        for file in markdown_in(folder, RULES_DEPTH) {
+        for file in markdown_in(folder, RULES_DEPTH, !level.is_project() || self.has_a_yes) {
             self.rule(&file, base, level, refuses);
         }
     }
@@ -809,6 +817,10 @@ impl Reader {
                 "It looks like a key or a login. Those are never read.",
                 "a key or login is never read",
             );
+        }
+        if let Some(there) = self.away(path, step.level) {
+            let why = format!("It leads to another computer, {}. {AWAY}", there.display());
+            return self.leave_out(entry, &why, "it is on another computer");
         }
         self.stamps.push((path.into(), Stamp::of(path)));
         let real = match files::canonical(path) {
@@ -985,8 +997,11 @@ impl Reader {
         let bare = name.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'', '"', '*']);
         let end_of = |used: &str| import.end - (name.len() - used.len());
         // Files that may not be read are not even looked for.
-        let may_look =
-            |path: &Path| !entry.origin.level.is_project() || self.is_inside(path) || self.is_approved(path);
+        let level = entry.origin.level;
+        let may_look = |path: &Path| {
+            let is_known = !level.is_project() || self.is_inside(path) || self.is_approved(path);
+            is_known && self.away(path, level).is_none()
+        };
         for used in [name, bare] {
             let path = path_of(used);
             if may_look(&path) && !used.is_empty() && path.is_file() {
@@ -1018,6 +1033,11 @@ impl Reader {
 
     fn is_inside(&self, path: &Path) -> bool {
         path.starts_with(&self.root) || path.starts_with(&self.main)
+    }
+
+    /// Where a file or folder of a project leads on another computer, as long as nobody trusts the project.
+    fn away(&self, path: &Path, level: Level) -> Option<PathBuf> {
+        (level.is_project() && !self.has_a_yes).then(|| files::away(path)).flatten()
     }
 
     fn is_approved(&self, path: &Path) -> bool {
@@ -1241,15 +1261,15 @@ pub(crate) fn rule_glob(pattern: &str) -> Result<GlobMatcher, String> {
 }
 
 /// Markdown files below a folder in a fixed order. Follows links, but no circle, and stops at a
-/// depth.
-pub(crate) fn markdown_in(folder: &Path, depth: usize) -> Vec<PathBuf> {
+/// depth. A link to another computer is followed only when `goes_away`.
+pub(crate) fn markdown_in(folder: &Path, depth: usize, goes_away: bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut seen = HashSet::new();
-    walk(folder, depth, &mut seen, &mut found);
+    walk(folder, depth, goes_away, &mut seen, &mut found);
     found
 }
 
-fn walk(folder: &Path, depth: usize, seen: &mut HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
+fn walk(folder: &Path, depth: usize, goes_away: bool, seen: &mut HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(folder) else { return };
     if found.len() >= 10_000 || !files::canonical(folder).is_ok_and(|real| seen.insert(real)) {
         return;
@@ -1264,11 +1284,12 @@ fn walk(folder: &Path, depth: usize, seen: &mut HashSet<PathBuf>, found: &mut Ve
             continue;
         }
         let kind = entry.file_type().ok();
+        let may_follow = || goes_away || files::away(&path).is_none();
         let is_folder = kind.is_some_and(|kind| kind.is_dir())
-            || kind.is_some_and(|kind| kind.is_symlink()) && path.is_dir();
+            || kind.is_some_and(|kind| kind.is_symlink()) && may_follow() && path.is_dir();
         if is_folder {
             if depth > 1 {
-                walk(&path, depth - 1, seen, found);
+                walk(&path, depth - 1, goes_away, seen, found);
             }
         } else if name.ends_with(".md") && !name.eq_ignore_ascii_case("README.md") {
             found.push(path);

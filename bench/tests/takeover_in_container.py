@@ -1,4 +1,4 @@
-"""Runs inside the container of another program: it stops there halfway, and Blink Code goes on.
+"""Runs inside the container of another program: it stops there halfway, and Blink Code opens it by its ID.
 
 Both are started in a pseudo-terminal as an ordinary user, by the code that the speed test uses.
 """
@@ -76,13 +76,31 @@ def stop_halfway(job: dict, result: dict) -> None:
     time.sleep(1)
 
 
+def listed(job: dict) -> str | None:
+    """The ID of the other program's session, as our shell lists it."""
+    command = [job["ours"][0], "sessions", "list", "--from", job["from"], "--json"]
+    done = subprocess.run(
+        command, env=job["ours_env"], cwd=WORK, user=job["uid"], capture_output=True, text=True, check=True
+    )
+    sessions = json.loads(done.stdout)["sessions"]
+    return sessions[0]["id"] if sessions else None
+
+
 def go_on(job: dict, result: dict) -> None:
     result["began_at"] = time.monotonic()
-    terminal = probe.Terminal(job["ours"], job["ours_env"], str(WORK), job["uid"])
+    # One without a word about being open counts as busy for a minute.
+    until = time.monotonic() + 75
+    while not (found := listed(job)):
+        if time.monotonic() > until:
+            raise probe.Failed("it isn't listed")
+        time.sleep(1)
+    terminal = probe.Terminal([*job["ours"], "--resume", found], job["ours_env"], str(WORK), job["uid"])
     try:
-        wait_for(terminal, ("stopped here", "See what would be sent", "Start fresh"), 30)
+        wait_for(terminal, ("Nothing was sent",), 30)
         time.sleep(1.5)
         result["entered_at"] = time.monotonic()
+        terminal.send(job["goes_on"].encode())
+        time.sleep(0.5)
         terminal.send(b"\r")
         # Not by the words: our screen writes only the cells that differ, so one of their letters can be
         # missing in what is written. The server knows when it gave its last answer.

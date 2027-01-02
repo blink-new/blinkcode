@@ -2,11 +2,10 @@
 
 use std::sync::Arc;
 
-use blinkcode_account::{Environment, Hosts, NoKey};
+use blinkcode_account::{Environment, Hosts, NoKey, Wanted};
 use blinkcode_config::Config;
-use blinkcode_models::{Client, Endpoint};
+use blinkcode_models::Client;
 use blinkcode_net::Net;
-use blinkcode_protocol::Secret;
 use blinkcode_tools::{BlinkSearch, SearchProvider};
 
 use super::{BLINK, Failure, Notes, other_provider, own_models, own_providers, printed, usage};
@@ -39,7 +38,19 @@ pub async fn connect(
     named: &str,
     notes: &Notes,
 ) -> Result<Provider, Failure> {
-    let net = Net::new(blinkcode_net::Settings::from_env());
+    connect_for(Wanted::Now, &Net::new(blinkcode_net::Settings::from_env()), cli, config, named, notes).await
+}
+
+/// The same over connections that others use, too.
+pub async fn connect_for(
+    wanted: Wanted,
+    net: &Net,
+    cli: &RunArgs,
+    config: &Config,
+    named: &str,
+    notes: &Notes,
+) -> Result<Provider, Failure> {
+    let net = net.clone();
     let environment = Environment::of_this_process();
     if let Some((name, _)) = named.split_once(':')
         && let Some(why) = own_providers::complaint(config, name)
@@ -47,7 +58,7 @@ pub async fn connect(
         return Err(usage(why));
     }
     // Before any command runs, also when this session needs none of these keys.
-    if let (_, Some(trouble)) = provider_key::saved(&environment, config.paths()) {
+    if let (_, Some(trouble)) = provider_key::saved(&environment, config) {
         notes.set_up(trouble);
     }
     let options = |provider: &str| {
@@ -62,11 +73,17 @@ pub async fn connect(
         && let Some(mut endpoint) = other_provider(config, name)
     {
         config.policy().provider(name).map_err(usage)?;
-        let (key, key_source) = key_of(config, &environment, &endpoint, notes).await?;
-        if let Some(key) = key {
-            endpoint = endpoint.with_key(key);
+        let found = provider_key::of(config, &environment, &endpoint, wanted).await;
+        let Found { key, source: key_source, note, reads } =
+            found.map_err(|failure| Failure { exit: failure.exit, message: failure.words })?;
+        note.into_iter().for_each(|text| notes.set_up(text));
+        if let Some(key) = &key {
+            endpoint = endpoint.with_key(key.clone());
         }
         let client = Client::new(endpoint, net.clone(), options(name));
+        if let (Some(key), Some(reads)) = (key, reads) {
+            client.with_saved_key(key, reads);
+        }
         let (name, model) = (name.into(), model.into());
         return Ok(Provider { name, model, client, key_source, net, is_stand_in: false, search: Vec::new() });
     }
@@ -115,20 +132,4 @@ pub async fn connect(
         is_stand_in: false,
         search: vec![Arc::new(search)],
     })
-}
-
-/// The key of another provider and where it came from: a variable, else what was saved.
-async fn key_of(
-    config: &Config,
-    environment: &Environment,
-    endpoint: &Endpoint,
-    notes: &Notes,
-) -> Result<(Option<Secret>, String), Failure> {
-    let Found { key, source, note } = provider_key::of(config, environment, endpoint)
-        .await
-        .map_err(|failure| Failure { exit: failure.exit, message: failure.words })?;
-    if let Some(text) = note {
-        notes.set_up(text);
-    }
-    Ok((key, source))
 }

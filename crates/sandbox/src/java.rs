@@ -15,6 +15,7 @@ use std::{
 };
 
 use blinkcode_api::CommandRequest;
+use blinkcode_protocol::within_reach;
 
 use crate::{environment::passed_on, spawn::check};
 
@@ -51,7 +52,9 @@ fn is_at_home(folders: &[&Path], command: &str) -> bool {
     ];
     // As in `cd android && ./gradlew test`.
     ["gradle", "mvn"].iter().any(|tool| command.contains(tool))
-        || folders.iter().any(|folder| SIGNS.iter().any(|sign| folder.join(sign).exists()))
+        || folders.iter().any(|folder| {
+            SIGNS.iter().any(|sign| within_reach(folder.join(sign)).is_some_and(|file| file.exists()))
+        })
 }
 
 /// Java writes 127.0.0.1 as an address of IPv6, which the rules of macOS don't take for this
@@ -71,7 +74,10 @@ fn only_ipv4() -> (OsString, OsString) {
 fn maven(project: &Path, own: &Path, home: &Path) -> Option<(OsString, OsString)> {
     const PLACE: &str = "maven.repo.local";
     let theirs = home.join(".m2/repository");
-    let says = |file: &Path, what: &str| std::fs::read_to_string(file).is_ok_and(|text| text.contains(what));
+    let says = |file: &Path, what: &str| {
+        let text = within_reach(file).and_then(|file| std::fs::read_to_string(file).ok());
+        text.is_some_and(|text| text.contains(what))
+    };
     let own_args = passed_on("MAVEN_ARGS").unwrap_or_default();
     let is_moved = own_args.to_string_lossy().contains(PLACE)
         || passed_on("MAVEN_OPTS").is_some_and(|options| options.to_string_lossy().contains(PLACE))

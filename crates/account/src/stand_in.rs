@@ -11,9 +11,9 @@ use std::{
     path::PathBuf,
 };
 
-use crate::{long_secret::Entries, profiles::save_private};
+use crate::{keychain::NO_KEYCHAIN, long_secret::Entries, profiles::save_private};
 
-/// `none`, `locked`, `system`, or a folder that is the keychain.
+/// `none`, `locked`, `silent`, `system`, or a folder that is the keychain.
 const VARIABLE: &str = "BLINKCODE_TEST_KEYCHAIN";
 
 pub(crate) enum StandIn {
@@ -21,6 +21,8 @@ pub(crate) enum StandIn {
     None,
     /// It is there and refuses, as on a Mac somebody came to over SSH.
     Locked,
+    /// It never answers, as one that waits for a password on a screen that nobody sees.
+    Silent,
     Folder(PathBuf),
 }
 
@@ -33,6 +35,7 @@ pub(crate) fn here() -> Option<StandIn> {
         Some(kind) if kind == OsStr::new("system") => None,
         Some(kind) if kind == OsStr::new("none") => Some(StandIn::None),
         Some(kind) if kind == OsStr::new("locked") => Some(StandIn::Locked),
+        Some(kind) if kind == OsStr::new("silent") => Some(StandIn::Silent),
         Some(folder) => Some(StandIn::Folder(folder.into())),
         None => stop(),
     }
@@ -63,8 +66,11 @@ impl StandIn {
 
     fn file(&self, name: &str) -> Result<PathBuf, String> {
         match self {
-            Self::None => Err("this computer has none".into()),
+            Self::None => Err(NO_KEYCHAIN.into()),
             Self::Locked => Err("it is locked".into()),
+            Self::Silent => loop {
+                std::thread::park();
+            },
             Self::Folder(folder) => {
                 // Names have signs that no file may have.
                 let file: String = name.bytes().map(|byte| format!("{byte:02x}")).collect();
@@ -74,8 +80,32 @@ impl StandIn {
     }
 }
 
+/// A test that counts the questions puts an empty file of this name into the folder. Each one is a line in it.
+const ASKED: &str = ".asked";
+
+impl StandIn {
+    fn count(&self, question: &str) {
+        let Self::Folder(folder) = self else { return };
+        if let Ok(mut asked) = fs::OpenOptions::new().append(true).open(folder.join(ASKED)) {
+            let _ = asked.write_all(format!("{question}\n").as_bytes());
+        }
+    }
+
+    pub fn names(&self) -> Result<Vec<String>, String> {
+        let Self::Folder(folder) = self else { return self.file("").map(|_| Vec::new()) };
+        self.count("names");
+        let entries = fs::read_dir(folder).map_err(|error| error.to_string())?;
+        let name = |file: String| {
+            let byte = |at: usize| u8::from_str_radix(file.get(at..at + 2)?, 16).ok();
+            String::from_utf8((0..file.len()).step_by(2).map(byte).collect::<Option<_>>()?).ok()
+        };
+        Ok(entries.flatten().filter_map(|entry| name(entry.file_name().into_string().ok()?)).collect())
+    }
+}
+
 impl Entries for StandIn {
     fn get(&self, name: &str) -> Result<Option<String>, String> {
+        self.count(name);
         match fs::read_to_string(self.file(name)?) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             read => read.map(Some).map_err(|error| error.to_string()),

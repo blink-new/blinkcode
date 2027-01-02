@@ -9,7 +9,8 @@ use std::{
 
 use blinkcode_config::{Config, FirstLed, Level, Origin, first_led, keep_first_led, with_tilde};
 use blinkcode_permissions::{Led, Named, Turned, known_in_worktree};
-use blinkcode_store::Store;
+use blinkcode_protocol::{away, is_on_another_computer, open_to_look};
+use blinkcode_store::{ProjectId, Store};
 use serde_json::Value;
 
 use super::{Notes, rules::private_places, walls, wide};
@@ -56,13 +57,18 @@ pub fn said(config: &Config, led: &Led) -> Vec<String> {
             let place = shown(now);
             // Nobody is told how to open everything, or their keys.
             let is_private = private.iter().any(|place| now.starts_with(real(place)));
-            let how = if is_private || wide::is_too_wide(now, &homes) {
+            // Whether a folder holds a home is found out by a look.
+            let is_wide = !is_on_another_computer(now) && wide::is_too_wide(now, &homes);
+            let how = if is_private || is_wide {
                 String::new()
             } else {
                 format!(" To open {place}, name it itself.")
             };
             let leads = match before {
                 Some(before) => format!("led to {} before and leads to {place} now", shown(before)),
+                None if is_on_another_computer(&folder) => {
+                    "lies on another computer, and only a file of this project names it".to_owned()
+                }
                 None => format!("is a link of this project and leads out of it, to {place}"),
             };
             Some(format!("`{text}` {leads}, so it stays closed.{how}"))
@@ -125,6 +131,8 @@ fn find(config: &Config, begins: bool) -> Led {
     if named.is_empty() {
         return Led::default();
     }
+    // What the person named may be looked at, also where a link of theirs leads to another computer.
+    named.iter().filter(|named| named.is_for_here).for_each(|named| open_to_look(&named.folder));
     // A list that can't be read knows none of them, and saving to it will say so.
     let project = config.project();
     let mut known = first_led(config.paths(), &project.main).unwrap_or_default();
@@ -136,9 +144,9 @@ fn find(config: &Config, begins: bool) -> Led {
     let own = walls::own_folders(config);
     let mut open = own.clone();
     open.extend([std::env::temp_dir(), "/tmp".into()].iter().filter_map(|folder| folder.canonicalize().ok()));
-    open.extend(named.iter().filter_map(|named| named.folder.canonicalize().ok()));
+    let near = named.iter().filter(|named| away(&named.folder).is_none());
+    open.extend(near.filter_map(|named| named.folder.canonicalize().ok()));
     open.extend(known.values().cloned());
-    // Commands of another session write in its project.
     let others = OnceCell::new();
     let others = || others.get_or_init(|| other_projects(config)).iter();
     let holds = |folder: &PathBuf, link: &Path| link != folder && link.starts_with(folder);
@@ -149,8 +157,12 @@ fn find(config: &Config, begins: bool) -> Led {
     Led::of(named, &known, begins, is_changeable, is_of_project).with_new(of_main)
 }
 
+/// Where the commands of other sessions write. One that began in the home folder writes in the folders it made there.
 fn other_projects(config: &Config) -> Vec<PathBuf> {
+    let Ok(store) = Store::open(&config.paths().data) else { return Vec::new() };
     let homes = wide::homes(config);
-    let all = Store::open(&config.paths().data).map(|store| store.projects()).unwrap_or_default();
-    all.into_iter().map(|(_, folder)| folder).filter(|folder| !wide::is_too_wide(folder, &homes)).collect()
+    let of = |(id, folder): (ProjectId, PathBuf)| {
+        if wide::is_too_wide(&folder, &homes) { store.made_by(&id) } else { vec![folder] }
+    };
+    store.projects().into_iter().flat_map(of).collect()
 }

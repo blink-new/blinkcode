@@ -533,6 +533,54 @@ fn another_session_never_interrupts_what_was_begun_since() {
     assert_eq!(person.sent(), [Command::Shutdown]);
 }
 
+/// A choice stops what ran when it was made, and nothing that began later: neither while the other session is looked
+/// for, nor while the work here stops.
+#[test]
+fn a_choice_stops_only_what_ran_then() {
+    let begins = |id: &str| json!({"type": "own_started", "id": id, "command": "make"});
+    let ends = |id: &str| {
+        json!({"type": "own_finished", "id": id, "how": "ended", "exit_code": 0, "output": "",
+            "duration_ms": 5})
+    };
+    let go = || Ok(SessionReply::Go("ses_2".into()));
+    let chooses = || {
+        let mut person = Person::with_agents(0);
+        person.sees(None, message("assistant", "Done."));
+        person.turn_ends();
+        person.sees(None, begins("own1"));
+        person.types("/resume second");
+        let number = asked(&mut person);
+        person.app.found_sessions(number, vec![session("ses_2", "second")]);
+        person.press(Code::Enter);
+        assert_eq!(opened(&mut person), [SessionWish::Open("ses_2".into())]);
+        assert_eq!(person.sent(), [], "nothing stops before the other one is found");
+        person
+    };
+    let stop = |id: &str| Command::Stop { id: id.into() };
+
+    let mut person = chooses();
+    person.app.session_replied(go());
+    assert_eq!(person.sent(), [stop("own1")]);
+    person.sees(None, ends("own1"));
+    assert_eq!(person.sent(), [Command::Shutdown]);
+
+    let mut person = chooses();
+    person.sees(None, begins("own2"));
+    person.app.session_replied(go());
+    assert_eq!(person.sent(), [], "the second one began after the choice, and the first one goes on with it");
+    assert!(person.screen().contains("Not now"), "{}", person.screen());
+
+    let mut person = chooses();
+    person.app.session_replied(go());
+    assert_eq!(person.sent(), [stop("own1")]);
+    person.sees(None, begins("own2"));
+    assert!(person.screen().contains("Not now"), "{}", person.screen());
+    for id in ["own1", "own2"] {
+        person.sees(None, ends(id));
+    }
+    assert_eq!(person.sent(), [], "it stays, and nobody is taken away later");
+}
+
 /// 2F10: Esc on a list that opened with one sign takes the sign away with it. What was typed behind it stays.
 #[test]
 fn esc_leaves_no_sign_behind() {

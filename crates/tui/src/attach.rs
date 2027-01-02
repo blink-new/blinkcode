@@ -6,6 +6,8 @@ use std::{
     path::Path,
 };
 
+use blinkcode_protocol::within_reach;
+
 use crate::{composer::Chip, format, small::Small, terminal::base64};
 
 /// Providers refuse larger images, and then every later message with them too.
@@ -107,7 +109,7 @@ pub fn read(paths: &[String], draws: bool) -> Option<Vec<Dropped>> {
     };
     let real: Vec<_> = paths.iter().map(real).collect();
     real.iter()
-        .all(|path| Path::new(path).exists())
+        .all(|path| within_reach(path).is_some_and(|path| Path::new(path).exists()))
         .then(|| real.iter().map(|path| read_one(path, draws)).collect())
 }
 

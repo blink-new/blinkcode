@@ -78,7 +78,7 @@ use live::Headline;
 pub use live::{Live, problems};
 pub use own_models::{may_be_shown, zero_retention};
 pub use own_providers::{complaint, other_provider};
-use provider::connect;
+use provider::{connect, connect_for};
 pub use rules::{Ledger, Listed, kept_closed, refuses};
 pub use servers::PATIENCE;
 pub use swarm::homes as swarm_homes;
@@ -209,8 +209,6 @@ pub struct Assembled {
     /// Temporary files. They are deleted when this is dropped.
     pub scratch: Option<TempDir>,
     pub config: Config,
-    /// Who answers, for what is worked out before a session goes on.
-    pub model: String,
     /// The same settings, as they are at any moment of the session, and what there is to say
     /// about them.
     pub live: Arc<Live>,
@@ -240,7 +238,7 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
     draft::add_all(&ground, &mut draft).await?;
     let session_id = ground.session_id();
     let Draft { parts, options, start, handles, .. } = draft;
-    let Ground { notes, saved, config, live, waits, found, provider, .. } = ground;
+    let Ground { notes, saved, config, live, waits, found, .. } = ground;
     notes.give_to(&live);
     let kinds = extensions::kinds(&options.agents.definitions);
     Ok(Assembled {
@@ -250,7 +248,6 @@ pub async fn assemble(request: Request<'_>) -> Result<Assembled, Failure> {
         start,
         scratch: saved.scratch,
         config,
-        model: provider.model,
         live,
         held: waits,
         skills: found.skills().to_vec(),

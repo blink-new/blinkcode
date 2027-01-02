@@ -59,6 +59,8 @@ fn a_decision_takes_no_time() {
             .with(Behavior::Deny, &format!("Read(./private{number}/**)"));
     }
     let engine = world.engine(rules, true);
+    // Nobody works in a project that was made in this very second. Of a folder that has just changed nothing is kept.
+    std::thread::sleep(Duration::from_secs(4));
     let lines: Vec<String> = include_str!("lines/everyday.txt")
         .lines()
         .filter_map(|line| line.split_once(" | "))

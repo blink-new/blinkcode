@@ -252,8 +252,9 @@ impl Config {
         self.own_folder_of(server)?;
         let words = server.entry.command.iter().filter(|command| command.contains('/'));
         let words = words.chain(&server.entry.args).map(|word| value_of(word));
-        let is_there =
-            |word: &&str| !Path::new(word).is_absolute() && self.project().root.join(word).is_file();
+        let is_there = |word: &&str| {
+            !Path::new(word).is_absolute() && files::may_be_file(&self.project().root.join(word))
+        };
         words.filter(|word| !word.is_empty()).find(is_there).map(str::to_owned)
     }
 
@@ -403,7 +404,7 @@ impl Checker<'_> {
                 .as_ref()
                 .filter(|_| !item.hashes.is_empty())
                 .and_then(|folder| path.strip_prefix(folder).ok());
-            match (hash_of(&path), of_plugin) {
+            match (self.hash_of(&path), of_plugin) {
                 (Ok((hash, _)), Some(inside)) if item.hashes.get(&slashed(inside)) == Some(&hash) => {
                     cleared.push((path, hash))
                 }
@@ -444,7 +445,7 @@ impl Checker<'_> {
         runs.take_by_name(Some(&self.project.root), self.trust.trusted);
         held.unclear.extend(runs.unclear);
         for path in &runs.files {
-            match hash_of(path) {
+            match self.hash_of(path) {
                 Ok((hash, _)) if self.is_approved(path, &hash) => {}
                 Ok((hash, bytes)) => held.files.push(self.describe(path.clone(), hash, bytes)),
                 Err(why) => held.unclear.push(format!("{} can't be read: {why}.", path.display())),
@@ -551,6 +552,14 @@ impl Checker<'_> {
             runs.take_by_name(away.is_none().then_some(&*self.project.root), is_meant);
         }
         runs
+    }
+
+    /// The file as it is now. One on another computer can't be looked at before the person trusts the folder.
+    fn hash_of(&self, path: &Path) -> Result<(String, Vec<u8>), String> {
+        match files::away(path).filter(|_| !self.trust.has_a_yes()) {
+            Some(there) => Err(format!("it leads to another computer, {}", there.display())),
+            None => hash_of(path),
+        }
     }
 
     /// A name that is the same in every worktree.

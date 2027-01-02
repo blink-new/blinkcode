@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_protocol::within_reach;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
@@ -25,6 +26,8 @@ pub struct Places {
     pub project: Option<PathBuf>,
     /// Where the person is, in the project or below it.
     pub folder: Option<PathBuf>,
+    /// Tools whose files nobody may open, by their names in [`Found`].
+    pub without: Vec<&'static str>,
 }
 
 /// A server found in the settings of another tool.
@@ -78,11 +81,15 @@ impl Found {
 /// Every server of every tool we know, in a fixed order. A file that can't be read is reported
 /// as an entry with a problem.
 pub fn find_foreign(places: &Places) -> Vec<Found> {
-    let Places { home, app_settings, project, folder } = places;
+    let Places { home, app_settings, project, folder, without } = places;
     let mut found = Vec::new();
     // In the home folder a file of the project can be one of the person's, which was read already.
     let mut seen: Vec<PathBuf> = Vec::new();
     let mut look = |tool, file: PathBuf, scope, form: Form| {
+        if without.contains(&tool) {
+            return;
+        }
+        let Some(file) = within_reach(file) else { return };
         if !matches!(form, Form::ClaudeProject(_)) {
             // The home folder can have two names: by a link, or a short one on Windows.
             let real = file.canonicalize().unwrap_or_else(|_| file.clone());
@@ -393,7 +400,8 @@ impl Places {
         } else {
             environment("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from)
         };
-        Self { home: home.to_owned(), app_settings, project, folder: std::env::current_dir().ok() }
+        let folder = std::env::current_dir().ok();
+        Self { home: home.to_owned(), app_settings, project, folder, without: Vec::new() }
     }
 }
 

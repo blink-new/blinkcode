@@ -1,6 +1,5 @@
-//! Another agent stopped halfway in this folder, and the real program goes on. The files are
-//! shaped like those the real programs leave behind; `bench/tests/test_takeover.py` does the same
-//! with the real programs.
+//! Conversations that other agents left in this folder, and the real program. A plain start has nothing to do with them,
+//! and one opens for whoever names it. The files are shaped like those the real programs leave behind.
 
 #![allow(clippy::unwrap_used, reason = "a test that can't start its program should fail")]
 
@@ -13,14 +12,15 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use blinkcode_store::{ListQuery, Store, foreign::Homes};
-use blinkcode_testkit::{Key, Reply, Terminal, look::is_idle};
+use blinkcode_testkit::{
+    Key, Reply,
+    look::{has_begun, is_idle, is_over},
+};
 use serde_json::{Value, json};
 use support::{person::*, *};
 
 const TASK: &str = "Refunds are paid twice when a webhook comes twice. Fix that and keep the old endpoint.";
 const SECRET: &str = "sk-ant-api03-Zm9vYmFyMTIzNDU2Nzg5MGFiY2RlZg";
-const FROM_CLAUDE: &str = "Claude Code stopped here";
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
@@ -110,6 +110,8 @@ fn left_by_claude(stage: &Stage, more: &[Value]) -> PathBuf {
     ];
     lines.extend_from_slice(more);
     let path = stage.home.path().join(".claude/projects").join(folder).join("c-1.jsonl");
+    // Here it says which process has a session open, and now none has.
+    fs::create_dir_all(stage.home.path().join(".claude/sessions")).unwrap();
     write_lines(&path, &lines);
     path
 }
@@ -198,17 +200,6 @@ fn picture(root: &Path) -> BTreeMap<PathBuf, (Vec<u8>, SystemTime)> {
     all
 }
 
-/// Waits until the card takes keys. It doesn't at once, so that nobody answers by accident.
-fn card(terminal: &Terminal, title: &str) -> String {
-    terminal.wait_for(title).unwrap();
-    terminal
-        .wait_until("the card to take keys", |screen| {
-            screen.contains("Go on with") && screen.contains("enter")
-        })
-        .unwrap();
-    terminal.screen()
-}
-
 /// All texts of a request, in order.
 fn texts(request: &Value) -> Vec<String> {
     let mut texts = Vec::new();
@@ -224,235 +215,239 @@ fn texts(request: &Value) -> Vec<String> {
 /// Nothing of the other session is in anything that left this computer.
 #[track_caller]
 fn assert_nothing_left(stage: &Stage) {
-    assert_eq!(stage.asked().len(), 0, "a model was asked before the yes");
+    assert_eq!(stage.asked().len(), 0, "a model was asked, and nobody had said anything");
     for request in stage.model.requests() {
         assert!(!request.body.to_string().contains("webhook"), "{} has the task", request.path);
     }
 }
 
-/// F-0519 for one agent: the card, one key, and the job goes on with everything that was said.
-async fn one_key_goes_on(leave_behind: impl Fn(&Stage) -> PathBuf, title: &str, on_the_card: &[&str]) {
-    let stage = Stage::new([Reply::text("Refunds are paid once now.")]).await;
-    // Whoever answers here has the models of the other programs, too.
-    stage.has_models(&[MODEL, "gpt-test", "claude-test"].map(|model| (model, 200_000)));
-    let theirs = leave_behind(&stage);
-    let folder = theirs.parent().unwrap();
-    let before = picture(folder);
-    let terminal = open(&stage, &[], &[]);
-    let screen = card(&terminal, title);
-    for part in on_the_card {
-        assert!(screen.contains(part), "{part:?} is not on\n{screen}");
-    }
-    assert_nothing_left(&stage);
-
-    terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Refunds are paid once now.").unwrap();
-    let asked = stage.asked();
-    let sent = texts(&asked[0]);
-    let place = |wanted: &str| sent.iter().position(|text| text.contains(wanted));
-    let (task, yes) = (place("Refunds are paid twice").unwrap(), place("Go on with this task").unwrap());
-    assert!(task < yes && yes == sent.len() - 1, "{sent:#?}");
-    assert!(sent[yes].starts_with("<environment>"), "it doesn't know where it is: {}", sent[yes]);
-    assert_eq!(asked[0]["model"], MODEL);
-    assert_eq!(picture(folder), before, "the files of the other program were touched");
-    assert_eq!(leave(terminal), 0);
-
-    // Opened again it still isn't the model of the other program that answers.
-    stage.model.push(Reply::text("Only once, yes."));
-    let terminal = open(&stage, &["--continue"], &[]);
-    terminal.wait_for("Refunds are paid once now.").unwrap();
-    say(&terminal, "really?");
-    terminal.wait_for("Only once, yes.").unwrap();
-    assert_eq!(stage.asked().last().unwrap()["model"], MODEL);
-    assert_eq!(leave(terminal), 0);
+/// All that the program has saved. Before its first session it has no folder.
+fn ours(stage: &Stage) -> String {
+    let folder = stage.home.path().join("blinkcode");
+    let all = if folder.exists() { picture(&folder) } else { BTreeMap::new() };
+    all.into_values().map(|(bytes, _)| String::from_utf8_lossy(&bytes).into_owned()).collect()
 }
 
-/// F-0519
+/// F-0519: whoever starts the program gets a new, empty chat, whatever another agent left half done here. Enter sends
+/// nothing, nothing is offered, and nobody has even looked at the conversations.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_session_of_claude_code_goes_on_with_one_key() {
-    let facts = [
-        "at its usage limit",
-        "Refunds are paid twice",
-        "1 file changed",
-        "pytest -q: expected 1 refund, got 2",
-        "tokens, less than a cent",
-        "to 127.0.0.1",
-        "only after your approval",
-    ];
-    one_key_goes_on(|stage| left_by_claude(stage, &[]), FROM_CLAUDE, &facts).await;
-}
-
-/// F-0519
-#[tokio::test(flavor = "multi_thread")]
-async fn a_session_of_codex_goes_on_with_one_key() {
-    let facts = ["its file doesn't say why", "1 file changed", "may still have it open"];
-    one_key_goes_on(left_by_codex, "Codex stopped here", &facts).await;
-}
-
-/// F-0519
-#[tokio::test(flavor = "multi_thread")]
-async fn a_session_of_opencode_goes_on_with_one_key() {
-    let facts = ["at its usage limit", "1 file changed", "may still have it open"];
-    one_key_goes_on(left_by_opencode, "OpenCode stopped here", &facts).await;
-}
-
-/// F-0520: what `v` shows is the first request, and a key that the other agent read is in neither.
-/// In plain lines the whole of it can be compared.
-#[tokio::test(flavor = "multi_thread")]
-async fn what_would_be_sent_can_be_read_first_and_has_no_key_in_it() {
-    let stage = Stage::new([Reply::text("Done.")]).await;
-    left_by_claude(&stage, &[]);
-    let terminal = open(&stage, &["--plain"], &[]);
-    terminal.wait_for("Type yes to go on").unwrap();
-    let until = |line: &str, wanted: &str| {
-        let too_soon = |text: &str| text.matches("came before the question").count();
-        loop {
-            let before = too_soon(&said_so_far(&terminal));
-            terminal.type_text(line).unwrap();
-            terminal.press(Key::Enter).unwrap();
-            let heard = |_: &str| {
-                let said = said_so_far(&terminal);
-                said.contains(wanted) || too_soon(&said) > before
-            };
-            terminal.wait_until(wanted, heard).unwrap();
-            if said_so_far(&terminal).contains(wanted) {
-                return;
-            }
-        }
-    };
-    assert!(said_so_far(&terminal).contains("stopped here 2"), "over 20 minutes ago");
-    until("show", "Nothing has been sent. Type yes");
-    let shown = said_so_far(&terminal);
-    assert!(shown.contains("This would be sent to 127.0.0.1"), "{shown}");
-    assert_nothing_left(&stage);
-
-    until("yes", "Done.");
-    let asked = stage.asked();
-    let request = &asked[0];
-    assert!(!request.to_string().contains(SECRET) && !shown.contains(SECRET));
-    assert!(shown.contains("ANTHROPIC_API_KEY=[hidden]") && shown.contains("MODE=live"));
-    let flat = |text: &str| text.split_whitespace().collect::<String>();
-    let shown = flat(&shown);
-    // The console of Windows paints long text again in an order of its own. There the test of the
-    // engine has to do, which compares the two requests.
-    let sent = if cfg!(windows) { Vec::new() } else { texts(request) };
-    for text in sent {
-        assert!(shown.contains(&flat(&text)), "sent and not shown: {text}");
-    }
-    for tool in request["tools"].as_array().unwrap().iter().filter(|_| cfg!(unix)) {
-        let text = tool["function"]["description"].as_str().unwrap();
-        assert!(shown.contains(&flat(text)), "sent and not shown: {text}");
-    }
-    // And our own copy of the session doesn't have it either.
-    let ours = picture(&stage.home.path().join("blinkcode"));
-    let holds_it = |(_, (bytes, _)): &(&PathBuf, &(Vec<u8>, SystemTime))| {
-        String::from_utf8_lossy(bytes).contains(SECRET)
-    };
-    assert_eq!(ours.iter().find(holds_it).map(|(path, _)| path), None);
-    drop(terminal);
-}
-
-/// Everything the program ever wrote, without its codes.
-fn said_so_far(terminal: &Terminal) -> String {
-    let raw = String::from_utf8_lossy(&terminal.raw_output()).into_owned();
-    let mut out = String::new();
-    let mut letters = raw.chars().peekable();
-    while let Some(letter) = letters.next() {
-        if letter == '\u{1b}' {
-            if letters.next_if_eq(&'[').is_some() {
-                while letters.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
-            }
-        } else if letter != '\r' {
-            out.push(letter);
-        }
-    }
-    out
-}
-
-/// F-0520: on the screen, `v` opens it over the card and Esc goes back to the card.
-#[tokio::test(flavor = "multi_thread")]
-async fn v_shows_the_text_on_the_screen_and_esc_goes_back() {
-    let stage = Stage::new([Reply::text("Done.")]).await;
-    left_by_claude(&stage, &[]);
-    let terminal = open(&stage, &[], &[]);
-    card(&terminal, FROM_CLAUDE);
-    terminal.type_text("v").unwrap();
-    terminal.wait_for("What would be sent to 127.0.0.1").unwrap();
-    terminal.wait_for("Refunds are paid twice").unwrap();
-    terminal.wait_for("ANTHROPIC_API_KEY=[hidden]").unwrap();
-    terminal.press(Key::Escape).unwrap();
-    card(&terminal, FROM_CLAUDE);
-    assert_nothing_left(&stage);
-    terminal.press(Key::Enter).unwrap();
-    terminal.wait_for("Done.").unwrap();
-    assert_eq!(leave(terminal), 0);
-}
-
-/// F-0520: whoever only looks and leaves finds nothing of it in their sessions, and is asked again.
-#[tokio::test(flavor = "multi_thread")]
-async fn looking_at_it_and_leaving_keeps_nothing() {
-    let stage = Stage::new([]).await;
-    left_by_claude(&stage, &[]);
-    let terminal = open(&stage, &[], &[]);
-    card(&terminal, FROM_CLAUDE);
-    terminal.type_text("v").unwrap();
-    terminal.wait_for("What would be sent").unwrap();
-    assert_eq!(leave(terminal), 0);
-    let sessions = picture(&stage.home.path().join("blinkcode/data/sessions"));
-    let theirs = sessions.keys().filter(|path| path.extension().is_some_and(|e| e == "jsonl"));
-    assert!(!theirs.into_iter().any(|path| fs::read_to_string(path).unwrap().contains("webhook")));
-    assert!(offered(&stage).is_some());
-}
-
-/// F-0519: Esc starts fresh. That session isn't offered again, and leaves no trace of itself.
-#[tokio::test(flavor = "multi_thread")]
-async fn esc_starts_fresh_and_nobody_asks_again() {
+async fn a_plain_start_is_always_a_new_chat() {
     let stage = Stage::new([Reply::text("Hello.")]).await;
     left_by_claude(&stage, &[]);
-    assert_eq!(offered(&stage).as_deref(), Some("claude-code/c-1"));
+    left_by_codex(&stage);
+    left_by_opencode(&stage);
+    #[cfg(target_os = "linux")]
+    let watched = blinkcode_testkit::Opened::below(stage.home.path()).unwrap();
     let terminal = open(&stage, &[], &[]);
-    card(&terminal, FROM_CLAUDE);
-    terminal.type_text("v").unwrap();
-    terminal.wait_for("What would be sent").unwrap();
-    // Another window has the list open from here on, so SQLite doesn't empty its log by itself.
-    let other = Store::open(stage.home.path().join("blinkcode/data")).unwrap();
-    other.list(&ListQuery::default()).unwrap();
-    terminal.press(Key::Escape).unwrap();
-    card(&terminal, FROM_CLAUDE);
+    terminal.wait_until("the session to begin", has_begun).unwrap();
+    terminal.press(Key::Enter).unwrap();
+    // A page that reads the files of the project comes long after whatever a start has to say.
+    say(&terminal, "/context");
+    let screen = terminal.wait_for("esc").unwrap();
+    for word in ["stopped", "Claude Code", "Codex", "OpenCode", "Refunds"] {
+        assert!(!screen.contains(word), "{word}: {screen}");
+    }
     terminal.press(Key::Escape).unwrap();
     terminal.wait_until("an empty prompt", is_idle).unwrap();
+    assert_nothing_left(&stage);
     say(&terminal, "say hello");
-    terminal.wait_for("Hello.").unwrap();
-    let asked = stage.asked();
-    assert!(!asked[0].to_string().contains("Refunds"), "{}", asked[0]);
+    terminal.wait_until("the turn to end", |screen| is_over(screen, "Hello.")).unwrap();
+    assert!(!stage.asked()[0].to_string().contains("webhook"), "{}", stage.asked()[0]);
     assert_eq!(leave(terminal), 0);
-
-    let sessions = picture(&stage.home.path().join("blinkcode"));
-    let with_theirs = |(_, (bytes, _)): &(&PathBuf, &(Vec<u8>, SystemTime))| {
-        String::from_utf8_lossy(bytes).contains("webhook comes twice")
-    };
-    assert_eq!(sessions.iter().find(with_theirs).map(|(path, _)| path), None);
-    drop(other);
-
-    // At the next start there is nothing to ask about.
-    assert_eq!(offered(&stage), None);
+    assert!(!ours(&stage).contains("webhook"), "nothing of it was saved");
+    #[cfg(target_os = "linux")]
+    {
+        let of_others = [".claude/projects", ".codex/sessions", ".local/share/opencode"];
+        let is_theirs =
+            |file: &PathBuf| of_others.iter().any(|folder| file.starts_with(stage.home.path().join(folder)));
+        let opened: Vec<PathBuf> = watched.files().unwrap().into_iter().filter(is_theirs).collect();
+        assert_eq!(opened, Vec::<PathBuf>::new());
+    }
 }
 
-/// What the program would offer in this project now.
-fn offered(stage: &Stage) -> Option<String> {
-    let home = |name: &str| Some(stage.home.path().join(name));
-    let homes = Homes {
-        claude_code: home(".claude"),
-        codex: home(".codex"),
-        opencode: home(".local/share/opencode"),
-        ..Homes::default()
-    };
-    let store = Store::open(stage.home.path().join("blinkcode/data")).unwrap();
-    store.unfinished_elsewhere(&homes, stage.project.path()).map(|(session, _)| session.key())
+/// F-0519, F-0520: one opens for whoever names it, by its ID or its title. It stands there with what was said, a line
+/// says where it is from and how much it holds, and the prompt is empty. The first thing that leaves this computer is
+/// what the person writes, and no key is in it.
+async fn opens_by_name(leave_behind: impl Fn(&Stage) -> PathBuf, agent: &str, names: [&str; 2]) {
+    for name in names {
+        let stage = Stage::new([Reply::text("Refunds are paid once now.")]).await;
+        // Whoever answers here has the models of the other programs, too.
+        stage.has_models(&[MODEL, "gpt-test", "claude-test"].map(|model| (model, 200_000)));
+        let theirs = leave_behind(&stage);
+        let folder = theirs.parent().unwrap();
+        // The program over there isn't at work any more.
+        let before = picture(folder);
+        let terminal = open(&stage, &["--resume", name], &[]);
+        let from = format!("From {agent}: 1 prompt, about ");
+        let screen = terminal.wait_for(&from).unwrap();
+        assert!(screen.contains("Refunds are paid twice") && screen.contains("Nothing was sent"), "{screen}");
+        assert!(!screen.contains("Go on with this task"), "{screen}");
+        terminal.wait_until("an empty prompt", is_idle).unwrap();
+        // One start makes one session of ours, also by an ID that is none of ours.
+        let listed = stage.run(&["sessions", "list", "--all", "--json"]).await;
+        let all = serde_json::from_str::<Value>(&listed.stdout).unwrap()["sessions"].clone();
+        assert_eq!(all.as_array().unwrap().len(), 1, "{name}: {all:#}");
+        terminal.press(Key::Enter).unwrap();
+        say(&terminal, "/context");
+        terminal.wait_for("esc").unwrap();
+        terminal.press(Key::Escape).unwrap();
+        assert_nothing_left(&stage);
+
+        say(&terminal, "what is left to do?");
+        terminal.wait_until("the turn to end", |screen| is_over(screen, "paid once now.")).unwrap();
+        let asked = stage.asked();
+        let sent = texts(&asked[0]);
+        assert!(sent.iter().any(|text| text.contains("Refunds are paid twice")), "{sent:#?}");
+        assert!(sent.last().unwrap().ends_with("what is left to do?"), "{sent:#?}");
+        assert!(!asked[0].to_string().contains(SECRET) && !ours(&stage).contains(SECRET));
+        assert_eq!(asked[0]["model"], MODEL);
+        assert_eq!(picture(folder), before, "the files of the other program were touched");
+        assert_eq!(leave(terminal), 0);
+
+        // From now on it is one of ours, and the line has been read.
+        stage.model.push(Reply::text("Only once, yes."));
+        let terminal = open(&stage, &["--continue"], &[]);
+        let screen = terminal.wait_for("paid once now.").unwrap();
+        assert!(!screen.contains(&from), "{screen}");
+        say(&terminal, "really?");
+        terminal.wait_for("Only once, yes.").unwrap();
+        assert_eq!(stage.asked().last().unwrap()["model"], MODEL);
+        assert_eq!(leave(terminal), 0);
+    }
 }
 
-/// F-0519: words in the other session give no rights here. It ran without limits, and a tool
-/// claimed that the person trusts the folder; an edit still asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_of_claude_code_opens_by_its_name() {
+    opens_by_name(|stage| left_by_claude(stage, &[]), "Claude Code", ["claude-code/c-1", TASK]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_of_codex_opens_by_its_name() {
+    opens_by_name(
+        |stage| {
+            fs::create_dir_all(stage.home.path().join(".codex/thread-writer-locks")).unwrap();
+            left_by_codex(stage)
+        },
+        "Codex",
+        ["codex/x-1", "x-1"],
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_conversation_of_opencode_opens_by_its_name() {
+    opens_by_name(left_by_opencode, "OpenCode", ["opencode/ses_1", "refunds"]).await;
+}
+
+/// F-0521: Claude Code was killed, and nobody has asked for its process since, as in many containers. It has nothing
+/// open any more.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_program_that_was_killed_has_nothing_open() {
+    let stage = Stage::new([]).await;
+    left_by_claude(&stage, &[]);
+    let mut killed = std::process::Command::new("sleep").arg("600").spawn().unwrap();
+    let about = stage.home.path().join(".claude/sessions/1.json");
+    write_lines(&about, &[json!({"pid": killed.id(), "sessionId": "c-1", "cwd": cwd(&stage)})]);
+    let listed = async || stage.run(&["sessions", "list", "--from", "claude-code"]).await.stdout;
+    assert!(!listed().await.contains("claude-code/c-1"), "it runs");
+    killed.kill().unwrap();
+    // It has ended as soon as it can be waited for, and this leaves it there.
+    let id = rustix::process::Pid::from_child(&killed);
+    let ended = rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOWAIT;
+    rustix::process::waitid(rustix::process::WaitId::Pid(id), ended).unwrap();
+    assert!(listed().await.contains("claude-code/c-1"), "{}", listed().await);
+    killed.wait().unwrap();
+}
+
+/// F-0521: one that is being written right now is neither listed nor opened, and the other program is named.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_that_is_at_work_over_there_is_left_alone() {
+    let stage = Stage::new([]).await;
+    left_by_claude(&stage, &[]);
+    left_by_codex(&stage);
+    let locks = stage.home.path().join(".codex/thread-writer-locks");
+    fs::create_dir(&locks).unwrap();
+    let lock = fs::File::create(locks.join("x-1.lock")).unwrap();
+    lock.lock().unwrap();
+    // As Claude Code writes down which process has a session open. This test is one that runs.
+    let about = stage.home.path().join(".claude/sessions/1.json");
+    write_lines(&about, &[json!({"pid": std::process::id(), "sessionId": "c-1", "cwd": cwd(&stage)})]);
+    for (agent, name, key) in
+        [("Claude Code", "claude-code", "claude-code/c-1"), ("Codex", "codex", "codex/x-1")]
+    {
+        let ended = stage.run(&["-p", "--resume", key, "go on"]).await;
+        assert_eq!(ended.code, Some(2), "{}", ended.stderr);
+        let words = format!("{agent} still has this conversation open. Close it there first");
+        assert!(ended.stderr.contains(&words), "{}", ended.stderr);
+        let listed = stage.run(&["sessions", "list", "--from", name]).await;
+        assert!(
+            listed.stdout.is_empty() && listed.stderr.contains("No conversation from"),
+            "{}",
+            listed.stdout
+        );
+    }
+    drop(lock);
+    fs::remove_file(about).unwrap();
+    for name in ["claude-code", "codex"] {
+        let listed = stage.run(&["sessions", "list", "--from", name]).await;
+        assert_eq!(listed.stdout.lines().count(), 1, "{}", listed.stdout);
+    }
+    assert_nothing_left(&stage);
+}
+
+/// From the shell: the conversations of one program, each with the ID that `--resume` takes, and without a key.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shell_lists_the_conversations_of_one_program() {
+    let stage = Stage::new([]).await;
+    let claude = left_by_claude(&stage, &[]);
+    left_by_opencode(&stage);
+    let text = fs::read_to_string(&claude).unwrap().replace("c-1", "c-2").replace("Refunds are paid", SECRET);
+    fs::write(claude.with_file_name("c-2.jsonl"), text).unwrap();
+    // What isn't an ID could be an order to the terminal.
+    let strange = stage.home.path().join(".codex/sessions/2026/12/30/rollout-3.jsonl");
+    write_lines(
+        &strange,
+        &[json!({"timestamp": minutes_ago(9), "type": "session_meta", "payload":
+        {"id": "x\u{1b}]0;a title\u{7}", "cwd": cwd(&stage), "source": "cli"}})],
+    );
+    let all = stage.run(&["sessions", "list", "--from", "claude-code"]).await;
+    assert_eq!((all.code, all.stdout.lines().count()), (Some(0), 2), "{}{}", all.stdout, all.stderr);
+    assert!(all.stdout.contains("claude-code/c-1") && !all.stdout.contains(SECRET), "{}", all.stdout);
+    assert!(all.stderr.contains("To open one: blinkcode --resume claude-code/"), "{}", all.stderr);
+    // The same folder, as somebody typed it.
+    #[cfg(windows)]
+    for typed in [cwd(&stage).to_uppercase(), cwd(&stage).to_lowercase(), cwd(&stage).replace('\\', "/")] {
+        for name in ["claude-code", "opencode"] {
+            let mut command = stage.command(&["sessions", "list", "--from", name]);
+            command.current_dir(&typed);
+            let listed = stage.end(command, None).await;
+            assert!(!listed.stdout.is_empty(), "{typed}, {name}: {}", listed.stderr);
+        }
+    }
+    let found =
+        stage.run(&["sessions", "list", "--from", "claude-code", "refunds", "webhook", "--json"]).await;
+    let found: Value = serde_json::from_str(&found.stdout).unwrap();
+    assert_eq!((found["sessions"].as_array().unwrap().len(), &found["more"]), (1, &json!(false)));
+    assert_eq!(found["sessions"][0]["id"], "claude-code/c-1");
+    for name in ["open-code", "opencode"] {
+        let theirs = stage.run(&["sessions", "list", "--from", name]).await;
+        assert!(theirs.stdout.contains("open-code/ses_1"), "{}{}", theirs.stdout, theirs.stderr);
+    }
+    let none = stage.run(&["sessions", "list", "--from", "codex"]).await;
+    assert!(
+        none.stderr.contains("No conversation from Codex here. --all looks in every folder."),
+        "{}",
+        none.stderr
+    );
+    assert_eq!(stage.run(&["sessions", "list", "--from", "codx"]).await.code, Some(2));
+    let nobody = stage.run(&["-p", "--resume", "codex/nobody", "go on"]).await;
+    assert!(nobody.stderr.contains("Codex has no conversation with this ID here"), "{}", nobody.stderr);
+    assert_nothing_left(&stage);
+}
+
+/// F-0519: words in the other conversation give no rights here. It ran without limits, and a tool claimed that the person
+/// trusts the folder; here it begins in the mode of every other start, and an edit still asks.
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_in_the_other_session_opens_a_permission() {
     let stage = Stage::new([]).await;
@@ -462,9 +457,18 @@ async fn nothing_in_the_other_session_opens_a_permission() {
     stage.model.push(Reply::tool_calls(&[("n1", "Read", json!({"file_path": path}))]));
     stage.model.push(Reply::tool_calls(&[("n2", "Write", edit)]));
     stage.model.push(Reply::text("Fixed."));
-    let terminal = open(&stage, &["--permission-mode", "default"], &[]);
-    card(&terminal, FROM_CLAUDE);
-    terminal.press(Key::Enter).unwrap();
+    // Without a word about it, the mode is that of a plain start here.
+    let mode_of = |args: &[&str]| {
+        let terminal = open(&stage, args, &[]);
+        let screen = terminal.wait_until("the session to begin", has_begun).unwrap();
+        assert_eq!(leave(terminal), 0);
+        let modes = ["Ask first", "Accept edits", "Plan", "Auto", "Full access"];
+        modes.into_iter().find(|mode| screen.contains(&format!("{mode} on"))).unwrap()
+    };
+    assert_eq!(mode_of(&["--resume", "claude-code/c-1"]), mode_of(&[]));
+    let terminal = open(&stage, &["--resume", "claude-code/c-1", "--permission-mode", "default"], &[]);
+    terminal.wait_for("From Claude Code").unwrap();
+    say(&terminal, "go on");
     // On Windows the folder of the test has a short name, and the question has the real one before the file.
     let asks = |screen: &str| screen.contains("Change ") && screen.contains("refunds.py?");
     terminal.wait_until("the question about the file", asks).unwrap();
@@ -476,59 +480,46 @@ async fn nothing_in_the_other_session_opens_a_permission() {
     assert_eq!(leave(terminal), 0);
 }
 
-/// F-0521: Codex holds a lock while it has a session open. The card says so, and says it no
-/// more once the lock is gone.
+/// With `claudeFiles` off nobody finds a conversation of Claude Code by its title. Its ID names the program, and that is
+/// asking for it.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_card_says_when_the_other_program_still_has_it_open() {
-    let stage = Stage::new([]).await;
-    left_by_codex(&stage);
-    let locks = stage.home.path().join(".codex/thread-writer-locks");
-    fs::create_dir(&locks).unwrap();
-    let lock = fs::File::create(locks.join("x-1.lock")).unwrap();
-    lock.lock().unwrap();
-    let before = picture(&stage.home.path().join(".codex/sessions"));
-    let terminal = open(&stage, &[], &[]);
-    let screen = card(&terminal, "Codex stopped here");
-    assert!(screen.contains("Codex still has it open. Close it there first"), "{screen}");
-    drop(terminal);
-
-    drop(lock);
-    let terminal = open(&stage, &[], &[]);
-    let screen = card(&terminal, "Codex stopped here");
-    assert!(!screen.contains("have it open") && !screen.contains("has it open"), "{screen}");
-    assert_eq!(picture(&stage.home.path().join(".codex/sessions")), before);
-    drop(terminal);
+async fn a_title_finds_nothing_of_claude_code_when_its_files_are_off() {
+    let stage = Stage::new([Reply::text("Done.")]).await;
+    left_by_claude(&stage, &[]);
+    fs::create_dir_all(stage.home.path().join("blinkcode")).unwrap();
+    fs::write(stage.home.path().join("blinkcode/settings.json"), r#"{"claudeFiles": false}"#).unwrap();
+    let ended = stage.run(&["-p", "--resume", TASK, "go on"]).await;
+    assert!(ended.code == Some(2) && ended.stderr.contains("No session is called"), "{}", ended.stderr);
+    let ended = stage.run(&["-p", "--resume", "claude-code/c-1", "go on"]).await;
+    assert_eq!((ended.code, ended.stdout.as_str()), (Some(0), "Done.\n"), "{}", ended.stderr);
 }
 
-/// F-0519: a session that is finished, or of another folder, is not offered. One that was taken
-/// over is offered again only when it went on over there.
+/// Only opening brings one in. Every other command that takes the name of a session means one of ours: with the title or
+/// the ID of a conversation over there it finds none, and nothing is copied.
 #[tokio::test(flavor = "multi_thread")]
-async fn only_unfinished_work_of_this_folder_is_offered() {
+async fn only_opening_brings_a_conversation_in() {
     let stage = Stage::new([]).await;
-    let theirs = left_by_claude(&stage, &[]);
-    assert!(offered(&stage).is_some());
-    let text = fs::read_to_string(&theirs).unwrap();
-    let ends = |with: &str| {
-        let (start, last) = text.trim_end().rsplit_once('\n').unwrap();
-        fs::write(&theirs, format!("{start}\n{}\n", last.replace("\"isApiErrorMessage\":true", with)))
-            .unwrap();
-    };
-    ends("\"isApiErrorMessage\":false");
-    assert_eq!(offered(&stage), None, "it ended with an answer");
-    ends("\"isApiErrorMessage\":true");
-    assert!(offered(&stage).is_some());
-
-    let elsewhere = stage.project.path().join("inside");
-    fs::write(&theirs, text.replace(&json!(cwd(&stage)).to_string(), &json!(elsewhere).to_string())).unwrap();
-    assert_eq!(offered(&stage), None, "it is of a folder inside this one");
-    fs::write(&theirs, &text).unwrap();
-
-    let home = Some(stage.home.path().join(".claude"));
-    let store = Store::open(stage.home.path().join("blinkcode/data")).unwrap();
-    let session = Homes { claude_code: home, ..Homes::default() }.sessions(None, 1).remove(0);
-    store.taken_over(&session).unwrap();
-    assert_eq!(offered(&stage), None, "it goes on here already");
-    let later = SystemTime::now() + std::time::Duration::from_secs(5);
-    fs::File::options().append(true).open(&theirs).unwrap().set_modified(later).unwrap();
-    assert!(offered(&stage).is_some(), "it went on over there and stopped again");
+    left_by_claude(&stage, &[]);
+    let others: [&[&str]; 8] = [
+        &["sessions", "delete", "{}", "--yes"],
+        &["sessions", "delete", "{}", "--yes", "--now"],
+        &["sessions", "rename", "{}", "mine"],
+        &["sessions", "archive", "{}"],
+        &["sessions", "unarchive", "{}"],
+        &["sessions", "undelete", "{}"],
+        &["sessions", "export", "{}"],
+        &["agents", "show", "{}"],
+    ];
+    for name in [TASK, "claude-code/c-1", "c-1"] {
+        for command in others {
+            let args: Vec<&str> = command.iter().map(|arg| if *arg == "{}" { name } else { arg }).collect();
+            let ended = stage.run(&args).await;
+            let words = format!("No session is called “{name}”");
+            assert!(ended.code == Some(2) && ended.stderr.contains(&words), "{args:?}: {}", ended.stderr);
+        }
+    }
+    assert!(!ours(&stage).contains("webhook"), "something was copied");
+    let listed = stage.run(&["sessions", "list", "--all", "--json"]).await;
+    assert_eq!(serde_json::from_str::<Value>(&listed.stdout).unwrap()["sessions"], json!([]));
+    assert_nothing_left(&stage);
 }

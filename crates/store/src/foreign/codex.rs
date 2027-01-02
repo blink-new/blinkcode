@@ -13,13 +13,13 @@ use blinkcode_protocol::{Part, Role, ToolContent, ToolResult};
 use serde_json::{Value, json};
 
 use super::{
-    Agent, ForeignSession, MOST_FILES, Stopped, belongs, each_line, ends, newest, open,
+    Agent, ForeignSession, MOST_FILES, Stopped, Wanted, belongs, each_line, ends, newest, open,
     story::{Step, Story, our_call, picture, stopped_by},
     text, time,
 };
 use crate::{Result, StoreError};
 
-pub(super) fn sessions(home: &Path, project: Option<&Path>, limit: usize) -> Vec<ForeignSession> {
+pub(super) fn sessions(home: &Path, project: Option<&Wanted>, limit: usize) -> Vec<ForeignSession> {
     let named = |name: &str| {
         name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"))
     };
