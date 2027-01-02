@@ -400,7 +400,7 @@ def main() -> None:
     if unknown := set(options.only or []) - set(known):
         parser.error(f"unknown programs: {', '.join(sorted(unknown))}")
     chosen = [
-        replace(program, version=f"{source_version()}, main at {_commit('crates', 'Cargo.lock')[:7]}")
+        replace(program, version=f"{source_version()}, built at {_commit('crates', 'Cargo.lock')[:7]}")
         if program.from_source
         else program
         for key, program in known.items()
