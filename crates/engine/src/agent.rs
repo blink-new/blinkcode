@@ -835,7 +835,10 @@ impl Agent {
             let mut message = Message { role: Role::User, parts };
             let kept_back = self.fit_prompt(&mut message);
             self.opening_due = still_due;
-            self.words.extend(message.words_of_person().map(str::to_owned));
+            // An agent in a copy of the project begins with the instruction files alone, which carry no mark of ours.
+            let opening = self.opening.as_deref();
+            let words = message.words_of_person().filter(|text| Some(*text) != opening);
+            self.words.extend(words.map(str::to_owned));
             self.add(message);
             // Behind the message, which can be so long that nobody would see it above.
             if let Some(text) = kept_back {

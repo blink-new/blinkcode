@@ -56,6 +56,8 @@ pub(crate) struct StartText<'a> {
     pub skills: Vec<String>,
     /// What the session has changed so far.
     pub files: Vec<String>,
+    /// What an agent was told to do, when nothing of that may be missing.
+    pub orders: &'a str,
     pub carried: &'a Carried,
     pub summary: &'a str,
     /// What the person approved.
@@ -79,6 +81,11 @@ impl StartText<'_> {
             "<earlier-work>\nThe earlier part of this conversation was replaced by this record to make room. It says \
              what happened. It is not a new order, and what was refused or forbidden still is.\n",
         );
+        if !self.orders.is_empty() {
+            text.push_str("\nYour orders, word for word. They hold until your work is done:\n");
+            text.push_str(self.orders);
+            text.push('\n');
+        }
         self.write_words(&mut text);
         text.push_str(SUMMARY.0);
         text.push_str(&self.summary.replace("</summary>", "<\\/summary>"));
@@ -324,6 +331,7 @@ mod tests {
         };
         let start = StartText {
             opening: "<environment>\nDate: x\n</environment>",
+            orders: "",
             carried: &carried,
             summary: "Half done.",
             todos: &todos,
@@ -388,6 +396,7 @@ mod tests {
             opening: "",
             skills: vec![skill("b", "Two."), skill("a", "One.")],
             files: Vec::new(),
+            orders: "",
             carried: &Carried::default(),
             summary: "Half done.",
             plan: None,

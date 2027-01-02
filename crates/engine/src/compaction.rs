@@ -5,7 +5,7 @@
 //! early, while the work goes on, so nobody waits for it. The person's own words are kept as
 //! they are, and the session file keeps everything.
 
-use std::{sync::Arc, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 
 use blinkcode_api::ModelError;
 use blinkcode_models::{estimate_message, estimate_tokens};
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     ModelInfo, RetryPolicy,
     agent::{Agent, NO_TOOLS, Stop, from_program, longest_answer, margin, writes_a_call},
-    fit::within,
+    fit::{keep_within, within},
     hooks::Moment,
     host::{AgentHost, Wanted},
     listen::{Call, Heard},
@@ -37,6 +37,10 @@ const ENOUGH_PERCENT: u64 = 60;
 const PREPARE_PERCENT: u64 = 85;
 /// The room the person's own words may take, as a share of the limit.
 const WORDS_PERCENT: u64 = 25;
+/// The same for the orders of an agent that may not lose them. They take it from the words, which get this
+/// much in any case.
+const ORDERS_PERCENT: u64 = 30;
+const LEAST_WORDS_PERCENT: u64 = 5;
 /// The same for the summary. A model can write a longer one than it was asked for.
 const SUMMARY_PERCENT: u64 = 20;
 /// The same for the plan, and for the texts of skills.
@@ -463,8 +467,13 @@ impl Agent {
         let summary = within(&summary, self.compaction.limit(info) * SUMMARY_PERCENT / 100);
         let in_the_middle = !self.history.ends_with_answer();
         let limit = self.compaction.limit(info);
-        let carried =
-            carry(&self.words, &self.rules, limit * WORDS_PERCENT / 100, &*self.host.shared.parts.log);
+        let log = &*self.host.shared.parts.log;
+        let mut orders: String =
+            self.host.told.iter().filter(|piece| piece.stays).map(|piece| &*piece.text).collect();
+        keep_within(&mut orders, limit * ORDERS_PERCENT / 100, log);
+        let taken = estimate_tokens(&orders);
+        let room = (limit * WORDS_PERCENT / 100).saturating_sub(taken).max(limit * LEAST_WORDS_PERCENT / 100);
+        let carried = carry(&self.words_beside_orders(), &self.rules, room, log);
         if carried.rules_left_out > 0 {
             let text = format!(
                 "{} of your rules have no room in the window of this model. It is told to read them in a file.",
@@ -479,6 +488,7 @@ impl Agent {
             opening: self.opening.as_deref().unwrap_or_default(),
             skills: skills_in(&self.history.messages()[..upto], limit * SKILLS_PERCENT / 100),
             files: self.changed_files().await,
+            orders: &orders,
             carried: &carried,
             summary: &summary,
             plan: plan.map(|plan| within(&plan, limit * PLAN_PERCENT / 100)),
@@ -503,6 +513,16 @@ impl Agent {
             kept_from,
             cleared_before: None,
         });
+    }
+
+    /// What was said to it, without what it has as its orders already.
+    fn words_beside_orders(&self) -> Cow<'_, [String]> {
+        let orders: Vec<&str> =
+            self.host.told.iter().filter(|piece| piece.stays).map(|piece| &*piece.text).collect();
+        if orders.is_empty() {
+            return Cow::Borrowed(&self.words);
+        }
+        self.words.iter().filter(|words| !orders.contains(&words.as_str())).cloned().collect()
     }
 
     /// Asks for a summary of everything so far. The request begins like the last one, so most

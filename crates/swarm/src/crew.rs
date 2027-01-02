@@ -126,12 +126,31 @@ pub enum Role {
     Reviewer,
 }
 
+/// A piece of what an agent is told at the start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    pub text: String,
+    /// It is there word for word as long as the agent works, however long that is. Of the other pieces a
+    /// summary keeps as much as there is room for.
+    pub stays: bool,
+}
+
+impl Told {
+    pub fn stays(text: impl Into<String>) -> Self {
+        Self { text: text.into(), stays: true }
+    }
+
+    pub fn beside(text: impl Into<String>) -> Self {
+        Self { text: text.into(), stays: false }
+    }
+}
+
 /// An agent to start.
 pub struct Hire {
     pub role: Role,
     /// What the person sees: the name of the task.
     pub title: String,
-    pub words: String,
+    pub words: Vec<Told>,
     pub model: String,
     /// `None` is the person's own folder, which only the lead reads.
     pub place: Option<Place>,

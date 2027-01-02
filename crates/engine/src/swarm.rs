@@ -233,7 +233,8 @@ impl Crew for Team {
             (order.role != Role::Lead).then(|| self.host.shared.instructions.clone().unwrap_or_default());
         let (id, work) = self.host.start_order(Order {
             kind: Self::kind(order.role, order.more),
-            prompt: order.words,
+            prompt: order.words.iter().map(|piece| &*piece.text).collect(),
+            told: order.words,
             title: order.title,
             model: Some(order.model),
             place: Some(place),
