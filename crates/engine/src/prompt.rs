@@ -44,7 +44,10 @@ pub struct Opening {
     pub added_folders: Vec<String>,
     /// Such as `Linux x86_64`.
     pub system: String,
+    /// The person's own.
     pub shell: String,
+    /// What a command has to do without, where no Bash and no Zsh runs it. A sentence, and empty everywhere else.
+    pub plain_shell: String,
     /// Whether a person can answer questions.
     pub attended: bool,
     /// What else the model should know: instruction files, notes, the skills it can load.
@@ -74,6 +77,9 @@ impl Opening {
         line("Also open", &self.added_folders.join(", "));
         line("System", &self.system);
         line("Shell", &self.shell);
+        if !self.plain_shell.is_empty() {
+            writeln!(text, "{}", self.plain_shell).ok();
+        }
         if !self.attended {
             text.push_str(
                 "Nobody can answer questions in this run. Decide by yourself, and finish the whole task in one go.\n",
@@ -134,5 +140,11 @@ mod tests {
             "<environment>\nDate: 2026-12-30\nWorking folder: /work/shop\n</environment>\n\nUse tabs."
         );
         assert!(Opening::default().text().contains("Nobody can answer questions"));
+        let plain = Opening { plain_shell: "Commands run in `sh`.".into(), more: Vec::new(), ..opening };
+        assert!(
+            plain.text().ends_with("/work/shop\nCommands run in `sh`.\n</environment>"),
+            "{}",
+            plain.text()
+        );
     }
 }

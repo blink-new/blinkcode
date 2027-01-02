@@ -58,9 +58,39 @@ fn opening(cwd: &Path, attended: bool) -> Opening {
         cwd: cwd.display().to_string(),
         system: format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
         shell: std::env::var("SHELL").unwrap_or_default(),
+        plain_shell: plain_shell(),
         attended,
         ..Opening::default()
     }
+}
+
+/// The tool is called Bash, and a slim container has none. There a model has to know it: what only Bash reads is a
+/// question of the rules, or does something else.
+#[cfg(unix)]
+fn plain_shell() -> String {
+    let (program, _) = blinkcode_config::shell();
+    let real = program.canonicalize().unwrap_or_else(|_| program.clone());
+    about_shell(&program, &real)
+}
+
+/// Windows runs the Bash of Git, or PowerShell with a tool of its own.
+#[cfg(not(unix))]
+fn plain_shell() -> String {
+    String::new()
+}
+
+/// `real` is the file that `program` leads to: `/bin/sh` is dash on Debian, and BusyBox on Alpine.
+#[cfg(unix)]
+fn about_shell(program: &Path, real: &Path) -> String {
+    let name = |path: &Path| path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if matches!(&*name(program), "bash" | "zsh") {
+        return String::new();
+    }
+    let real = Some(name(real)).filter(|real| *real != "sh").map(|real| format!(" ({real})"));
+    format!(
+        "Commands run in `sh`{}, not in Bash. Write them for a plain `sh`, without `[[ ]]`, `{{a,b}}`, `<<<` or `<( )`.",
+        real.unwrap_or_default()
+    )
 }
 
 /// What a conversation begins with, and begins with again after a summary.
@@ -224,6 +254,28 @@ fn shorten(status: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With Bash or Zsh nothing is said, so what a model reads first stays as it is, letter for letter.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_knows_when_there_is_no_bash() {
+        for shell in ["/bin/bash", "/run/current-system/sw/bin/bash", "/bin/zsh"] {
+            // Debian keeps its programs in `/usr/bin`, and NixOS each in a folder of its own.
+            assert_eq!(about_shell(Path::new(shell), Path::new("/nix/store/x/bin/other")), "", "{shell}");
+        }
+        for (real, name) in [
+            ("/usr/bin/dash", "`sh` (dash), not"),
+            ("/bin/busybox", "`sh` (busybox), not"),
+            ("/bin/sh", "`sh`, not"),
+        ] {
+            let said = about_shell(Path::new("/bin/sh"), Path::new(real));
+            assert!(said.starts_with("Commands run in ") && said.contains(name), "{said}");
+            assert!(said.contains("without `[[ ]]`, `{a,b}`, `<<<` or `<( )`."), "{said}");
+        }
+        let has_bash = blinkcode_config::shell().0 != Path::new("/bin/sh");
+        let text = opening(Path::new("/work"), true).text();
+        assert_eq!(text.contains("Commands run in"), !has_bash, "{text}");
+    }
 
     #[test]
     fn a_long_status_is_cut() {
