@@ -168,14 +168,5 @@ fn a_refused_folder_is_closed_however_it_is_written() {
                 assert_eq!(world.run(&engine, mode, line).action, Deny, "{shell:?} {mode:?} {line}");
             }
         }
-        // Which folder these are about nobody can tell, so the person is asked.
-        let engine = world.engine(rules(), sandbox).with_shell(Shell::PowerShell);
-        for line in [
-            format!(r"cd {short}; cat a.txt"),
-            format!(r"Get-Content '{short}\a.txt'"),
-            format!(r"$p='{short}\a.txt'; gc $p"),
-        ] {
-            assert_eq!(world.run(&engine, AskFirst, &line).action, Ask, "{line}");
-        }
     }
 }

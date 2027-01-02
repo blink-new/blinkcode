@@ -202,7 +202,11 @@ impl SessionHost for ForPerson {
     }
 
     fn background_event(&self, id: &str, note: String, ended: bool) {
-        self.0.hear_background(id, note, ended, Input::Aside);
+        self.0.hear_background(id, note, ended.then_some(None), Input::Aside);
+    }
+
+    fn background_ended(&self, id: &str, note: String, code: Option<i32>) {
+        self.0.hear_background(id, note, Some(code), Input::Aside);
     }
 }
 

@@ -36,8 +36,7 @@ impl App {
                 }
             }
             Hit::Agent(id) => {
-                self.agent_list = None;
-                self.show_agent(Some(id));
+                self.open_listed(id);
             }
             Hit::Agents => self.open_agents(),
             Hit::Key(key) => self.known_key(key),
@@ -69,7 +68,7 @@ impl App {
         if !self.questions.takes_clicks() {
             return;
         }
-        self.questions.has_words = !self.draft.is_blank();
+        self.tell_questions();
         self.questions.lend(self.now);
         let is_new = self.questions.is_last_page_new();
         if let Some(ask) = self.questions.asked() {

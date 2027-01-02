@@ -66,6 +66,11 @@ impl App {
         self.is_marked && self.given_back.as_ref().is_some_and(|words| *words == self.draft.words())
     }
 
+    /// A paste was opened to read it, and nothing has changed since.
+    pub(super) fn has_opened_paste(&self) -> bool {
+        self.opened_paste.as_ref().is_some_and(|words| *words == self.draft.words())
+    }
+
     /// Something is typed or pasted. It takes the place of marked words, and Up brings those back.
     pub(super) fn replace_marked_words(&mut self) {
         if self.has_marked_words() {

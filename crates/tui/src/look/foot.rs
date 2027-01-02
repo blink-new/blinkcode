@@ -24,6 +24,8 @@ const LEAST_METER: usize = 4;
 const LEAST_MODEL: usize = 8;
 /// Below this width everything stands closer together, so that the model has a place.
 const TIGHT: usize = 60;
+/// From this width on, in a window of 100 columns, nothing has to be short.
+const WIDE: usize = 84;
 
 pub struct Foot<'a> {
     pub mode: Option<PermissionMode>,
@@ -35,14 +37,19 @@ pub struct Foot<'a> {
     pub has_no_walls: bool,
     /// How many agents are at work.
     pub agents: usize,
+    /// And how many commands go on in the background.
+    pub commands: usize,
     pub pull_request: Option<&'a PullRequest>,
     pub meter: &'a Meter,
     /// What was spent, for those who want to see it all the time.
     pub has_cost: bool,
-    /// It stands in the head otherwise.
+    /// It stands below the large name otherwise.
     pub has_model: bool,
     /// Nothing was said yet, so there is room for how to change the mode.
     pub is_start: bool,
+    /// The keys that change the mode and show the agents, when there are some.
+    pub mode_key: Option<String>,
+    pub agents_key: Option<String>,
     /// An agent has its own model, and nothing of it can be changed from here.
     pub can_change: bool,
 }
@@ -68,7 +75,7 @@ impl Foot<'_> {
         if (ROOM_FOR_ALL..TIGHT).contains(&width) && tight.width() <= room {
             tight
         } else {
-            self.meter.line(room, self.has_cost)
+            self.meter.line(room, self.has_cost, width >= WIDE)
         }
     }
 
@@ -114,7 +121,9 @@ impl Foot<'_> {
             (
                 2,
                 2,
-                self.effort.filter(|_| self.has_model).and_then(|effort| words(effort_beside(effort), SOFT)),
+                self.effort
+                    .filter(|_| self.has_model)
+                    .and_then(|effort| words(&effort_beside(effort, width >= WIDE), SOFT)),
                 list("/effort "),
             ),
             (0, wide, mode, list("/mode ")),
@@ -123,13 +132,22 @@ impl Foot<'_> {
                 1,
                 self.mode
                     .filter(|_| self.is_start && self.can_change)
-                    .and_then(|_| words("(shift+tab change)", SOFT)),
+                    .and(self.mode_key.as_ref())
+                    .and_then(|key| words(&format!("({key} change)"), SOFT)),
                 Some(Hit::Key(next_mode)),
             ),
             (4, wide, words("No sandbox", SOFT).filter(|_| self.has_no_walls), None),
             (8, wide, self.view.and_then(|view| words(view, SOFT)), list("/view ")),
             (5, wide, self.agents(), Some(Hit::Agents)),
-            (7, 1, words("(ctrl+t)", SOFT).filter(|_| self.agents > 0), Some(Hit::Agents)),
+            (
+                7,
+                1,
+                self.agents_key
+                    .as_ref()
+                    .filter(|_| self.agents + self.commands > 0)
+                    .and_then(|key| words(&format!("({key})"), SOFT)),
+                Some(Hit::Agents),
+            ),
             (6, wide, self.pull_request.map(in_short), address),
         ];
         let mut fits = [false; 9];
@@ -155,7 +173,10 @@ impl Foot<'_> {
     }
 
     fn agents(&self) -> Option<(String, Style)> {
-        (self.agents > 0).then(|| (format::plural(self.agents, "agent", "agents"), TEXT))
+        let count = |count: usize, one, many| (count > 0).then(|| format::plural(count, one, many));
+        let both = [count(self.agents, "agent", "agents"), count(self.commands, "command", "commands")];
+        let both: Vec<String> = both.into_iter().flatten().collect();
+        (!both.is_empty()).then(|| (both.join(", "), TEXT))
     }
 }
 
@@ -195,9 +216,10 @@ pub fn mode_name(mode: PermissionMode) -> &'static str {
     }
 }
 
-/// Beside the name of a model, where `off` alone would say something else.
-pub fn effort_beside(effort: Effort) -> &'static str {
-    if effort == Effort::Off { "thinking off" } else { effort_name(effort) }
+/// Beside the name of a model. `low` alone is for who knows it already, and `off` alone would say something else.
+pub fn effort_beside(effort: Effort, has_room: bool) -> String {
+    let name = effort_name(effort);
+    if has_room || effort == Effort::Off { format!("thinking {name}") } else { name.to_owned() }
 }
 
 /// As it is typed after `/effort`.

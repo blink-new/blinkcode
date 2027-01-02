@@ -316,13 +316,15 @@ async fn nothing_of_ours_is_left_after_real_work() {
     let skill = stage.home.path().join(".claude/skills/work");
     fs::create_dir_all(&skill).unwrap();
     fs::write(skill.join("SKILL.md"), "---\ndescription: How we work.\n---\nWell.\n").unwrap();
-    let worked = stage.run(&["-p", "/work", "--permission-mode", "bypass"]).await;
+    let worked = stage.run(&["-p", "/work", "--permission-mode", "bypass", "--add-dir", "."]).await;
     assert_eq!(worked.code, Some(0), "{}", worked.stderr);
     stage.has_openai_nowhere();
     let saved = stage.run_with_stdin(&["login", "openai", "--with-key", "--save-in-file"], "sk-one").await;
     assert_eq!(saved.code, Some(0), "{}", saved.stderr);
     let folder = stage.home.path().join("blinkcode");
-    for name in ["data/sessions", "data/provider-keys.json", "data/skills-used.json"] {
+    for name in
+        ["data/sessions", "data/provider-keys.json", "data/skills-used.json", "data/named-folders.json"]
+    {
         assert!(folder.join(name).exists(), "{name}");
     }
 

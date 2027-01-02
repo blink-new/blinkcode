@@ -2,7 +2,7 @@
 
 use std::{
     cell::RefCell,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ffi::OsStr,
     fs::{self, File},
     io::{self, ErrorKind},
@@ -29,7 +29,7 @@ use super::{
     belongs::{self, History, IsOpen, Root},
     db::{self, Contents, Db, Held, KnownFile, Origin, Row, Saved},
     hand,
-    place::{self, Extra, Folder, Kept, Kind, Source, Stat, Way},
+    place::{self, Age, Extra, Folder, Kept, Kind, Source, Stamp, Stat, Way},
     repository::Repository,
     text::keep_format,
     walk::{self, Found, threads},
@@ -71,6 +71,8 @@ pub(crate) struct Core {
     /// Looks that go on beside whoever began them.
     pending: AtomicUsize,
     looked_at: AtomicUsize,
+    /// What commands have changed whose looks were done by others.
+    looked: Mutex<HashMap<i64, CommandChanges>>,
     /// One change of files at a time in this program. Between programs, a file lock.
     changing: Mutex<()>,
     no_clones: AtomicBool,
@@ -117,7 +119,38 @@ struct Catalog {
     generation: i64,
     /// Every recorded change up to this one is in it.
     absorbed: i64,
+    /// When each folder was looked at last, as far as this program knows.
+    seen: HashMap<String, i64>,
 }
+
+/// What one look at the project has seen, in nanoseconds since 1970.
+#[derive(Default)]
+struct Times {
+    /// When it passed each folder.
+    seen: HashMap<String, i64>,
+    /// Of each folder and each file that is different, as it was before we touched it.
+    changed: HashMap<String, Stamp>,
+}
+
+/// The nearest folder above this that is among them, with what is known of it.
+fn above<'a, T: Copy>(folders: &HashMap<String, T>, name: &'a str) -> Option<(&'a str, T)> {
+    let above = Path::new(name).ancestors().skip(1).filter_map(Path::to_str);
+    above.filter_map(|folder| Some((folder, *folders.get(folder)?))).next()
+}
+
+/// A file that is different, as far as it says who did it.
+struct Change<'a> {
+    name: &'a str,
+    is_new: bool,
+    is_gone: bool,
+    /// When the look before this one passed it.
+    seen: Option<i64>,
+    /// When it was changed last. Of what is gone, its folder.
+    changed: Option<i64>,
+}
+
+/// In nanoseconds. Nobody saves a file so soon after a command has ended.
+const RIGHT_AFTER: i64 = 150_000_000;
 
 /// One file as it was found, and what couldn't be done about it.
 struct Looked {
@@ -128,6 +161,71 @@ struct Looked {
 }
 
 type Difference = (String, Kept, Kept);
+
+/// A command that is watched, as far as it says whose work something is.
+struct Watched {
+    id: i64,
+    origin: Origin,
+    text: String,
+    /// In milliseconds since 1970. 0 when nobody knows.
+    began: i64,
+    /// 0 as long as it runs.
+    ended: i64,
+    behind: i64,
+    /// The person was looking on all the time.
+    is_alone: bool,
+    /// It began before the look at the project was over.
+    is_unseen: bool,
+}
+
+impl Watched {
+    /// This one, or else the one that runs now, for changes that show up while it does.
+    fn of(db: &rusqlite::Connection, watch: Option<i64>) -> Result<Option<Self>> {
+        let all = Self::read(db, "WHERE id = ?1 OR ?1 IS NULL ORDER BY behind > 0, id DESC LIMIT 1", watch)?;
+        Ok(all.into_iter().next())
+    }
+
+    /// The last one that began after this one.
+    fn after(&self, db: &rusqlite::Connection) -> Result<Option<Self>> {
+        Ok(Self::read(db, "WHERE id > ?1 ORDER BY id DESC LIMIT 1", Some(self.id))?.into_iter().next())
+    }
+
+    /// Those before this one that have ended, and nobody has looked since.
+    fn ended(db: &rusqlite::Connection, watch: Option<i64>) -> Result<Vec<Self>> {
+        Self::read(db, "WHERE ended > 0 AND (id < ?1 OR ?1 IS NULL) ORDER BY id", watch)
+    }
+
+    fn read(db: &rusqlite::Connection, which: &str, id: Option<i64>) -> Result<Vec<Self>> {
+        let mut query = db.prepare_cached(&format!(
+            "SELECT session, event, call, agent, id, command, began, ended, behind, alone, unseen
+             FROM watches {which}"
+        ))?;
+        let read = |row: &rusqlite::Row<'_>| {
+            let origin = Origin {
+                session: row.get(0)?,
+                event: row.get::<_, i64>(1)? as u64,
+                call: row.get(2)?,
+                agent: row.get(3)?,
+            };
+            Ok(Self {
+                origin,
+                id: row.get(4)?,
+                text: row.get(5)?,
+                began: row.get(6)?,
+                ended: row.get(7)?,
+                behind: row.get(8)?,
+                is_alone: row.get(9)?,
+                is_unseen: row.get(10)?,
+            })
+        };
+        Ok(query.query_map([id], read)?.collect::<rusqlite::Result<_>>()?)
+    }
+}
+
+/// A moment in the record of commands, compared with the times of files. Its last millisecond counts as before it.
+fn nanos(ms: i64) -> i64 {
+    ms.saturating_add(1).saturating_mul(1_000_000)
+}
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -163,6 +261,7 @@ impl Core {
             db: Mutex::new(db),
             catalog: Mutex::new(None),
             looked_at: AtomicUsize::new(0),
+            looked: Mutex::default(),
             pending: AtomicUsize::new(0),
             changing: Mutex::new(()),
             no_clones: AtomicBool::new(false),
@@ -257,6 +356,17 @@ impl Core {
     /// or else to a command that is still running, or else to nobody here.
     pub fn look(&self, origin: Option<&Origin>, watch: Option<i64>) -> Result<CommandChanges> {
         let mut catalog = locked(&self.catalog);
+        // Commands that have ended and wait for their looks come first, or their work would count as somebody else's.
+        let waiting = Watched::ended(&locked(&self.db).db, watch)?;
+        for command in waiting {
+            let changes = self.look_with(&mut catalog, Some(&command.origin), Some(command.id))?;
+            if command.origin.session == self.session.id().as_str() {
+                locked(&self.looked).insert(command.id, changes);
+            }
+        }
+        if let Some(changes) = watch.and_then(|watch| locked(&self.looked).remove(&watch)) {
+            return Ok(changes);
+        }
         self.look_with(&mut catalog, origin, watch)
     }
 
@@ -354,6 +464,7 @@ impl Core {
                     left_out: db.left_out()?,
                     generation,
                     absorbed: db.fact("absorbed")?,
+                    seen: HashMap::new(),
                 });
             }
             db.fact("ready")? == 0
@@ -389,6 +500,8 @@ impl Core {
             .iter()
             .map(|(path, reason)| (self.name(path), (*reason, modified(path))))
             .collect();
+        let mut now = Times::default();
+        now.seen.extend(walked.seen.iter().map(|(folder, at)| (self.name(folder), *at)));
         let mut seen: HashSet<String> = HashSet::with_capacity(walked.found.len());
         let mut to_look: Vec<(String, Found)> = Vec::new();
         for found in walked.found {
@@ -400,6 +513,9 @@ impl Core {
                     && *at != 0
                     && *at == modified(&found.path)
             });
+            if found.kind == Kind::Folder {
+                now.changed.insert(name.clone(), found.stamp);
+            }
             if let Some(known) = hopeless {
                 left_out.insert(name.clone(), *known);
             } else if !same || recorded.contains_key(&name) {
@@ -435,7 +551,7 @@ impl Core {
                 Ok(meta) => {
                     let (kind, stat) = (place::kind_of(&meta), place::stat_of(&meta));
                     if !catalog.files[name].stat.same(&stat) {
-                        to_look.push((name.clone(), Found { path, kind, stat }));
+                        to_look.push((name.clone(), Found { path, kind, stat, stamp: Stamp::of(&meta) }));
                     }
                     dropped.push(name.clone());
                 }
@@ -446,6 +562,7 @@ impl Core {
             }
         }
 
+        now.changed.extend(to_look.iter().map(|(name, found)| (name.clone(), found.stamp)));
         let contents = self.contents()?;
         let mut looked = self.save_all(to_look, catalog, &recorded, first)?;
         drop(opened);
@@ -541,15 +658,24 @@ impl Core {
         let generation = catalog.generation + 1;
         let absorbed = locked(&self.db).transaction(|db| {
             let mut absorbed = newest;
-            let running = match origin {
-                Some(origin) => Some(origin.clone()),
-                None => self.running_command(db)?,
-            };
+            let command = Watched::of(db, watch)?;
+            let running = origin.or(command.as_ref().map(|command| &command.origin)).cloned();
             if let Some(origin) = &running
                 && (!differences.is_empty() || uncovered.iter().any(|u| u.changed))
             {
                 absorbed = db::put_change(db, origin, ChangeSource::Command, &differences, true)?;
-                for (name, doubt) in self.maybe_theirs(db, watch, person_worked, &differences)? {
+                let doubts = match &command {
+                    Some(command) => {
+                        let next = command.after(db)?;
+                        let commands = (command, next.as_ref());
+                        self.maybe_theirs(commands, person_worked, &differences, (&catalog.seen, &now))
+                    }
+                    None if person_worked => {
+                        differences.iter().map(|(name, ..)| (name.as_str(), 1)).collect()
+                    }
+                    None => Vec::new(),
+                };
+                for (name, doubt) in doubts {
                     db.prepare_cached("UPDATE files SET maybe_theirs = ?3 WHERE change = ?1 AND path = ?2")?
                         .execute(params![absorbed, name, doubt])?;
                 }
@@ -592,6 +718,7 @@ impl Core {
         catalog.files.extend(known);
         catalog.left_out = now_left_out;
         (catalog.generation, catalog.absorbed) = (generation, absorbed);
+        catalog.seen = now.seen;
         self.ready.store(true, Relaxed);
 
         let files = differences
@@ -630,67 +757,145 @@ impl Core {
             // The folders themselves were found before, with the mode they have when closed.
             walked.found.extend(inside.found.into_iter().filter(|found| !closed.contains(&found.path)));
             walked.left_out.extend(inside.left_out);
+            walked.seen.extend(inside.seen);
         }
     }
 
-    /// Which of these files the person may have written while the command ran: 1, or 2 when it was rather them.
+    /// Which of these files the person may have written, before the command, while it ran or after it: 1, or 2 when it
+    /// was rather them. A mistake to one side asks the person once more than needed. To the other it takes their work
+    /// away without a word, so in doubt it asks.
+    ///
+    /// `next` is the last command that began after this one.
     fn maybe_theirs<'a>(
         &self,
-        db: &rusqlite::Connection,
-        watch: Option<i64>,
+        (command, next): (&Watched, Option<&Watched>),
         person_worked: bool,
         differences: &'a [Difference],
-    ) -> Result<Vec<(&'a str, i64)>> {
-        use rusqlite::OptionalExtension;
-        let query = "SELECT command, began, behind FROM watches WHERE id = ?1 OR ?1 IS NULL
-                     ORDER BY behind > 0, id DESC LIMIT 1";
-        let read = |row: &rusqlite::Row<'_>| Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?));
-        let (text, began, behind): (_, i64, i64) =
-            db.query_row(query, [watch], read).optional()?.unwrap_or_default();
-        let all = |doubt| Ok(differences.iter().map(|(name, ..)| (name.as_str(), doubt)).collect());
+        (seen, now): (&HashMap<String, i64>, &Times),
+    ) -> Vec<(&'a str, i64)> {
+        let during = self.by_hand(command, person_worked, differences, &now.changed);
+        // All of them have been read by now.
+        let has_read = walk::now();
+        let doubts = differences.iter().zip(during).map(|((name, before, after), during)| {
+            let is_gone = after.state == FileState::Absent;
+            let change = Change {
+                name,
+                is_new: before.state == FileState::Absent,
+                is_gone,
+                // A file was looked at right after its folder.
+                seen: above(seen, name).map(|(_, seen)| seen),
+                changed: self.last_change(name, is_gone, &now.changed),
+            };
+            let is_theirs = || {
+                self.maybe_before(command, &change) || self.maybe_after((command, has_read), next, &change)
+            };
+            (name.as_str(), if during > 0 { during } else { i64::from(is_theirs()) })
+        });
+        doubts.filter(|(_, doubt)| *doubt > 0).collect()
+    }
+
+    /// When this was changed last. What is gone has no time, but the folder it was in has one.
+    fn last_change(&self, name: &str, is_gone: bool, all: &HashMap<String, Stamp>) -> Option<i64> {
+        let (name, seen) = if is_gone { above(all, name)? } else { (name, *all.get(name)?) };
+        let now = Stamp::of(&fs::symlink_metadata(self.path(name)).ok()?);
+        // Written since the walk, and maybe before it was read. To read what is closed we open it for a moment, and a
+        // clone is written down, too: that moves only the other time.
+        Some(if now.modified == seen.modified { seen.changed } else { now.changed })
+    }
+
+    /// Whether somebody may have done this after the last look at it and before the command began. Then it isn't the
+    /// command's work, or not all of it.
+    fn maybe_before(&self, command: &Watched, change: &Change) -> bool {
+        let began = nanos(command.began);
+        // What was there when the command had begun is known, so all that came later came while it ran.
+        if command.began == 0 || change.seen.is_some_and(|seen| seen >= began) {
+            return false;
+        }
+        if command.is_unseen {
+            // Only what was made later can't hold anything from before. What was changed later can.
+            return !change.is_new
+                || place::age(place::made(&self.path(change.name), walk::now()), began) != Age::Younger;
+        }
+        // The look was over a moment before the command began. Who saved something just then has left a time.
+        let changed = change.changed.unwrap_or(0);
+        !change.is_gone
+            && place::age(changed, began) == Age::Older
+            && change.seen.is_some_and(|seen| place::age(changed, seen) == Age::Younger)
+    }
+
+    /// Whether somebody may have done this when the command had ended and we hadn't read it yet.
+    fn maybe_after(
+        &self,
+        (command, has_read): (&Watched, i64),
+        next: Option<&Watched>,
+        change: &Change,
+    ) -> bool {
+        if command.ended == 0 {
+            return false;
+        }
+        let ended = nanos(command.ended);
+        // Nobody can tell, unless it was read right after the command.
+        let was_read_late = has_read > ended.saturating_add(RIGHT_AFTER);
+        let is_later = match change.changed {
+            // One that is yet to come is from another clock, as on a network disk, and says nothing.
+            Some(time) if time > has_read => was_read_late,
+            // Where anybody can set the time, as a copy or an archive does, an old one says nothing.
+            Some(time) if cfg!(windows) && place::age(time, nanos(command.began)) == Age::Older => {
+                was_read_late
+            }
+            Some(time) => match place::age(time, ended) {
+                Age::Younger => true,
+                Age::Unknown if !place::is_exact(time) => was_read_late,
+                Age::Older | Age::Unknown => false,
+            },
+            None => was_read_late,
+        };
+        // Another command may have done it.
+        is_later && next.is_none_or(|next| next.behind > 0 || self.maybe_before(next, change))
+    }
+
+    /// For each of these files 1 when the person may have written it while the command ran, and 2 when it was rather
+    /// them.
+    fn by_hand(
+        &self,
+        command: &Watched,
+        person_worked: bool,
+        differences: &[Difference],
+        changed: &HashMap<String, Stamp>,
+    ) -> Vec<i64> {
+        let all = |doubt| vec![doubt; differences.len()];
         // A server that runs for hours changes little, and the person works beside it all the time.
-        if behind > 1 {
+        if command.behind > 1 {
             return all(2);
         }
         // Without a time nobody else can have written anything.
-        if began == 0 || person_worked {
-            return if behind > 0 || person_worked { all(1) } else { Ok(Vec::new()) };
+        if command.is_alone || command.began == 0 || person_worked {
+            return all(i64::from(command.behind > 0 || person_worked));
         }
-        let began = std::time::UNIX_EPOCH + std::time::Duration::from_millis(began as u64);
-        let written: Vec<(&str, PathBuf, bool)> = differences
+        let began = std::time::UNIX_EPOCH + std::time::Duration::from_millis(command.began as u64);
+        let written: Vec<(usize, PathBuf, bool)> = differences
             .iter()
-            .filter(|(_, before, after)| {
+            .enumerate()
+            .filter(|(_, (_, before, after))| {
                 matches!(after.state, FileState::File { .. })
                     && db::content_of(&before.state) != db::content_of(&after.state)
             })
-            .map(|(name, before, _)| (name.as_str(), self.path(name), before.state == FileState::Absent))
+            .map(|(at, (name, before, _))| (at, self.path(name), before.state == FileState::Absent))
             .collect();
-        let files: Vec<hand::Written> =
-            written.iter().map(|(_, path, is_new)| hand::Written { path, is_new: *is_new }).collect();
-        let theirs = hand::may_be_theirs(&hand::Command { text, began }, &self.project, &files);
-        let theirs: HashSet<&str> =
-            written.iter().zip(theirs).filter(|(_, theirs)| *theirs).map(|((name, ..), _)| *name).collect();
-        let names = differences.iter().map(|(name, ..)| name.as_str());
+        let changed =
+            |at: usize| changed.get(&differences[at].0).and_then(|stamp| place::time_of(stamp.changed));
+        let files: Vec<hand::Written> = written
+            .iter()
+            .map(|(at, path, is_new)| hand::Written { path, is_new: *is_new, changed: changed(*at) })
+            .collect();
+        let theirs =
+            hand::may_be_theirs(&hand::Command { text: command.text.clone(), began }, &self.project, &files);
         // In the background it runs beside whatever else happens, so nothing is only its own.
-        let doubts = names.map(|name| (name, behind + i64::from(theirs.contains(name))));
-        Ok(doubts.filter(|(_, doubt)| *doubt > 0).collect())
-    }
-
-    /// The command that runs now, for changes that show up while it does.
-    fn running_command(&self, db: &rusqlite::Connection) -> Result<Option<Origin>> {
-        use rusqlite::OptionalExtension;
-        let last = "SELECT session, event, call, agent FROM watches ORDER BY behind > 0, id DESC LIMIT 1";
-        let found = db
-            .query_row(last, [], |row| {
-                Ok(Origin {
-                    session: row.get(0)?,
-                    event: row.get::<_, i64>(1)? as u64,
-                    call: row.get(2)?,
-                    agent: row.get(3)?,
-                })
-            })
-            .optional()?;
-        Ok(found)
+        let mut doubts = all(command.behind);
+        for ((at, ..), _) in written.iter().zip(theirs).filter(|(_, theirs)| *theirs) {
+            doubts[*at] += 1;
+        }
+        doubts
     }
 
     /// Read, compress and save many files with all processors.
@@ -1197,6 +1402,8 @@ impl Core {
 
     /// The same by what is known already, right after another plan has looked at the project.
     pub fn plan_known(&self, to_event: u64, scope: RewindScope) -> Result<RewindPlan> {
+        // Another one may have opened a closed folder for a moment.
+        let _alone = self.alone()?;
         let known = self.known_since(&locked(&self.db), to_event)?;
         Ok(self.plan_files(known, to_event, scope)?.0)
     }
@@ -1228,10 +1435,12 @@ impl Core {
             by_path.entry(&row.path).or_default().push(row);
         }
         let paths: Vec<(&str, &Vec<&Row>)> = by_path.iter().map(|(path, rows)| (*path, rows)).collect();
+        let opened = self.open_above(paths.iter().map(|(name, _)| self.path(name)));
         // One by one this would take seconds for a folder of 50,000 files.
         let plans = in_parallel(&paths, |chunk| {
             let (contents, links) = (self.contents()?, Links::below(self.roots()));
-            let plan = |(name, rows): &(&str, &Vec<&Row>)| self.plan_one(name, rows, &contents, &links);
+            let plan =
+                |(name, rows): &(&str, &Vec<&Row>)| self.plan_one(name, rows, &contents, (&links, &opened));
             chunk.iter().map(plan).collect::<Result<Vec<_>>>()
         })?;
         let mut plan = RewindPlan { to_event, scope, ..RewindPlan::default() };
@@ -1309,12 +1518,12 @@ impl Core {
         name: &str,
         rows: &[&Row],
         contents: &Contents,
-        links: &Links,
+        around: (&Links, &Opened),
     ) -> Result<Option<(Restore, Option<Conflict>)>> {
         let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return Ok(None) };
         let path = self.path(name);
         let to = first.before.clone();
-        let now = self.now(&path, &last.after, contents, links)?;
+        let now = self.now(&path, &last.after, contents, around)?;
         if same_state(&now, &to, contents)? {
             return Ok(None);
         }
@@ -1342,8 +1551,21 @@ impl Core {
         Ok(Some((Restore { path, now, to }, conflict)))
     }
 
+    /// A command can close a folder behind what it did in there. To look and to put things back it is opened, until
+    /// this is dropped.
+    fn open_above(&self, paths: impl Iterator<Item = PathBuf>) -> Opened {
+        let paths: Vec<PathBuf> = paths.collect();
+        Opened::above(&self.roots(), paths.iter().map(PathBuf::as_path))
+    }
+
     /// What is at a path. It is `expected` itself when it is the same.
-    fn now(&self, path: &Path, expected: &Kept, contents: &Contents, links: &Links) -> Result<Kept> {
+    fn now(
+        &self,
+        path: &Path,
+        expected: &Kept,
+        contents: &Contents,
+        (links, opened): (&Links, &Opened),
+    ) -> Result<Kept> {
         if links.lead_away(path) {
             return Ok(Kept::ABSENT);
         }
@@ -1359,7 +1581,8 @@ impl Core {
         if expected.state == FileState::Absent && !is_listed(path) {
             return Ok(Kept::ABSENT);
         }
-        let (kind, stat) = (place::kind_of(&meta), place::stat_of(&meta));
+        let (kind, mut stat) = (place::kind_of(&meta), place::stat_of(&meta));
+        stat.mode = opened.had(path).unwrap_or(stat.mode);
         if let Some(kept) = place::state_without_content(path, kind, &stat).map_err(StoreError::io(path))? {
             return Ok(if kept.state == expected.state { expected.clone() } else { kept });
         }
@@ -1526,6 +1749,7 @@ impl Core {
     /// Save what is about to be replaced, unless it is saved already.
     fn save_present(&self, restores: &[Restore]) -> Result<()> {
         let contents = self.contents()?;
+        let _opened = self.open_above(restores.iter().map(|restore| restore.path.clone()));
         for restore in restores {
             let FileState::File { content, .. } = &restore.now.state else { continue };
             if content.0.starts_with("unsaved-") || contents.get(content).is_ok() {
@@ -1548,6 +1772,7 @@ impl Core {
     /// Make many paths what they were, in an order that always works.
     fn restore(&self, targets: &[(PathBuf, Kept)]) -> Result<()> {
         let failed = |path: &Path, e: io::Error| StoreError::io(path)(e);
+        let mut opened = self.open_above(targets.iter().map(|(path, _)| path.clone()));
         let is_folder = |kept: &Kept| matches!(kept.state, FileState::Folder { .. });
         let mut folders: Vec<&(PathBuf, Kept)> = targets.iter().filter(|(_, to)| is_folder(to)).collect();
         folders.sort_by_key(|(path, _)| path.components().count());
@@ -1624,6 +1849,7 @@ impl Core {
                 parent.set_mode(&name, *mode).map_err(|e| failed(path, e))?;
             }
         }
+        opened.forget(targets.iter().map(|(path, _)| path.as_path()));
         Ok(())
     }
 
@@ -1636,6 +1862,7 @@ impl Core {
             let contents = self.contents()?;
             let links = Links::below(self.roots());
             let mut targets = Vec::new();
+            let opened = self.open_above(rows.iter().map(|row| self.path(&row.path)));
             for row in &rows {
                 let path = self.path(&row.path);
                 if !links.lead_away(&path) {
@@ -1645,7 +1872,7 @@ impl Core {
                     ChangeSource::Rewind => (&row.before, &row.after),
                     _ => (&row.after, &row.before),
                 };
-                let now = self.now(&path, from, &contents, &links)?;
+                let now = self.now(&path, from, &contents, (&links, &opened))?;
                 // Anything else there was made by somebody else since, or is a file we were
                 // writing over when it happened.
                 if row.written_over
@@ -1655,6 +1882,7 @@ impl Core {
                     targets.push((path, to.clone()));
                 }
             }
+            drop(opened);
             self.restore(&targets)?;
             place::sync_all(&self.project);
             match source {
@@ -1672,6 +1900,7 @@ impl Core {
             // file that is missing then was deleted by somebody.
             let power_cut = fsio::this_run().is_some_and(|now| now != run);
             let rows = if power_cut { locked(&self.db).rows_of(change)? } else { Vec::new() };
+            let opened = self.open_above(rows.iter().map(|row| self.path(&row.path)));
             for row in rows {
                 if !locked(&self.db).is_last(change, &row.path)? {
                     continue;
@@ -1684,11 +1913,16 @@ impl Core {
                     Err(_) => true,
                 };
                 if nothing
-                    && !same_state(&self.now(&path, &row.after, &contents, &links)?, &row.after, &contents)?
+                    && !same_state(
+                        &self.now(&path, &row.after, &contents, (&links, &opened))?,
+                        &row.after,
+                        &contents,
+                    )?
                 {
                     lost.push((path, row.after));
                 }
             }
+            drop(opened);
             self.restore(&lost)?;
             place::sync_all(&self.project);
             locked(&self.db).db.execute("UPDATE changes SET owed = NULL WHERE id = ?1", [change])?;
@@ -1779,19 +2013,29 @@ impl Core {
     pub fn watch_behind(&self, watch: i64, began_there: bool) -> Result<i64> {
         let db = locked(&self.db);
         db.db.execute(
-            "INSERT INTO watches(session, event, call, agent, command, began, behind)
-             SELECT session, event, call, agent, command, began, ?2 FROM watches WHERE id = ?1",
+            "INSERT INTO watches(session, event, call, agent, command, began, alone, unseen, behind)
+             SELECT session, event, call, agent, command, began, alone, unseen, ?2 FROM watches WHERE id = ?1",
             params![watch, if began_there { 2 } else { 1 }],
         )?;
         Ok(db.db.last_insert_rowid())
     }
 
-    pub fn start_watch(&self, origin: &Origin, command: &str) -> Result<i64> {
+    /// The command begins now. It `is_unseen` when the look at the project isn't over.
+    pub fn start_watch(&self, origin: &Origin, command: &str, is_unseen: bool) -> Result<i64> {
         let db = locked(&self.db);
         let began = fsio::now_ms() as i64;
         db.db.execute(
-            "INSERT INTO watches(session, event, call, agent, command, began) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![origin.session, origin.event as i64, origin.call, origin.agent, command, began],
+            "INSERT INTO watches(session, event, call, agent, command, began, unseen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                origin.session,
+                origin.event as i64,
+                origin.call,
+                origin.agent,
+                command,
+                began,
+                is_unseen
+            ],
         )?;
         Ok(db.db.last_insert_rowid())
     }
@@ -1814,7 +2058,14 @@ impl Core {
         if self.person.goes_on.load(SeqCst) {
             return Ok(());
         }
-        locked(&self.db).db.execute("UPDATE watches SET began = 0 WHERE id = ?1", [watch])?;
+        locked(&self.db).db.execute("UPDATE watches SET alone = 1 WHERE id = ?1", [watch])?;
+        Ok(())
+    }
+
+    /// It has ended now. What changes until somebody has looked may be the person's work again.
+    pub fn end_watch(&self, watch: i64) -> Result<()> {
+        let ended = fsio::now_ms() as i64;
+        locked(&self.db).db.execute("UPDATE watches SET ended = ?2 WHERE id = ?1", [watch, ended])?;
         Ok(())
     }
 
@@ -2073,16 +2324,45 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], run: impl Fn(&[T]) -> Result<Vec<R
 #[derive(Default)]
 struct Opened {
     /// With the mode each had.
-    #[cfg(unix)]
-    paths: Vec<(PathBuf, u32)>,
+    paths: BTreeMap<PathBuf, u32>,
 }
 
 impl Opened {
+    /// The folders above these that a command has closed, also to us, as far as they are below `roots`.
+    fn above<'a>(roots: &[PathBuf], paths: impl Iterator<Item = &'a Path>) -> Self {
+        let mut folders: BTreeSet<&Path> = BTreeSet::new();
+        for path in paths {
+            for folder in path.ancestors().skip(1) {
+                if !roots.iter().any(|root| folder.starts_with(root)) || !folders.insert(folder) {
+                    break;
+                }
+            }
+        }
+        let mut opened = Self::default();
+        // From the outside in, or nobody gets to the inner ones.
+        for folder in folders {
+            let about = fs::symlink_metadata(folder);
+            if about.is_ok_and(|about| about.is_dir() && place::stat_of(&about).mode & 0o700 != 0o700) {
+                opened.open(folder);
+            }
+        }
+        opened
+    }
+
     fn any(&self) -> bool {
-        #[cfg(unix)]
-        return !self.paths.is_empty();
-        #[cfg(not(unix))]
-        false
+        !self.paths.is_empty()
+    }
+
+    /// The mode it has when nobody looks.
+    fn had(&self, path: &Path) -> Option<u32> {
+        self.paths.get(path).copied()
+    }
+
+    /// These have got the mode they should have.
+    fn forget<'a>(&mut self, paths: impl Iterator<Item = &'a Path>) {
+        for path in paths {
+            self.paths.remove(path);
+        }
     }
 
     /// Whether it could be opened. Only our own can.
@@ -2095,7 +2375,7 @@ impl Opened {
             };
             let had = open_parent(path).and_then(|(folder, name)| folder.change_mode(&name, open));
             let Ok(Some(had)) = had else { return false };
-            self.paths.push((path.into(), had));
+            self.paths.insert(path.into(), had);
             true
         }
         #[cfg(not(unix))]
@@ -2110,7 +2390,7 @@ impl Opened {
 impl Drop for Opened {
     fn drop(&mut self) {
         // From the inside out, or the outer one closes the way.
-        for (path, had) in self.paths.drain(..).rev() {
+        for (path, had) in std::mem::take(&mut self.paths).into_iter().rev() {
             let _ = open_parent(&path).and_then(|(folder, name)| folder.change_mode(&name, |_, _| Some(had)));
         }
     }
@@ -2142,6 +2422,93 @@ mod tests {
         locked(&core.db).transaction(|db| saved.put(db)).unwrap();
         let state = FileState::File { content: saved.id, bytes: text.len() as u64, mode: 0o644 };
         Kept { state, extra: Extra::default() }
+    }
+
+    /// Folders are opened below the project and nowhere else. Where a command has put a link, the way goes on outside,
+    /// and what is closed there stays closed. The same when the link comes while a folder is open.
+    #[test]
+    #[cfg(unix)]
+    fn no_folder_is_opened_behind_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = project::real(dir.path()).unwrap().join("app");
+        let other = root.with_file_name("other");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let close = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+        for folder in [root.join("own/closed"), other.join("closed/deep")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        close(&other.join("closed/deep"));
+        close(&other.join("closed"));
+        close(&root.join("own/closed"));
+        symlink(&other, root.join("link")).unwrap();
+        let paths = [root.join("link/closed/deep/a.txt"), root.join("own/closed/a.txt")];
+        let opened = Opened::above(std::slice::from_ref(&root), paths.iter().map(PathBuf::as_path));
+        assert_eq!(opened.paths.keys().collect::<Vec<_>>(), [&root.join("own/closed")]);
+        let modes = [other.join("closed"), other.join("closed/deep"), root.join("own/closed")];
+        assert_eq!(modes.each_ref().map(|path| mode(path)), [0o500, 0o500, 0o700]);
+        fs::rename(root.join("own"), root.join("was")).unwrap();
+        symlink(&other, root.join("own")).unwrap();
+        fs::set_permissions(other.join("closed"), fs::Permissions::from_mode(0o750)).unwrap();
+        drop(opened);
+        assert_eq!(mode(&other.join("closed")), 0o750);
+    }
+
+    /// A network disk has a clock of its own. When that is ahead, what the person saves right after a command has a time
+    /// that is yet to come, like all else there. It says nothing, so only what was read right after the command is the
+    /// command's.
+    #[test]
+    fn a_time_that_is_yet_to_come_says_nothing() {
+        const SECOND: i64 = 1_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        let core = journal(&store, &session, &root);
+        fs::write(root.join("a.txt"), "theirs").unwrap();
+        let ended = walk::now() / 1_000_000 - 60_000;
+        let origin = Origin { session: "s".into(), event: 1, call: "c".into(), agent: None };
+        let command = |id, began, ended, is_unseen| Watched {
+            id,
+            origin: origin.clone(),
+            text: "make".into(),
+            began,
+            ended,
+            behind: 0,
+            is_alone: true,
+            is_unseen,
+        };
+        let one = command(1, ended - 1_000, ended, false);
+        let next = command(2, ended + 1_000, 0, true);
+        for ahead in [SECOND / 2, 3_600 * SECOND] {
+            for whole in [false, true] {
+                for is_new in [false, true] {
+                    for (read_after, is_late) in [(SECOND / 20, false), (10 * SECOND, true)] {
+                        let has_read = nanos(ended) + read_after;
+                        let mut time = has_read + ahead;
+                        time = if whole { (time / SECOND + 1) * SECOND } else { time | 1 };
+                        let seen = Some(nanos(ended) - 2 * SECOND);
+                        let change =
+                            Change { name: "a.txt", is_new, is_gone: false, seen, changed: Some(time) };
+                        let of = format!("{ahead} {whole} {is_new} {read_after}");
+                        assert_eq!(core.maybe_after((&one, has_read), None, &change), is_late, "{of}");
+                    }
+                }
+            }
+        }
+        // The next command may have made it, or the person just before it.
+        let has_read = nanos(ended) + 10 * SECOND;
+        let change = Change {
+            name: "a.txt",
+            is_new: false,
+            is_gone: false,
+            seen: Some(nanos(ended) - 2 * SECOND),
+            changed: Some((has_read + 3_600 * SECOND) | 1),
+        };
+        assert!(core.maybe_after((&one, has_read), Some(&next), &change));
+        // When a file was made is a time like the others.
+        let now = walk::now();
+        assert_eq!(place::made(&root.join("a.txt"), now - 3_600 * SECOND), 0);
+        let tells = fs::metadata(root.join("a.txt")).unwrap().created().is_ok();
+        assert_eq!(place::made(&root.join("a.txt"), now) != 0, tells);
     }
 
     /// STATE-011, STATE-059, STATE-113: stopped at any point, a change is whole or not there.

@@ -22,7 +22,7 @@ use super::{
     files::{ProjectFiles, Work},
     ground::roots,
     live::Live,
-    rules,
+    named, rules,
     saved::{open_session, undo_limits},
     settings::{Loaded, load, load_config},
     tools::choose_tools,
@@ -68,11 +68,12 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     // `--continue` must not find an empty session later, so nothing is written to the sessions.
     let unsaved = RunArgs { no_session_persistence: true, ..args.clone() };
     let saved = open_session(&unsaved, &config.paths().data, cwd.clone(), false)?;
-    let roots = roots(&config, &cwd, &notes);
+    let led = named::at_the_start(&config, &notes);
+    let roots = roots(&config, &cwd, &led, &notes);
     let work = Work::new(&roots);
     let journal = saved.store.journal(&saved.writer, roots, undo_limits(&config)).map_err(failed)?;
     let outputs = saved.writer.output_folder();
-    let build = |cautious| Walls::new(&config, &trial, &cwd, &outputs, cautious);
+    let build = |cautious| Walls::new(&config, &led, &trial, &cwd, &outputs, cautious);
     if let Some(why) = build(false).refuses_to_start() {
         return Err(usage(why));
     }
@@ -83,7 +84,7 @@ pub fn for_others(args: &RunArgs) -> Result<ForOthers, Failure> {
     let net = Net::new(blinkcode_net::Settings::from_env());
     let own = extensions::variables(&config, &notes).own;
     let mut hooks = extensions::hooks(&config, &found, &cwd, net, false, &own, (&notes, &live));
-    let (permissions, passes_over) = rules::for_others(&live, found, &outputs, build);
+    let (permissions, passes_over) = rules::for_others(&live, found, &led, &outputs, build);
     let mut options = ToolOptions::new(&outputs);
     options.passes_over = passes_over;
     let all = blinkcode_tools::builtin(options);

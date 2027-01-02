@@ -9,9 +9,10 @@ use std::{
 
 use blinkcode_config::{Config, Extensions, HeldBack, Instructions, Level, Paths};
 use blinkcode_models::Profile;
+use blinkcode_permissions::Led;
 
 use super::{
-    BLINK, Before, Failure, GoesOn, Live, Notes, Request, other_provider, own_models, own_providers,
+    BLINK, Before, Failure, GoesOn, Live, Notes, Request, named, other_provider, own_models, own_providers,
     parts::{look_for, look_for_new, not_there},
     provider::{Provider, connect},
     saved::{Saved, open_session},
@@ -48,6 +49,8 @@ pub struct Ground<'a> {
     pub outputs: PathBuf,
     /// The project, the working folder, and the folders the person added, in this order.
     pub roots: Vec<PathBuf>,
+    /// Where the folders lead that the person named.
+    pub led: Led,
     /// Whether commands can be confined on this computer.
     pub trial: Trial,
 }
@@ -68,6 +71,7 @@ impl<'a> Ground<'a> {
         let Loaded { config, found, instructions } =
             load(load_config(cli, paths, cwd.clone(), &notes)?, cli, &notes)?;
         let config = crate::servers::keys::put_away(config, |line| notes.set_up(line)).await;
+        let led = named::at_the_start(&config, &notes);
         if let Some(mode) = cli.mode() {
             config.may_use_mode(mode).map_err(usage)?;
         }
@@ -88,7 +92,7 @@ impl<'a> Ground<'a> {
         let saved = earlier.map_or_else(open, Ok)?;
         let waits = [config.held_back(), found.held_back(), instructions.held_back()].concat();
         let outputs = saved.writer.output_folder();
-        let roots = roots(&config, &cwd, &notes);
+        let roots = roots(&config, &cwd, &led, &notes);
         let found = Arc::new(found);
         // A program gets each note in its own words: `/doctor` is a page of the screen.
         let live = Live::new(config.clone(), has_screen && !is_for_program);
@@ -108,6 +112,7 @@ impl<'a> Ground<'a> {
             saved,
             outputs,
             roots,
+            led,
             trial,
         })
     }
@@ -328,9 +333,10 @@ async fn who_answers(
 
 /// The project, and the folders beside it. One that isn't there now is passed over and said: the same settings are for
 /// other computers, too. One that was named for this run was looked for before.
-pub fn roots(config: &Config, cwd: &Path, notes: &Notes) -> Vec<PathBuf> {
+pub fn roots(config: &Config, cwd: &Path, led: &Led, notes: &Notes) -> Vec<PathBuf> {
     let added = config.settings().permissions.additional_directories.iter();
     let added = added.filter_map(|folder| {
+        led.leads_to(&config.paths().resolve(&config.project().cwd, folder))?;
         let place = config.paths().resolve(cwd, folder);
         if place.is_dir() {
             return Some(place);

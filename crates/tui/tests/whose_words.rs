@@ -7,7 +7,7 @@ mod support;
 
 use blinkcode_protocol::{Command, Part};
 use blinkcode_testkit::look::Marks as _;
-use blinkcode_tui::{Choice, Code, Effect, Input, SessionReply, SessionWish};
+use blinkcode_tui::{Choice, Code, Effect, Input, Key, Model, SessionReply, SessionWish};
 use serde_json::json;
 use support::*;
 
@@ -135,7 +135,7 @@ fn what_comes_back_goes_to_the_agent_it_was_for() {
     person.sees(None, json!({"type": "plan_proposed", "request_id": "p", "plan": "1. Rename it."}));
     person.screen();
     person.waits(1_000);
-    person.press(Code::Escape);
+    person.press(Code::Char('3'));
     person.types("not that file");
     assert!(!person.press(Code::Escape).contains("not that file"), "{}", person.screen());
     assert!(person.press(Code::Escape).marks("not that file"), "{}", person.screen());
@@ -282,11 +282,216 @@ fn enter_takes_only_what_fits_the_words() {
     assert_eq!(opened(&mut person), []);
     let (mut person, second) = looks();
     person.press(Code::Enter);
-    person.types("x");
+    person.press(Code::Backspace);
     person.app.found_sessions(second, vec![session("ses_b", "beta")]);
-    let third = asked(&mut person);
-    person.app.found_sessions(third, Vec::new());
     assert_eq!(opened(&mut person), []);
+}
+
+/// Enter that waits for its list, and somebody who writes on. What they write is for what comes next: it is in
+/// sight, and neither looked for nor sent with the command.
+#[test]
+fn what_is_written_behind_an_enter_that_waits_is_for_what_comes_next() {
+    // A session.
+    let mut person = Person::new();
+    person.types("/resume bet");
+    let number = asked(&mut person);
+    person.press(Code::Enter);
+    assert!(person.types("my next wordz").contains("my next wordz"), "{}", person.screen());
+    person.press(Code::Backspace);
+    person.types("s");
+    // It isn't sent before the other session is there, and least of all to this one.
+    assert!(person.press(Code::Enter).contains("my next words"), "{}", person.screen());
+    person.app.input(Input::Paste(" and\nmore".into()));
+    assert!(person.app.take_effects().is_empty(), "nothing else is looked for");
+    person.app.found_sessions(number, vec![session("ses_b", "beta")]);
+    assert_eq!(opened(&mut person), [SessionWish::Open("ses_b".into())]);
+    let screen = person.screen();
+    assert!(screen.marks("my next words and") && screen.contains("more"), "{screen}");
+    assert!(!screen.contains("/resume") && person.sent().is_empty(), "{screen}");
+    person.app.session_replied(Ok(SessionReply::Go("ses_b".into())));
+    assert_eq!(person.sent(), [Command::Shutdown], "the prompt goes along");
+    assert!(person.screen().marks("my next words and"), "{}", person.screen());
+
+    // A model. What comes next can be a command too.
+    for (next, is_command) in [("say hello", false), ("/clear", true)] {
+        let mut person = Person::new();
+        person.types("/model pear");
+        person.press(Code::Enter);
+        person.types(next);
+        let model = Model { id: "d/pear".into(), name: "Pear Two".into(), ..Model::default() };
+        let choice = Choice { value: "d/pear".into(), model: Some(model), ..Choice::default() };
+        person.app.set_models(vec![choice], false);
+        let sent = format!("{:?}", person.sent());
+        assert!(sent.contains("d/pear") && !sent.contains(next), "{sent}");
+        assert!(person.screen().marks(next), "{}", person.screen());
+        person.press(Code::Enter);
+        let sent = person.sent();
+        let is_prompt =
+            matches!(&sent[..], [Command::Prompt { parts }] if format!("{parts:?}").contains(next));
+        assert_eq!(is_prompt, !is_command, "{sent:?}");
+    }
+
+    // A new line is one of its letters, with each of its keys.
+    let held = |ctrl, alt, shift, code| Key { ctrl, alt, shift, ..Key::new(code) };
+    for key in [
+        held(false, false, true, Code::Enter),
+        held(false, true, false, Code::Enter),
+        held(true, false, false, Code::Char('j')),
+        Key::new(Code::Enter),
+    ] {
+        let mut person = Person::new();
+        person.types("/model pear");
+        person.press(Code::Enter);
+        person.types(if key == Key::new(Code::Enter) { "one\\" } else { "one" });
+        person.press(key);
+        person.types("two");
+        let model = Model { id: "d/pear".into(), name: "Pear Two".into(), ..Model::default() };
+        let choice = Choice { value: "d/pear".into(), model: Some(model), ..Choice::default() };
+        person.app.set_models(vec![choice], false);
+        person.sent();
+        person.press(Code::Enter);
+        assert_eq!(prompts(&mut person), ["one\ntwo"], "{key:?}");
+    }
+
+    // A file, in the middle of a sentence.
+    let mut person = Person::new();
+    person.types("read  first");
+    (0.." first".len()).for_each(|_| drop(person.press(Code::Left)));
+    person.types("@mai");
+    let number = asked(&mut person);
+    person.press(Code::Enter);
+    person.types("and its test");
+    person.app.found(number, vec!["main.rs".into()], true);
+    assert!(person.screen().marks("read @main.rs and its test first"), "{}", person.screen());
+    assert!(person.sent().is_empty());
+}
+
+/// Esc takes back the Enter that waits and what was written behind it. The line is as it was, and so is its list.
+#[test]
+fn esc_takes_back_an_enter_that_waits() {
+    for words in ["", "my next words"] {
+        let mut person = Person::new();
+        person.types("/resume bet");
+        let number = asked(&mut person);
+        person.press(Code::Enter);
+        person.types(words);
+        let screen = person.press(Code::Escape);
+        assert!(screen.marks("/resume bet"), "{screen}");
+        person.app.found_sessions(number, vec![session("ses_b", "beta")]);
+        assert!(
+            person.screen().marks("/resume bet") && person.screen().contains("beta"),
+            "{}",
+            person.screen()
+        );
+        assert_eq!(opened(&mut person), []);
+        // It can be brought back, as all that is cut.
+        if !words.is_empty() {
+            person.ctrl('_');
+            assert!(person.screen().contains("my next words"), "{}", person.screen());
+        }
+    }
+}
+
+/// Nothing in the list fits what stood there at Enter. A command goes out as it was typed, because the list doesn't
+/// know every name: not that of the session on the screen, and no id. The words behind it stay, whatever comes of it. In
+/// a sentence nothing is sent, and all that was written is in the line.
+#[test]
+fn nothing_that_was_written_goes_when_nothing_fits() {
+    // A name, and an id.
+    for name in ["bet", "ses_01kdq3"] {
+        let mut person = Person::new();
+        person.types(&format!("/resume {name}"));
+        let number = asked(&mut person);
+        person.press(Code::Enter);
+        person.types("my next words");
+        person.app.found_sessions(number, Vec::new());
+        assert_eq!(opened(&mut person), [SessionWish::Open(name.into())]);
+        person.app.session_replied(Err(format!("No session is called “{name}”")));
+        let screen = person.screen();
+        assert!(screen.marks("my next words") && !screen.contains("/resume"), "{screen}");
+    }
+
+    // Without a name the one on top is meant. There is none in an empty list, so nothing is opened.
+    for (sessions, opens) in [
+        (vec![session("ses_a", "alpha"), session("ses_b", "beta")], vec![SessionWish::Open("ses_a".into())]),
+        (Vec::new(), Vec::new()),
+    ] {
+        let mut person = Person::new();
+        person.types("/resume ");
+        let number = asked(&mut person);
+        person.press(Code::Enter);
+        person.types("my next words");
+        person.app.found_sessions(number, sessions);
+        assert_eq!(opened(&mut person), opens);
+        let line = if opens.is_empty() { "/resume my next words" } else { "my next words" };
+        assert!(person.screen().marks(line) && person.sent().is_empty(), "{}", person.screen());
+    }
+
+    let mut person = Person::new();
+    person.types("/model zzz");
+    person.press(Code::Enter);
+    person.types("my next words");
+    person.app.set_models(Vec::new(), false);
+    assert_eq!(person.sent(), [Command::SetModel { model: "zzz".into() }]);
+    assert!(person.screen().marks("my next words"), "{}", person.screen());
+
+    // A name that is asked about once stays in the line, and so do the words behind it.
+    let mut person = Person::new();
+    person.sees(None, json!({"type": "model_changed", "model": "coder"}));
+    person.types("/model zzz");
+    person.press(Code::Enter);
+    person.types("my next words");
+    let model = Model { id: "work:coder".into(), name: "Coder".into(), ..Model::default() };
+    let choice = Choice { value: "work:coder".into(), model: Some(model), ..Choice::default() };
+    person.app.set_models(vec![choice], false);
+    assert_eq!(person.sent(), []);
+    let screen = person.screen();
+    assert!(screen.contains("zzz") && screen.contains("my next words"), "{screen}");
+
+    let mut person = Person::new();
+    person.types("ask @bob");
+    let number = asked(&mut person);
+    person.press(Code::Enter);
+    person.types(" about it");
+    person.app.found(number, Vec::new(), true);
+    assert!(person.sent().is_empty());
+    assert!(person.screen().marks("ask @bob about it"), "{}", person.screen());
+
+    // Another key takes the Enter back, and the words stay, also when one of them begins a list of its own.
+    for key in [Code::Down, Code::Left, Code::Delete] {
+        let mut person = Person::new();
+        person.types("ask @mai");
+        let number = asked(&mut person);
+        person.press(Code::Enter);
+        person.types(" and @lib");
+        person.press(key);
+        person.app.found(number, vec!["main.rs".into()], true);
+        assert!(person.screen().marks("ask @mai and @lib"), "{key:?}: {}", person.screen());
+        assert!(person.sent().is_empty(), "{key:?}");
+    }
+    let mut person = Person::new();
+    person.types("/resume bet");
+    let number = asked(&mut person);
+    person.press(Code::Enter);
+    person.types("my next words");
+    person.press(Code::Down);
+    person.app.found_sessions(number, vec![session("ses_b", "beta")]);
+    person.press(Code::Enter);
+    assert!(person.screen().marks("/resume betmy next words"), "{}", person.screen());
+    assert_eq!(opened(&mut person), []);
+}
+
+/// A name that no session has: the line went away with its answer, and Up brings it back.
+#[test]
+fn a_line_that_opened_nothing_can_be_brought_back() {
+    let mut person = Person::new();
+    person.types("/resume nobody has this");
+    let number = asked(&mut person);
+    person.app.found_sessions(number, Vec::new());
+    person.press(Code::Enter);
+    assert_eq!(opened(&mut person), [SessionWish::Open("nobody has this".into())]);
+    person.app.session_replied(Err("No session is called “nobody has this”".into()));
+    assert!(person.press(Code::Up).marks("/resume nobody has this"), "{}", person.screen());
 }
 
 /// The same for the files behind an `@`.
@@ -783,4 +988,49 @@ fn the_page_of_the_hooks_hides_nothing() {
         assert!(screen.contains(shown), "{shown} is missing: {screen}");
     }
     assert!(!screen.contains(['\u{200b}', '\u{202e}']), "{screen}");
+}
+
+/// Another session comes in a moment. Until then Enter sends nothing, because this one ends. When it doesn't come, Enter
+/// sends as ever.
+#[test]
+fn what_is_written_while_another_session_comes_goes_there() {
+    let mut person = Person::with_agents(0);
+    person.turn_ends();
+    person.types("/fork");
+    person.press(Code::Enter);
+    person.app.take_commands();
+    person.types("my next words");
+    let screen = person.press(Code::Enter);
+    assert!(screen.contains("my next words") && screen.contains("goes along"), "{screen}");
+    assert_eq!(person.app.take_commands(), []);
+    person.app.session_replied(Err("There is no room on the disk".into()));
+    person.press(Code::Enter);
+    assert!(matches!(&person.app.take_commands()[..], [Command::Prompt { .. }]));
+}
+
+/// Two Esc take a command away that was begun: one its list, one what was typed. `/perm`, twice Esc and then `/status` went
+/// to the model as `/perm/status`. ↑ brings it back. A sentence takes two Esc as ever, without a list.
+#[test]
+fn two_esc_take_a_begun_command_away() {
+    let mut person = Person::new();
+    person.types("/perm");
+    assert!(person.press(Code::Escape).marks("/perm"), "{}", person.screen());
+    let screen = person.press(Code::Escape);
+    assert!(!screen.contains("/perm") && screen.contains("Cleared    ↑ restore"), "{screen}");
+    let screen = person.press(Code::Up);
+    assert!(screen.marks("/perm"), "{screen}");
+
+    let mut person = Person::new();
+    person.types("/perm");
+    person.press(Code::Escape);
+    person.press(Code::Escape);
+    let screen = person.types("/status");
+    assert!(screen.contains("/status") && !screen.contains("/perm"), "{screen}");
+    person.press(Code::Enter);
+    assert_eq!(person.sent(), []);
+
+    let mut person = Person::new();
+    person.types("use /perm");
+    let screen = person.press(Code::Escape);
+    assert!(screen.marks("use /perm") && screen.contains("esc again clear prompt"), "{screen}");
 }

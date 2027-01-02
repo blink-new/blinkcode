@@ -148,6 +148,11 @@ pub fn sign_in(address: &str) -> Page {
         .with(address)
 }
 
+/// The browser was faster than somebody who types a key. The rest of it must not go into the first prompt.
+pub fn signed_in_meanwhile() -> Page {
+    Page::new("You are signed in, so the key isn't needed. Press enter or esc", [])
+}
+
 /// Some keys are there already, or none is.
 pub fn own_key(found: &Found) -> Page {
     let ready = found.variables.iter();

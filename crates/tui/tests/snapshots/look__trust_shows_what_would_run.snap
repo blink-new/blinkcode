@@ -3,7 +3,7 @@ source: crates/tui/tests/look.rs
 expression: of_any_version(&shown)
 ---
 
-      B   Blink Code
+
 
 
 
@@ -30,4 +30,4 @@ expression: of_any_version(&shown)
 
           ↑↓ move    enter choose    esc leave
 
-          ?  Ask first on (shift+tab change)                      0% context
+          ?  Ask first on (shift+tab change)

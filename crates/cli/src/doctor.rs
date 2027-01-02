@@ -289,7 +289,18 @@ fn settings(found: &mut Findings, paths: Paths) -> Option<Config> {
     if config.problems().is_empty() && rules.problems().is_empty() {
         found.add("settings", State::Good, "All settings files are readable");
     }
-    sandbox(found, &config);
+    let is_open = !sandbox(found, &config);
+    for (_, what, does) in
+        [(rules.refuses_files(), "files", "opens"), (rules.refuses_hosts(), "hosts", "connects to")]
+            .into_iter()
+            .filter(|(refuses, ..)| is_open && *refuses)
+    {
+        let says = format!(
+            "Your rules refuse {what}. Without the sandbox that holds for the agent's own tools and for what a command \
+             names, and not for what a program or a script {does} by itself"
+        );
+        found.add("sandbox", State::Note, says);
+    }
     extensions(found, &config);
     for rules in config.company_rules() {
         found.add("company", State::Note, format!("{}: {}", rules.source, rules.says.join("; ")));
@@ -347,7 +358,7 @@ fn is_alone(entry: &str) -> Option<String> {
 }
 
 /// Whether the sandbox holds commands here, tried out.
-fn sandbox(found: &mut Findings, config: &Config) {
+fn sandbox(found: &mut Findings, config: &Config) -> bool {
     let set = &config.settings().sandbox;
     let is_held = set.required || set.allow_unconfined == Some(false);
     if set.enabled == Some(false) && !is_held {
@@ -356,9 +367,12 @@ fn sandbox(found: &mut Findings, config: &Config) {
         let says = format!(
             "The sandbox is off, because `sandbox.enabled` is false{place}. Commands ask for approval"
         );
-        return found.add("sandbox", State::Note, says);
+        found.add("sandbox", State::Note, says);
+        return false;
     }
-    match blinkcode_sandbox::SandboxRunner::new().why_unconfined() {
+    let why = blinkcode_sandbox::SandboxRunner::new().why_unconfined().map(str::to_owned);
+    let holds = why.is_none();
+    match why {
         None => found.add("sandbox", State::Good, "Commands run in the sandbox"),
         // Nothing here can be repaired.
         Some(why) if cfg!(windows) => found.add("sandbox", State::Note, why),
@@ -367,6 +381,7 @@ fn sandbox(found: &mut Findings, config: &Config) {
     for says in session::kept_closed(config) {
         found.add("sandbox", State::Note, says);
     }
+    holds
 }
 
 /// Skills, agents, commands and instruction files. The program works without the ones that are left
@@ -465,7 +480,7 @@ async fn sign_in(
         }
     };
     found.add("sign-in", State::Good, format!("{} {}", chosen.explain(), chosen.key));
-    match account.standing(&chosen.key).await {
+    match account.named_standing(&chosen.key).await {
         Ok(standing) => {
             let host = account.hosts().ai("/");
             let host = host.host_str().unwrap_or_default();

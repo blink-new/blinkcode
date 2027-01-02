@@ -62,6 +62,12 @@ pub trait SessionHost: Send + Sync {
     /// empty note wakes nobody, because the model already knows.
     fn background_event(&self, id: &str, note: String, ended: bool);
 
+    /// The same for a command that has ended, with its exit code when it did so by itself.
+    /// A host that wraps another one has to pass this on as well, or the code is lost.
+    fn background_ended(&self, id: &str, note: String, _code: Option<i32>) {
+        self.background_event(id, note, true);
+    }
+
     /// Variables that commands have in the sandbox and never outside it.
     fn lost_outside(&self) -> Vec<String> {
         Vec::new()

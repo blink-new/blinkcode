@@ -16,7 +16,7 @@ use crate::{
     facts::{Cwds, facts},
     judge::{Judged, judge},
     paths,
-    syntax::parse,
+    syntax::{Dialect, parse},
 };
 
 /// Scripts that start scripts. More of them is something nobody follows.
@@ -78,9 +78,14 @@ const RUN_THE_PROJECT: [&str; 50] = [
 ];
 
 /// The files with code that this line runs. `Err`: nobody can tell which ones, and why.
-pub(crate) fn of(line: &str, cwd: &Path, places: &Places) -> Result<Vec<ScriptSum>, String> {
+pub(crate) fn of(
+    line: &str,
+    dialect: Dialect,
+    cwd: &Path,
+    places: &Places,
+) -> Result<Vec<ScriptSum>, String> {
     let mut found = Found { places, files: BTreeMap::new() };
-    found.line(line, &paths::real(cwd), 0)?;
+    found.line(line, dialect, &paths::real(cwd), 0)?;
     Ok(found.files.into_iter().map(|(path, sha256)| ScriptSum { path, sha256 }).collect())
 }
 
@@ -90,9 +95,9 @@ struct Found<'a> {
 }
 
 impl Found<'_> {
-    fn line(&mut self, line: &str, cwd: &Path, depth: u32) -> Result<(), String> {
-        let read =
-            parse(line).and_then(|tree| facts(tree, Cwds::one(cwd.to_path_buf()), self.places, depth > 0));
+    fn line(&mut self, line: &str, dialect: Dialect, cwd: &Path, depth: u32) -> Result<(), String> {
+        let read = parse(line, dialect)
+            .and_then(|tree| facts(tree, Cwds::one(cwd.to_path_buf()), self.places, depth > 0));
         let all = judge(&read.map_err(|why| format!("it can't be checked: {why}"))?, self.places);
         for part in &all {
             let done = self.part(part, cwd, depth);
@@ -195,7 +200,8 @@ impl Found<'_> {
     /// What a script starts in turn, as far as it can be read. Its own sum is there in any case.
     fn follow(&mut self, text: &str, folder: &Path, depth: u32) {
         if depth < DEEPEST && self.files.len() < MOST {
-            let _ = self.line(text, folder, depth + 1);
+            // A script for `sh` with something of Bash in it is followed all the same.
+            let _ = self.line(text, Dialect::Bash, folder, depth + 1);
         }
     }
 

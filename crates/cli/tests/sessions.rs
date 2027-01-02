@@ -161,10 +161,9 @@ async fn a_session_is_named_copied_saved_and_left_from_inside() {
     terminal.wait_until("the turn to end", |screen| is_over(screen, "Seven.")).unwrap();
     say(&terminal, "/rename the count");
     terminal.wait_for("It is called “the count” now").unwrap();
-    // The first row says which session it is, also in a copy.
+    // The start says which session it is, also in a copy.
     let is_called = |screen: &str, name: &str| {
-        let first = screen.lines().find(|row| !row.trim().is_empty());
-        first.is_some_and(|row| row.contains("Blink Code") && row.trim_end().ends_with(&format!("   {name}")))
+        row_of_the_folder(screen).is_some_and(|row| row.ends_with(&format!("   {name}")))
     };
     terminal.wait_until("its name", |screen| is_called(screen, "the count")).unwrap();
     say(&terminal, "/export");
@@ -211,7 +210,10 @@ async fn agents(stage: &Stage) -> Vec<Value> {
 }
 
 async fn wait_for_agent(stage: &Stage, what: &str, is_so: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..200 {
+    // A number of tries would be a stopwatch: where the shell is quick and the session slow to start, 200 of them are over
+    // in two seconds.
+    let begun = std::time::Instant::now();
+    while begun.elapsed() < HANGS {
         if let Some(one) = agents(stage).await.into_iter().find(|one| is_so(one)) {
             return one;
         }

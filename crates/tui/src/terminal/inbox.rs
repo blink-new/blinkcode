@@ -13,7 +13,7 @@ use blinkcode_protocol::{Event, EventBody};
 
 use super::{clipboard::Copied, modes::LAST_ANSWER};
 use crate::{
-    all_output::AllOutput,
+    all_output::{AllOutput, End},
     app::{Look, PullRequest, Sandbox},
     attach::Dropped,
     changes::{Changed, Others, Since},
@@ -116,6 +116,8 @@ pub enum Message {
         call: String,
         read: Result<AllOutput, String>,
     },
+    /// What the commands in the background printed last, each with its id.
+    Ends(Vec<(String, Result<End, String>)>),
     /// For the page of `/usage`.
     Usage(News),
     Hooks(Vec<HookRow>),
@@ -141,6 +143,7 @@ pub enum Message {
     PullRequest(Option<PullRequest>),
     Branch(Option<String>),
     Work(Vec<Changed>, u64),
+    WorkMayBeNew,
     Others(Others),
     /// What helps after a turn that nobody pays for.
     Help(Option<Help>),
@@ -161,6 +164,8 @@ pub enum Message {
     Codes(Vec<u8>),
     /// Something happened that the person should know.
     Said(String),
+    /// The same, and it stays until the next key.
+    SaidOnce(String),
     /// Something was kept that somebody wanted when so many notices had been there.
     Saved {
         said: String,
@@ -219,6 +224,17 @@ impl Inbox {
         }
     }
 
+    /// The events of an earlier session, behind what has come already. The list itself is handed over: a long session
+    /// has a hundred thousand, and one by one they would stand in two lists for a while.
+    pub fn earlier(&self, events: Vec<Event>) {
+        let mut batch = self.lock();
+        let first = std::mem::replace(&mut batch.events, events.into());
+        for event in first.into_iter().rev() {
+            batch.events.push_front(event);
+        }
+        self.0.changed.notify_one();
+    }
+
     /// The session couldn't start, and nobody hears what is asked of it. `needs_sign_in`: that is the reason.
     pub fn no_session(&self, needs_sign_in: bool) {
         self.system(Message::NoSession(needs_sign_in));
@@ -275,6 +291,11 @@ impl Inbox {
         self.system(Message::Said(text));
     }
 
+    /// The same for what is said once and never again, so it stays until somebody is at the keys.
+    pub fn say_once(&self, text: String) {
+        self.system(Message::SaidOnce(text));
+    }
+
     /// The change that the question `request_id` asks about, as a unified diff. Best sent before
     /// the question itself.
     pub fn preview(&self, request_id: String, path: String, change: String, is_new: bool) {
@@ -309,6 +330,11 @@ impl Inbox {
     /// The branch of the folder, which the agent or the person may have left for another one.
     pub fn branch(&self, branch: Option<String>) {
         self.system(Message::Branch(branch));
+    }
+
+    /// Something may have changed files, and it is being looked at. The answer is [`Self::work`].
+    pub fn work_may_be_new(&self) {
+        self.system(Message::WorkMayBeNew);
     }
 
     /// What this session changed and nobody has committed yet, and how many files more there are.
@@ -500,6 +526,21 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["a".repeat(1_000), "b".into(), "c".into()]);
+    }
+
+    /// The list of an earlier session is taken as it is, and not copied. What came before it stays before it.
+    #[test]
+    fn earlier_events_come_in_their_own_list() {
+        let inbox = Inbox::new();
+        inbox.send(delta(1, None, "news"));
+        let mut events = Vec::with_capacity(1_002);
+        events.extend((2..1_002).map(|seq| delta(seq, None, "a")));
+        let place = events.as_ptr();
+        inbox.earlier(events);
+        inbox.send(delta(1_002, Some("x"), "b"));
+        let taken = inbox.take(None, false).events;
+        assert_eq!(taken.iter().map(|event| event.seq).collect::<Vec<_>>(), (1..=1_002).collect::<Vec<_>>());
+        assert!(taken.iter().any(|event| std::ptr::eq(event, place)), "the same list");
     }
 
     /// TUI-072

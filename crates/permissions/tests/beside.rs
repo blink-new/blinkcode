@@ -163,7 +163,8 @@ fn code_that_leaves_itself_says_what_a_yes_opens() {
 }
 
 /// Alone each of these runs without a question or says what the sandbox does for it. Beside a command that leaves, it
-/// would read what the sandbox hides, or write where a plan writes nothing.
+/// would read what the sandbox hides, or write where a plan writes nothing. In full access nobody is asked, and the line
+/// leaves as a whole. There only what surely reads such a place keeps it inside.
 #[test]
 fn what_is_said_about_the_sandbox_holds_for_the_whole_line() {
     let world = World::new();
@@ -171,34 +172,40 @@ fn what_is_said_about_the_sandbox_holds_for_the_whole_line() {
     std::fs::write(world.root.join("secret/x"), "x").unwrap();
     let refusing = |allowed: bool| rules(allowed).with(Deny, "Read(secret/**)").with(Allow, "Bash(tail:*)");
     let mut wrong = Vec::new();
-    for first in [
+    // What nobody can say before it runs.
+    let unknown = [
         "cat \"$X\"",
         "cat $(echo HOME/.ssh/id_rsa)",
         "cat < \"$X\"",
         // A rule for the command was made for the sandbox.
         "tail \"$X\"",
         "for f in $(cat list); do cat \"$f\"; done",
+        "make",
+        "./evil",
+        "tar cf - HOME",
+        // For Git a word can be a revision.
+        "git diff --no-index HOME README.md",
+        "touch \"$TMPDIR/a\"",
+        "echo x > \"$X\"",
+    ];
+    let known = [
         "grep -r key HOME",
         "grep -r key ~",
         "wc -l HOME",
         // It would read what a rule refuses.
         "grep -r key .",
         "grep -r key ROOT",
-        "git diff --no-index HOME README.md",
-        "tar cf - HOME",
-        "make",
-        "./evil",
         CODE,
-        "touch \"$TMPDIR/a\"",
-        "echo x > \"$X\"",
-    ] {
+    ];
+    for first in unknown.iter().chain(&known) {
         for allowed in [false, true] {
             let engine = world.engine(refusing(allowed), true);
             for (leaves, _) in LEAVE {
                 for line in [format!("{first}; {leaves}"), format!("{leaves} && {first}")] {
                     for mode in [Default, AcceptEdits, Auto, Plan, DontAsk, Bypass] {
                         let got = world.run(&engine, mode, &world.fill(&line));
-                        let unasked = got.action == Action::Allow && is_outside(&got);
+                        let goes_as_a_whole = mode == Bypass && unknown.contains(first);
+                        let unasked = got.action == Action::Allow && is_outside(&got) && !goes_as_a_whole;
                         let untrue = is_outside(&got) && got.reason.contains("The sandbox keeps");
                         let in_a_plan = mode == Plan && got.action != Action::Deny;
                         if unasked || untrue || in_a_plan {

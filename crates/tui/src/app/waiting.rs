@@ -31,6 +31,8 @@ enum What {
     },
 }
 
+pub const SUMMARISING: &str = "Summarising the conversation";
+
 #[derive(Debug)]
 struct Wait {
     /// The agent that waits. Absent for the main one.
@@ -135,6 +137,17 @@ impl Waits {
         self.0.retain(|wait| wait.who != *who || !is_over(&wait.what));
     }
 
+    /// Since when the main conversation is being summarised.
+    pub fn summarises_since(&self) -> Option<u64> {
+        let is_it = |wait: &&Wait| wait.who.is_none() && wait.what == What::Summary;
+        self.0.iter().find(is_it).map(|wait| wait.since)
+    }
+
+    /// Somebody stopped that, and no event tells its end.
+    pub fn end_summary(&mut self) {
+        self.end(&None, |what| *what == What::Summary);
+    }
+
     /// The time in which somebody was asked is theirs.
     pub fn rest(&mut self, waited: u64) {
         self.0.iter_mut().for_each(|wait| wait.since += waited);
@@ -147,7 +160,7 @@ impl Waits {
         let first = waits.next()?;
         let agents = 1 + waits.filter(|wait| matches!(wait.what, What::Agent { .. })).count();
         let words = match &first.what {
-            What::Summary => "Summarising the conversation".to_owned(),
+            What::Summary => SUMMARISING.to_owned(),
             What::Money => "Waiting for another call".to_owned(),
             What::Hook { status: Some(status), .. } => text::shorten(&one_line(status), WORDS).into_owned(),
             What::Hook { name, .. } => {

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use blinkcode_config::{Behavior, Config, InstructionState, Instructions, Level, Severity};
-use blinkcode_models::{ASKS_BEHIND, Providers, ZeroRetention};
+use blinkcode_models::{ASKS_BEHIND, Endpoint, Key, Providers, ZeroRetention};
 use blinkcode_protocol::{EventBody, Masker};
 use serde_json::Value;
 
@@ -26,14 +26,36 @@ pub struct About {
     pub masker: Masker,
     pub rules: Option<crate::session::Ledger>,
     pub providers: Providers,
+    /// The model that answers now, when it is another one than at the start.
+    pub model: Option<String>,
+}
+
+/// Where the key of a provider comes from that was chosen during the session, without opening the keychain for it. The
+/// client doesn't tell its key, so this goes by what the provider asks for.
+fn key_in_words(provider: &str, config: &Config) -> String {
+    let own = config.settings().providers.get(provider).and_then(|own| own.api_key_env.clone());
+    let mut names: Vec<String> = own.into_iter().collect();
+    match Endpoint::preset(provider).map(|preset| preset.key) {
+        Some(Key::Env(usual)) => names.extend(usual),
+        Some(Key::Command(_)) => return "apiKeyHelper".into(),
+        _ => {}
+    }
+    let is_set = |name: &&String| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+    match names.iter().find(is_set) {
+        Some(name) => name.clone(),
+        None if names.is_empty() => "needs no key".into(),
+        None => "your saved key".into(),
+    }
 }
 
 /// Names and values, from the first line of the session and from the settings.
 pub fn rows(about: &About, config: &Config, timed: Option<&EventBody>) -> Vec<(String, String)> {
     let About { start, live, .. } = about;
     let text = |name: &str| start[name].as_str().unwrap_or_default().to_owned();
-    let (_, client, _) = about.providers.of(start["model"].as_str().unwrap_or_default());
+    let model = about.model.as_deref().or(start["model"].as_str()).unwrap_or_default();
+    let (provider, client, _) = about.providers.of(model);
     let source = match text("key_source").as_str() {
+        _ if provider != about.providers.first() => key_in_words(&provider, config),
         NONE_NEEDED => "needs no key".to_owned(),
         source => source.to_owned(),
     };

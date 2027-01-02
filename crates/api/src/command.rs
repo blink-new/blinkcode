@@ -92,6 +92,11 @@ pub trait RunningCommand: Send {
     fn is_alive(&mut self) -> bool {
         true
     }
+    /// Whether something in it has tried to reach another computer, where the sandbox has no way out. `None`: the system
+    /// doesn't say.
+    fn tried_to_reach_out(&self) -> Option<bool> {
+        None
+    }
     /// Let go of it without ending it, for a server that must outlive the program.
     fn detach(self: Box<Self>);
     /// The same for one that prints to us. Its pipes stay open, for somebody else to read. `None`

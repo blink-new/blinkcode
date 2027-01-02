@@ -16,6 +16,8 @@ pub struct Diff {
     pub added: usize,
     pub removed: usize,
     pub hunks: Vec<Hunk>,
+    /// What is said about the ends of its lines, where they are part of the change.
+    pub ends: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -33,11 +35,39 @@ pub enum Change {
     Removed,
 }
 
+/// How the lines of one side end.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Ends {
+    lf: bool,
+    crlf: bool,
+}
+
+impl Ends {
+    fn see(&mut self, line: &str) {
+        let is_crlf = line.ends_with("\r\n");
+        self.crlf |= is_crlf;
+        // The last line of a file can have no end.
+        self.lf |= !is_crlf && line.ends_with('\n');
+    }
+
+    fn are_mixed(self) -> bool {
+        self.lf && self.crlf
+    }
+
+    fn name(self) -> &'static str {
+        match (self.lf, self.crlf) {
+            (true, true) => "CRLF and LF",
+            (_, true) => "CRLF",
+            _ => "LF",
+        }
+    }
+}
+
 impl Diff {
     /// Read one file's unified diff. Header lines are optional.
     pub fn parse(path: &str, unified: &str) -> Self {
         let mut diff = Self { path: path.to_owned(), ..Self::default() };
-        for line in unified.lines() {
+        for line in unified.split_inclusive('\n') {
             if let Some((old_start, new_start)) = hunk_header(line) {
                 diff.hunks.push(Hunk { old_start, new_start, lines: Vec::new() });
                 continue;
@@ -47,15 +77,55 @@ impl Diff {
                 Some(b'+') => (Change::Added, &line[1..]),
                 Some(b'-') => (Change::Removed, &line[1..]),
                 Some(b' ') => (Change::Same, &line[1..]),
-                None => (Change::Same, ""),
-                // "\ No newline at end of file"
+                _ if matches!(line, "\n" | "\r\n") => (Change::Same, line),
+                // `\ No newline at end of file` is about the line before it.
+                Some(b'\\') => {
+                    if let Some((_, last)) = hunk.lines.last_mut()
+                        && last.ends_with('\n')
+                    {
+                        last.pop();
+                    }
+                    continue;
+                }
                 _ => continue,
             };
             diff.added += usize::from(change == Change::Added);
             diff.removed += usize::from(change == Change::Removed);
             hunk.lines.push((change, text.to_owned()));
         }
-        diff
+        diff.with_ends_settled()
+    }
+
+    /// The lines still have their ends. A file of Windows has a carriage return in each of them, and nobody wants to see
+    /// those. Where a side has both kinds they stay and are shown, and where the two sides differ that is said: else the
+    /// same words stand there twice, for no reason that anybody can see.
+    pub fn with_ends_settled(mut self) -> Self {
+        let lines = || self.hunks.iter().flat_map(|hunk| &hunk.lines);
+        let ends = |wanted: Change| {
+            let mut ends = Ends::default();
+            lines().filter(|(change, _)| *change == wanted).for_each(|(_, line)| ends.see(line));
+            ends
+        };
+        let (old, new) = (ends(Change::Removed), ends(Change::Added));
+        // Where nothing was taken away, the lines around say how the file has it.
+        let old = if old == Ends::default() { ends(Change::Same) } else { old };
+        let are_odd = old.are_mixed() || new.are_mixed();
+        if old != new && old != Ends::default() && new != Ends::default() {
+            let words = |wanted: Change| {
+                let lines = lines().filter(move |(change, _)| *change == wanted);
+                lines.map(|(_, line)| line.trim_end_matches(['\r', '\n']))
+            };
+            let only = if words(Change::Removed).eq(words(Change::Added)) { "Only the" } else { "The" };
+            self.ends = Some(format!("{only} line ends change: {} to {}", old.name(), new.name()));
+        }
+        for (_, line) in self.hunks.iter_mut().flat_map(|hunk| &mut hunk.lines) {
+            let has_end = line.ends_with('\n');
+            line.truncate(line.len() - usize::from(has_end));
+            if has_end && !are_odd && line.ends_with('\r') {
+                line.pop();
+            }
+        }
+        self
     }
 
     /// What was changed in the same file after this, below it.
@@ -63,6 +133,7 @@ impl Diff {
         self.added += later.added;
         self.removed += later.removed;
         self.hunks.extend(later.hunks.iter().cloned());
+        self.ends = self.ends.take().or_else(|| later.ends.clone());
     }
 
     /// Lines in all parts.
@@ -112,7 +183,7 @@ impl Diff {
     /// The first `most` changed lines without those around them, and how many more there are.
     pub fn beginning(&self, most: usize, width: usize, out: &mut Vec<Line>) {
         let mut left = most;
-        let mut begun = Self { path: self.path.clone(), ..Self::default() };
+        let mut begun = Self { path: self.path.clone(), ends: self.ends.clone(), ..Self::default() };
         for hunk in &self.hunks {
             let mut lines = Vec::new();
             for line in &hunk.lines {
@@ -151,6 +222,9 @@ impl Diff {
         let last = self.hunks.iter().map(|hunk| hunk.old_start.max(hunk.new_start) + hunk.lines.len()).max();
         let digits = last.unwrap_or(0).to_string().len().max(2);
         let language = Language::of_file(&self.path);
+        if let Some(ends) = &self.ends {
+            out.push(Line::new(&text::shorten(ends, width), SOFT));
+        }
         let begin = out.len();
         let mut hidden = 0;
         for (index, hunk) in self.hunks.iter().enumerate() {
@@ -170,7 +244,7 @@ impl Diff {
 }
 
 fn hunk_header(line: &str) -> Option<(usize, usize)> {
-    let mut parts = line.strip_prefix("@@ -")?.split(' ');
+    let mut parts = line.trim_end().strip_prefix("@@ -")?.split(' ');
     let number = |part: &str| part.split(',').next()?.parse().ok();
     let old = number(parts.next()?)?;
     let new = number(parts.next()?.strip_prefix('+')?)?;
@@ -353,6 +427,57 @@ mod tests {
     use super::*;
 
     const EDIT: &str = "--- a/src/a.rs\n+++ b/src/a.rs\n@@ -9,4 +9,5 @@ fn f() {\n     let a = 1;\n-    let wait = header.parse();\n+    let wait = parse_wait(header);\n+    log(wait);\n     a\n }\n";
+
+    fn seen(diff: &Diff) -> String {
+        let mut rows = Vec::new();
+        diff.rows(80, usize::MAX, &mut rows);
+        rows.iter().map(|row| format!("{}\n", row.text.trim_end())).collect()
+    }
+
+    /// What another language takes for the end of a line stands in the row, so nothing behind it looks like a part of what
+    /// is before.
+    #[test]
+    fn what_ends_a_line_elsewhere_is_seen() {
+        for (end, shown) in
+            [("\u{2028}", "<U+2028>"), ("\u{2029}", "<U+2029>"), ("\u{85}", "<U+0085>"), ("\r", "␍")]
+        {
+            let text =
+                seen(&Diff::parse("a.js", &format!("@@ -1,1 +1,1 @@\n-old();\n+// harmless{end}evil();\n")));
+            assert!(text.contains(&format!("+  // harmless{shown}evil();")), "{text}");
+        }
+    }
+
+    /// A file of Windows looks like any other. Only where the two sides differ, or one has both kinds, is there
+    /// something to say.
+    #[test]
+    fn the_ends_of_lines_are_named_when_they_change() {
+        let unix = "@@ -1,3 +1,3 @@\n one\n-two\n+too\n three\n";
+        let windows = unix.replace('\n', "\r\n").replace("@@\r\n", "@@\n");
+        assert_eq!(seen(&Diff::parse("a", &windows)), seen(&Diff::parse("a", unix)));
+        assert!(!seen(&Diff::parse("a", unix)).contains("line ends"));
+
+        let only = |from: &str, to: &str| format!("@@ -1,2 +1,2 @@\n-one{from}-two{from}+one{to}+two{to}");
+        for (from, to, words) in [("\r\n", "\n", "CRLF to LF"), ("\n", "\r\n", "LF to CRLF")] {
+            let text = seen(&Diff::parse("a", &only(from, to)));
+            assert!(text.starts_with(&format!("Only the line ends change: {words}\n")), "{text}");
+            assert!(!text.contains('␍') && text.contains("−  two") && text.contains("+  two"), "{text}");
+        }
+        // With other words in it, and where nothing was taken away.
+        let text = seen(&Diff::parse("a", "@@ -1,1 +1,1 @@\n-one\r\n+two\n"));
+        assert!(text.starts_with("The line ends change: CRLF to LF\n"), "{text}");
+        let text = seen(&Diff::parse("a", "@@ -1,1 +1,2 @@\n one\r\n+two\n"));
+        assert!(text.starts_with("The line ends change: CRLF to LF\n"), "{text}");
+        // A last line without an end says nothing about the others.
+        let last = "@@ -1,2 +1,2 @@\n one\r\n-two\n\\ No newline at end of file\n+too\n\\ No newline at end of file\n";
+        let text = seen(&Diff::parse("a", last));
+        assert!(!text.contains("line ends") && !text.contains('␍'), "{text}");
+        // Both kinds on one side: here it is odd, and each one is shown.
+        let text = seen(&Diff::parse("a", "@@ -1,1 +1,2 @@\n-one\n+one\r\n+two\n"));
+        assert!(
+            text.contains("one␍\n") && text.contains("two\n") && text.contains("LF to CRLF and LF"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn a_diff_has_numbers_signs_and_counts() {

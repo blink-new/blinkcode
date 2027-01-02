@@ -14,8 +14,8 @@ use std::{
 use crate::{
     Places, paths,
     syntax::{
-        Change, Compound, Joint, Link, Node, Piece, Pieces, Read, Redirect, RedirectKind, Simple, Sum, Tree,
-        parse, refuse,
+        Change, Compound, Dialect, Joint, Link, Node, Piece, Pieces, Read, Redirect, RedirectKind, Simple,
+        Sum, Tree, parse, refuse,
     },
     table::{Kind, table},
 };
@@ -226,6 +226,8 @@ pub struct CommandFacts {
     pub(crate) input: Option<Source>,
     /// The functions that are defined beside it.
     pub(crate) functions: Arc<[String]>,
+    /// Who reads the line it stands in.
+    pub(crate) dialect: Dialect,
 }
 
 /// The folders a command may run in. `None`: nobody knows.
@@ -272,6 +274,7 @@ enum Value {
 
 pub(crate) struct Walk<'a> {
     places: &'a Places,
+    dialect: Dialect,
     /// Another line can have set its variables.
     inside: bool,
     texts: Vec<Pieces>,
@@ -303,13 +306,14 @@ pub(crate) struct Walk<'a> {
 /// The simple commands of a line, in the order they stand. `inside`: it is the text of a trap, or
 /// for a shell that another line starts, so a variable it doesn't set can hold what that line gave it.
 pub(crate) fn facts(tree: Tree, cwds: Cwds, places: &Places, inside: bool) -> Read<Vec<CommandFacts>> {
-    let Tree { root, texts, functions: names } = tree;
+    let Tree { dialect, root, texts, functions: names } = tree;
     let functions = functions(&root, &names)?;
-    let mut all = Names::default();
+    let mut all = Names { dialect, ..Names::default() };
     functions.iter().for_each(|(_, body)| all.collect(body));
     let effects = Rc::new(Effects { names: names.iter().cloned().collect(), all });
     let mut walk = Walk {
         places,
+        dialect,
         inside,
         texts,
         variables: HashMap::new(),
@@ -352,10 +356,11 @@ fn functions<'t>(root: &'t Node, names: &[String]) -> Read<Vec<(&'t str, &'t Nod
         _ => &[],
     };
     let mut plain: Vec<(&'t str, &'t Node)> = Vec::new();
-    for link in links {
-        let Node::Compound(compound, _) = &link.node else { continue };
+    for chain in chains(links) {
+        let Some(Link { node: Node::Compound(compound, _), .. }) = chain.first() else { continue };
         let Compound::Function { name, body } = compound.as_ref() else { continue };
-        if matches!(link.joint, Joint::Start | Joint::Then) && !link.background {
+        // In the background it isn't defined for anybody else.
+        if !is_in_background(chain) && !chain.iter().any(|link| may_part(&link.node)) {
             if plain.iter().any(|(before, _)| before == name) {
                 return refuse(format!("it defines `{name}` twice"));
             }
@@ -369,6 +374,27 @@ fn functions<'t>(root: &'t Node, names: &[String]) -> Read<Vec<(&'t str, &'t Nod
         return refuse("it defines a function where that can't be followed");
     }
     Ok(plain)
+}
+
+/// What stands between `;`, `&` and the ends of lines: commands that `&&` and `||` join.
+fn chains(links: &[Link]) -> impl Iterator<Item = &[Link]> {
+    links.chunk_by(|_, next| matches!(next.joint, Joint::And | Joint::Or))
+}
+
+/// `&` stands behind the last one, and counts for all.
+fn is_in_background(chain: &[Link]) -> bool {
+    chain.last().is_some_and(|link| link.background)
+}
+
+/// Whether some `sh` ends the chain here, because of `&>`, and runs it in the background.
+fn may_part(node: &Node) -> bool {
+    match node {
+        Node::Simple(Simple { redirects, .. }) | Node::Compound(_, redirects) => {
+            redirects.iter().any(|redirect| redirect.may_part)
+        }
+        Node::Pipe(parts) => parts.iter().any(may_part),
+        Node::List(_) => false,
+    }
 }
 
 /// `TRAPEXIT`, `chpwd`, `command_not_found_handle`.
@@ -464,7 +490,7 @@ impl Walk<'_> {
     }
 
     fn nothing_set(&self) -> Names {
-        Names { functions: Some(Rc::clone(&self.effects)), ..Names::default() }
+        Names { dialect: self.dialect, functions: Some(Rc::clone(&self.effects)), ..Names::default() }
     }
 
     fn visit(&mut self, node: &Node, cwds: &Cwds) -> Read<After> {
@@ -497,38 +523,53 @@ impl Walk<'_> {
     }
 
     fn links(&mut self, links: &[Link], cwds: &Cwds) -> Read<After> {
-        let mut after = After { done: cwds.clone(), failed: Cwds(Some(Vec::new())) };
-        let mut unsure = BTreeSet::new();
-        let outer = self.place;
-        for link in links {
-            let start = match link.joint {
-                Joint::Start => cwds.clone(),
-                Joint::And => after.done.clone(),
-                Joint::Or => after.failed.clone(),
-                Joint::Then => after.done.or(&after.failed),
-            };
+        let nowhere = || Cwds(Some(Vec::new()));
+        let mut after = After { done: cwds.clone(), failed: nowhere() };
+        for chain in chains(links) {
+            let start = after.done.or(&after.failed);
             // Code that is never reached is judged as if it were.
             let start = if start.nowhere() { cwds.clone() } else { start };
-            if link.joint == Joint::Then || link.joint == Joint::Or {
+            after = if is_in_background(chain) {
+                self.aside(|walk| walk.chain(chain, &start))?;
+                After { done: start, failed: nowhere() }
+            } else {
+                self.chain(chain, &start)?
+            };
+        }
+        Ok(after)
+    }
+
+    /// Commands that `&&` and `||` join. What runs in the background is never one of them alone: it is the whole chain up
+    /// to there, and nothing of what it does to the shell is left for whatever comes behind it.
+    fn chain(&mut self, links: &[Link], cwds: &Cwds) -> Read<After> {
+        let mut after = After { done: cwds.clone(), failed: Cwds(Some(Vec::new())) };
+        let (mut unsure, mut before) = (BTreeSet::new(), self.nothing_set());
+        let parted = links.iter().rposition(|link| may_part(&link.node));
+        let outer = self.place;
+        for (at, link) in links.iter().enumerate() {
+            let start = match link.joint {
+                Joint::And => after.done.clone(),
+                Joint::Or => after.failed.clone(),
+                Joint::Start | Joint::Then => cwds.clone(),
+            };
+            let start = if start.nowhere() { cwds.clone() } else { start };
+            if link.joint == Joint::Or {
                 self.forget(&std::mem::take(&mut unsure));
             }
             let depends = matches!(link.joint, Joint::And | Joint::Or);
             self.place = Place {
                 joint: link.joint,
                 conditional: outer.conditional || depends,
-                background: outer.background || link.background,
+                background: outer.background
+                    || is_in_background(links)
+                    || parted.is_some_and(|last| at <= last),
                 ..outer
             };
             let mut names = self.nothing_set();
-            if depends || link.background {
+            if depends {
                 names.collect(&link.node);
             }
-            let next = if link.background {
-                self.aside(|walk| walk.visit(&link.node, &start))?;
-                After { done: start, failed: Cwds(Some(Vec::new())) }
-            } else {
-                self.visit(&link.node, &start)?
-            };
+            let next = self.visit(&link.node, &start)?;
             if names.all && depends {
                 self.lose();
             }
@@ -540,6 +581,15 @@ impl Walk<'_> {
                 Joint::Or => After { done: after.done.or(&next.done), failed: next.failed },
                 Joint::Start | Joint::Then => next,
             };
+            if parted.is_some() {
+                before.collect(&link.node);
+            }
+            if may_part(&link.node) {
+                // Done for the one `sh`, and not done for the other.
+                self.forget_all(before.clone());
+                let end = cwds.or(&after.done).or(&after.failed);
+                after = After { done: end.clone(), failed: end };
+            }
         }
         self.forget(&unsure);
         self.place = outer;
@@ -1186,6 +1236,7 @@ impl Walk<'_> {
             stage: self.stage,
             input: self.input,
             functions: Arc::clone(&self.names),
+            dialect: self.dialect,
         });
         Ok(())
     }
@@ -1311,6 +1362,14 @@ impl Walk<'_> {
         let arguments = words.get(1..).unwrap_or_default();
         if !self.names.is_empty() && changes_functions(words, &self.functions) {
             return refuse("it can change what the functions in it are");
+        }
+        if self.dialect == Dialect::Sh
+            && let Some(name) = literal.first().and_then(Option::as_deref)
+            && SHELL.contains(&name)
+            && !CHANGES_NOTHING.contains(&name)
+            && !IN_EVERY_SH.contains(&name)
+        {
+            return refuse(format!("`{name}` isn't a command of every `sh`"));
         }
         match literal.first().and_then(Option::as_deref) {
             Some("cd" | "pushd") => {
@@ -1486,7 +1545,7 @@ impl Walk<'_> {
             return Ok(());
         }
         // Text that can't be read is a question of its own, by whoever judges the trap.
-        let Ok(tree) = parse(text) else { return Ok(()) };
+        let Ok(tree) = parse(text, self.dialect) else { return Ok(()) };
         let at_the_end =
             self.calls == 0 && arguments.all(|word| matches!(word.literal(), Some("EXIT" | "0")));
         if !at_the_end {
@@ -1521,7 +1580,7 @@ impl Walk<'_> {
         if self.calls >= DEEPEST_CALL {
             return refuse("it is nested too deeply");
         }
-        let tree = parse(&text.join(" "))?;
+        let tree = parse(&text.join(" "), self.dialect)?;
         if !tree.functions.is_empty() {
             return refuse("it defines a function where that can't be followed");
         }
@@ -1633,6 +1692,12 @@ const CHANGES_NOTHING: [&str; 38] = [
     "continue", "bye", "logout", "suspend", "type", "which", "whence", "where", "jobs", "times", "kill",
     "umask", "ulimit", "limit", "unlimit", "bg", "fg", "disown", "caller", "help", "history", "fc", "log",
     "dirs", "printf", "wait",
+];
+
+/// Those that change the shell, and are part of whatever `sh` is. The others do nothing in some of them.
+const IN_EVERY_SH: [&str; 17] = [
+    ".", "alias", "cd", "command", "eval", "exec", "export", "getopts", "hash", "local", "read", "readonly",
+    "set", "shift", "trap", "unalias", "unset",
 ];
 
 /// Commands that are part of Bash, Zsh or `sh`. A test asks the shells for theirs.
@@ -1772,6 +1837,7 @@ struct Effects {
 /// The variables something may set, found without running it.
 #[derive(Clone, Default)]
 struct Names {
+    dialect: Dialect,
     functions: Option<Rc<Effects>>,
     names: BTreeSet<String>,
     /// Those of them that get something else than a number.
@@ -1889,7 +1955,7 @@ impl Names {
                     text.as_deref().is_none_or(|text| text.starts_with("-v") || text.starts_with("-p"))
                 });
             }
-            "trap" => match texts.get(1).cloned().flatten().map(|text| parse(&text)) {
+            "trap" => match texts.get(1).cloned().flatten().map(|text| parse(&text, self.dialect)) {
                 Some(Ok(tree)) => self.collect(&tree.root),
                 Some(Err(_)) | None => self.anything(),
             },

@@ -86,7 +86,8 @@ pub enum EventBody {
         duration_ms: u64,
         /// For the screen only. The model never sees it. All keys are optional: `summary`, a
         /// few words on what came of it (`12 passed`, `exit 101`); `path` and `diff`, a file
-        /// and its change as a unified diff with three lines around each part.
+        /// and its change as a unified diff with three lines around each part; `never_ran`, when
+        /// nobody could make a call of what the model sent, so that it mostly tries again.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<Value>,
     },
@@ -410,6 +411,9 @@ pub enum EventBody {
         id: String,
         /// Empty for one that ended with an earlier program.
         note: String,
+        /// How it ended by itself. Absent when it was stopped, and in sessions of earlier versions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<i32>,
     },
     /// A run ended and left this command running on purpose, as a shell would. Nobody watches it any more.
     BackgroundLeft {

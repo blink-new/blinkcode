@@ -32,6 +32,9 @@ const MOST_MOVED: usize = 12;
 /// Rows that must be saved before moving them is worth it.
 const LEAST_MOVED: usize = 4;
 
+/// From the cursor to the end of the window.
+const CLEAR_BELOW: &[u8] = b"\x1b[0m\x1b[J";
+
 /// Whatever the terminal shows there, it isn't what we want.
 const UNKNOWN: Cell = Cell { symbol: TAIL, ..BLANK };
 
@@ -261,13 +264,17 @@ impl Screen {
         }
     }
 
-    /// Everything above `end` in one grey, without grounds and without bold letters. Badges stay badges.
+    /// Everything above `end` in one grey, without grounds and without bold letters. Badges stay badges, and so does the
+    /// large name, whose letters are made of ground.
     pub fn fade(&mut self, end: usize) {
         for cell in &mut self.next[..end.min(self.rows) * self.cols] {
             cell.style = match cell.style.paper {
-                Paper::Brand | Paper::Proved | Paper::Asks | Paper::Failed | Paper::Slate => {
-                    Style::ink(Ink::Tag).on(Paper::Slate)
-                }
+                Paper::Brand
+                | Paper::Proved
+                | Paper::Asks
+                | Paper::Failed
+                | Paper::Slate
+                | Paper::Name { .. } => Style::ink(Ink::Tag).on(Paper::Slate),
                 _ => Style::ink(Ink::Past),
             };
         }
@@ -442,20 +449,33 @@ impl Screen {
     }
 
     /// Write the rows from `first` on one under the other, from where the cursor is: the terminal
-    /// scrolls by itself when they reach its end. What stands above goes into its scrollback.
-    pub fn print(&mut self, first: usize, theme: &Theme, abilities: Abilities, out: &mut Vec<u8>) {
-        self.shown.fill(BLANK);
+    /// scrolls by itself when they reach its end. What stands above goes into its scrollback. What stood in their place
+    /// is written over row by row, so that nothing is empty for a moment. `is_last`: below them nothing is left.
+    pub fn print(
+        &mut self,
+        first: usize,
+        is_last: bool,
+        theme: &Theme,
+        abilities: Abilities,
+        out: &mut Vec<u8>,
+    ) {
+        self.shown.fill(UNKNOWN);
         self.is_printing = true;
         for row in first..self.rows {
-            if row > first {
-                out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(if row > first { b"\r\n" } else { b"\r" });
+            // What is left below goes once the last row stands there. Behind a full one the cursor is on its last cell,
+            // which would go with it, so there it goes first.
+            let clears = is_last && row + 1 == self.rows;
+            let is_full = theme.paints() || self.next[(row + 1) * self.cols - 1] != BLANK;
+            if clears && is_full {
+                out.extend_from_slice(CLEAR_BELOW);
             }
             let mut pen = Pen { style: None, link: 0, at: None };
             self.flush_row(row, theme, abilities, &mut pen, out);
             if pen.link != 0 {
                 out.extend_from_slice(b"\x1b]8;;\x1b\\");
             }
-            out.extend_from_slice(b"\x1b[0m");
+            out.extend_from_slice(if clears && !is_full { CLEAR_BELOW } else { b"\x1b[0m" });
         }
         self.is_printing = false;
         self.shown.copy_from_slice(&self.next);
@@ -484,10 +504,16 @@ impl Screen {
         (first..until).map(|row| used(row).saturating_sub(1) / cols.max(1)).sum()
     }
 
-    /// Put the cursor where it belongs after [`Screen::print`], and show it.
-    pub fn place_cursor(&mut self, out: &mut Vec<u8>) {
-        if let Some((col, row)) = self.cursor {
-            self.move_to(col, row, out);
+    /// Put the cursor where it belongs after [`Screen::print`], and show it. A hidden one goes to the row `first`.
+    /// The last row was printed last, so it is clear how far up that is, whatever row of the terminal it is.
+    pub fn place_cursor(&mut self, first: usize, out: &mut Vec<u8>) {
+        let (col, row) = self.cursor.unwrap_or((0, first));
+        let up = self.rows - 1 - row;
+        if up > 0 {
+            out.extend_from_slice(format!("\x1b[{up}A").as_bytes());
+        }
+        out.extend_from_slice(format!("\x1b[{}G", col + 1).as_bytes());
+        if self.cursor.is_some() {
             out.extend_from_slice(b"\x1b[?25h");
         }
         self.shown_cursor = self.cursor;
@@ -580,6 +606,38 @@ mod tests {
         screen.clear();
         screen.put(0, 0, 20, "hello", TEXT);
         assert_eq!(flush(&mut screen), "");
+    }
+
+    /// Else the last row is empty for a moment. Behind a full row the cursor stands on its last cell, which would go too.
+    #[test]
+    fn what_is_left_below_goes_after_the_last_row_is_written() {
+        for (last, is_full) in [("the end", false), ("the end of ten cells!", true)] {
+            let mut screen = Screen::new(21, 2);
+            screen.put(0, 0, 21, "first", TEXT);
+            screen.put(0, 1, 21, last, TEXT);
+            let mut out = Vec::new();
+            let theme = Theme::new(Depth::True, Some(Ground::DARK));
+            screen.print(0, true, &theme, Abilities::default(), &mut out);
+            let out = String::from_utf8(out).unwrap();
+            let (words, clears) = (out.find("the end").unwrap(), out.find("\x1b[J").unwrap());
+            assert!(out.matches("\x1b[J").count() == 1 && (clears < words) == is_full, "{out:?}");
+        }
+    }
+
+    /// While a question stands, what is above it is grey. The name went away with the grounds, and left a hole.
+    #[test]
+    fn the_large_name_stays_when_everything_is_grey() {
+        let mut screen = Screen::new(80, 6);
+        for (row, line) in crate::look::wordmark::rows(None).iter().enumerate() {
+            screen.put_line(0, row, 80, line);
+        }
+        let letters = |screen: &Screen| -> Vec<bool> {
+            screen.next.iter().map(|cell| cell.style.paper != Paper::None).collect()
+        };
+        let before = letters(&screen);
+        assert!(before.iter().filter(|is_letter| **is_letter).count() > 100);
+        screen.fade(6);
+        assert_eq!(letters(&screen), before);
     }
 
     /// TUI-087, TUI-091

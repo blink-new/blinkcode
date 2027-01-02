@@ -23,7 +23,6 @@ use crate::{
     format,
     input::{Code, Key},
     look::frame,
-    own_folder::without_cd,
     plan::Plan,
     quiet::Quiet,
     style::{Paper, SOFT, TEXT, WARN},
@@ -101,6 +100,15 @@ impl Pending {
             Self::Plan(plan) => &plan.request_id,
         }
     }
+
+    /// Who asks, when it isn't the main agent.
+    fn agent(&self) -> Option<&Asker> {
+        match self {
+            Self::Permission(permission) => permission.agent.as_ref(),
+            Self::Ask(ask) => ask.agent.as_ref(),
+            Self::Plan(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -123,6 +131,8 @@ pub struct Questions {
     in_frame: Option<String>,
     /// Words stand in the prompt.
     pub has_words: bool,
+    /// The main agent is at work.
+    pub is_at_work: bool,
     /// The question that somebody went to from those words. Another one doesn't have the keyboard yet.
     lent_to: Option<String>,
     /// The question beside which words were sent.
@@ -140,8 +150,6 @@ pub struct Questions {
     /// A no in the person's own words, and whether they are writing it.
     words: Composer,
     is_writing: bool,
-    /// The folder that the head of the window names.
-    folder: Option<String>,
     /// The folder of the project.
     pub root: String,
 }
@@ -191,14 +199,14 @@ impl Questions {
 
     /// The agents that wait for an answer.
     pub fn agents(&self) -> Vec<String> {
-        fn agent(pending: &Pending) -> Option<&Asker> {
-            match pending {
-                Pending::Permission(permission) => permission.agent.as_ref(),
-                Pending::Ask(ask) => ask.agent.as_ref(),
-                Pending::Plan(_) => None,
-            }
-        }
-        self.waiting.iter().filter_map(agent).map(|agent| agent.id.clone()).collect()
+        self.waiting.iter().filter_map(Pending::agent).map(|agent| agent.id.clone()).collect()
+    }
+
+    /// Esc stops the work, as it does wherever the main agent works. "No" is for who wants it to go on without this.
+    /// Another agent that asks isn't what Esc stops, so there it is a no.
+    pub fn esc_stops(&self) -> bool {
+        let is_of_main = self.waiting.front().is_some_and(|front| front.agent().is_none());
+        self.is_at_work && is_of_main && !(self.is_writing || self.confirming)
     }
 
     pub fn len(&self) -> usize {
@@ -240,10 +248,6 @@ impl Questions {
         if self.waiting.len() == 1 {
             self.reset();
         }
-    }
-
-    pub fn set_folder(&mut self, folder: Option<String>) {
-        self.folder = folder;
     }
 
     /// Look at the next question first. This one waits behind the others. False when it is alone.
@@ -536,7 +540,8 @@ impl Questions {
         let panel = self.panel(width, height);
         self.is_cut = panel.rows.len() > height;
         if self.is_cut {
-            return Panel { rows: choices::too_small(width, height), ..Panel::default() };
+            let esc = if self.esc_stops() { choices::STOP } else { "no" };
+            return Panel { rows: choices::too_small(width, height, esc), ..Panel::default() };
         }
         panel
     }
@@ -549,11 +554,11 @@ impl Questions {
         let mut rows = vec![question.title(&self.root, width, self.len() - 1), Line::default()];
         let mut subject = Vec::new();
         question.places(&self.root, width, &mut subject);
-        question.subject(self.folder.as_deref(), width, &mut subject);
+        question.subject(width, &mut subject);
         // Why it is asked stands behind what it is about, as in the question itself.
         subject.push(Line::default());
         subject.extend(question.purpose(width));
-        question.facts(self.folder.as_deref(), width, &mut subject);
+        question.facts(width, &mut subject);
         let room = height.saturating_sub(rows.len() + 2).max(1);
         let most = subject.len().saturating_sub(room);
         let from = self.whole.unwrap_or_default().min(most);
@@ -611,10 +616,16 @@ impl Questions {
     /// All of it, also when that is more than `height` rows. Marks in the margin are returned with their row.
     fn panel(&mut self, width: usize, height: usize) -> Panel {
         let (armed, keyboard) = (self.is_armed(), self.keyboard());
+        let esc = if self.esc_stops() { choices::STOP } else { "no answer" };
         let may_send = self.last_page.is_some_and(|page| page.is_armed());
+        let more = self.len().saturating_sub(1);
         if let Some(ask) = self.asked() {
             ask.may_send = may_send;
-            let (panel, is_last_page) = (ask.rows(width, height, armed, keyboard), ask.is_last_page());
+            let (mut panel, is_last_page) =
+                (ask.rows(width, height, (armed, esc), keyboard), ask.is_last_page());
+            if let Some(first) = panel.rows.first_mut() {
+                says_who_waits(first, width, more);
+            }
             if !is_last_page {
                 (self.last_page_in_frame, self.last_page) = (None, None);
             } else if self.last_page_in_frame.is_none() {
@@ -632,7 +643,7 @@ impl Questions {
         question.places(&self.root, width, &mut head);
         let purpose = question.purpose(width);
         let mut facts = Vec::new();
-        question.facts(self.folder.as_deref(), width, &mut facts);
+        question.facts(width, &mut facts);
         let mut choices = self.choice_rows(question, width, armed);
         let mut cursor = None;
         if let (Some(((col, row), drawn)), Some(last)) = (words, choices.last_mut()) {
@@ -646,12 +657,18 @@ impl Questions {
             cursor = Some((col, row));
         }
         let mut subject = Vec::new();
-        question.subject(self.folder.as_deref(), width, &mut subject);
-        let esc = if self.confirming || self.is_writing { "back" } else { "no" };
+        question.subject(width, &mut subject);
+        let esc = match self.confirming || self.is_writing {
+            true => "back",
+            false if self.esc_stops() => choices::STOP,
+            false => "no",
+        };
         let enter = if self.is_writing { "send" } else { "choose" };
         let keys = keyboard.keys((enter, esc), choices::LATER, armed, width);
 
-        // The choices and the title always fit; then the command, then the reasons, then the keys.
+        // The choices and the title always fit; then the command, a row of the reasons, the keys, and the other reasons.
+        // Who doesn't know how to go on is helped by no reason, and `ctrl+o` shows the rest of them. Only what makes a
+        // question risky goes before the keys.
         let fixed = head.len() + choices.iter().map(Vec::len).sum::<usize>() + 2;
         // What changes goes before our own words. That the mode asks stands below the prompt already. What a rule or a
         // hook says was written to be read now, so a row of it stays.
@@ -663,7 +680,8 @@ impl Questions {
         }
         // One that is read in pages gives them their row in every window that isn't low.
         let is_whole = fixed + subject.len() < height;
-        let has_keys = fixed + subject.len() + facts.len() + 3 <= height
+        let least = if question.is_risky() { facts.len() } else { facts.len().min(1) };
+        let has_keys = fixed + subject.len() + least + 3 <= height
             || !is_whole && height >= choices::FOR_KEYS && fixed + LEAST + 3 <= height;
         let spare = height.saturating_sub(fixed + 1 + 2 * usize::from(has_keys));
         // A command that fits is shown whole, before any reason; one that doesn't leaves two rows.
@@ -721,6 +739,12 @@ impl Questions {
         if self.len() > 1 {
             areas.push(Area::new(0, width.saturating_sub(3)..width, Hit::Key(Key::new(Code::Tab))));
         }
+        if !has_keys && let Some(row) = head.last_mut().filter(|row| row.is_empty()) {
+            // Without a row of its own, the key that is no choice stands in the empty one above them.
+            let way_out = choices::keys_of(&[("esc", esc)], width);
+            row.push(&" ".repeat(width.saturating_sub(way_out.width())), TEXT);
+            row.push_line(&way_out);
+        }
         let mut mark = 0;
         for (at, choice) in choices.into_iter().enumerate() {
             if at == self.selected {
@@ -739,7 +763,7 @@ impl Questions {
     }
 
     fn choice_rows(&self, question: &Permission, width: usize, armed: bool) -> Vec<Vec<Line>> {
-        let rule = text::exact(question.lasting_rule().unwrap_or("")).into_owned();
+        let rule = text::exact_row(question.lasting_rule().unwrap_or("")).into_owned();
         let labels: Vec<choices::Choice> = if self.confirming {
             vec![
                 choices::Choice::new(format!("Yes, always allow {rule} in this project"), ""),
@@ -761,7 +785,7 @@ impl Questions {
                     let what = in_words(&rule, &self.root);
                     choices::Choice::new(format!("Yes, and don't ask again for {what} in this project"), "")
                 }
-                Choice::No => choices::Choice::new("No", "esc"),
+                Choice::No => choices::Choice::new("No", ""),
                 Choice::Instead => choices::Choice::new("No, and say what to do instead", ""),
             };
             self.choices().iter().map(label).collect()
@@ -929,7 +953,7 @@ impl Permission {
         }
         let start = if named.len() == 1 { "It leads to" } else { "One leads to" };
         for place in places {
-            let line = Line::new(&format!("{start} {}", text::exact(&place.to_string_lossy())), WARN);
+            let line = Line::new(&format!("{start} {}", text::exact_row(&place.to_string_lossy())), WARN);
             wrap(&line, width, &Line::default(), &Line::new("  ", WARN), out);
         }
     }
@@ -938,7 +962,7 @@ impl Permission {
     pub fn title(&self, root: &str, width: usize, more: usize) -> Line {
         let named = |paths| name_files(self.named(paths).0, root, width);
         let mut what = match &self.access {
-            Access::None => format!("Let it use {}?", text::exact(&self.call.name)),
+            Access::None => format!("Let it use {}?", text::exact_row(&self.call.name)),
             Access::Read { paths } => format!("Read {}?", named(paths)),
             Access::Write { paths } => {
                 format!("{} {}?", if self.is_new { "Create" } else { "Change" }, named(paths))
@@ -947,24 +971,14 @@ impl Permission {
             Access::Execute { .. } => "Run this command?".to_owned(),
             Access::Network { .. } => "Open this address?".to_owned(),
             Access::Mcp(name) => {
-                format!("Use {} from {}?", text::exact(&name.tool), text::exact(&name.server))
+                format!("Use {} from {}?", text::exact_row(&name.tool), text::exact_row(&name.server))
             }
         };
         if let Some(agent) = &self.agent {
-            what = format!("{}: {what}", text::exact(&agent.name));
+            what = format!("{}: {what}", text::exact_row(&agent.name));
         }
         let mut line = Line::new(&text::shorten(&what, width), TEXT.bold());
-        let waiting = match more {
-            0 => vec!["Waiting for you".to_owned()],
-            _ => {
-                vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")]
-            }
-        };
-        let room = width.saturating_sub(line.width() + 1);
-        if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
-            line.push(&" ".repeat(width - line.width() - waiting.len()), TEXT);
-            line.push(&waiting, SOFT);
-        }
+        says_who_waits(&mut line, width, more);
         line
     }
 
@@ -986,8 +1000,8 @@ impl Permission {
         if self.is_risky() { Paper::Careful } else { Paper::Panel }
     }
 
-    /// Exactly what will run or change. `known` is the folder that the window names already.
-    pub fn subject(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+    /// Exactly what will run or change.
+    pub fn subject(&self, width: usize, out: &mut Vec<Line>) {
         let quoted = |text: &str, language: Option<&'static Language>, out: &mut Vec<Line>| {
             let paper = self.paper();
             let fill = TEXT.on(paper);
@@ -1000,23 +1014,16 @@ impl Permission {
             }
         };
         match &self.access {
-            Access::Execute { command, cwd, .. } => {
-                // Elsewhere the way back is part of what happens.
-                let known = known.filter(|known| cwd.as_os_str() == *known);
-                quoted(without_cd(command, known.unwrap_or_default()), Language::named("sh"), out);
-            }
+            Access::Execute { command, .. } => quoted(command, Language::named("sh"), out),
             Access::Network { url } => quoted(url, None, out),
             Access::Read { paths } => {
-                let paths: Vec<_> =
-                    self.named(paths).0.iter().map(|path| path.display().to_string()).collect();
-                quoted(&paths.join("\n"), None, out);
+                quoted(&each_in_a_row(self.named(paths).0), None, out);
             }
             Access::Write { paths } => {
                 // The title says how many there are, and here is which.
                 let named = self.named(paths).0;
                 if named.len() > 1 {
-                    let paths: Vec<_> = named.iter().map(|path| path.display().to_string()).collect();
-                    quoted(&paths.join("\n"), None, out);
+                    quoted(&each_in_a_row(named), None, out);
                     out.push(Line::default());
                 }
                 match self.change() {
@@ -1046,7 +1053,7 @@ impl Permission {
         let mut diff = Diff { path: field(&arguments, "file_path")?, ..Diff::default() };
         let mut add = |old: &str, new: &str| {
             let lines = |change: Change, text: &str| {
-                text.lines().map(|line| (change, line.to_owned())).collect::<Vec<_>>()
+                text.split_inclusive('\n').map(|line| (change, line.to_owned())).collect::<Vec<_>>()
             };
             let mut hunk = Hunk { old_start: 0, new_start: 0, lines: lines(Change::Removed, old) };
             hunk.lines.extend(lines(Change::Added, new));
@@ -1061,7 +1068,7 @@ impl Permission {
         } else {
             add(&field(&arguments, "old_string")?, &field(&arguments, "new_string")?);
         }
-        Some(diff)
+        Some(diff.with_ends_settled())
     }
 
     /// A reason can quote part of a command or a path. Its own backticks must survive the quote.
@@ -1077,28 +1084,38 @@ impl Permission {
     }
 
     /// Why it is asked, and where it would happen.
-    /// `known` is the folder that the window names already.
-    pub fn facts(&self, known: Option<&str>, width: usize, out: &mut Vec<Line>) {
+    pub fn facts(&self, width: usize, out: &mut Vec<Line>) {
         if !self.reason.trim().is_empty() {
             let label = if self.is_risky() { "Risk" } else { "Why" };
-            let words = text::exact(self.reason.trim()).replace('\n', " ");
+            let words = text::exact_row(self.reason.trim());
             let reason =
                 if self.has_backticks() { Line::new(&words, TEXT) } else { Line::with_code(&words, TEXT) };
             frame::fact(label, TEXT.bold(), &reason, width, out);
         }
         let mut fact = |name: &str, value: &str| {
-            let value = Line::new(&text::exact(value).replace('\n', " "), TEXT);
+            let value = Line::new(&text::exact_row(value), TEXT);
             frame::fact(name, TEXT.bold(), &value, width, out);
         };
         if let Access::Execute { cwd, unconfined_reason, .. } = &self.access {
             if let Some(reason) = unconfined_reason {
                 fact("Agent", reason.trim());
             }
-            let folder = cwd.display().to_string();
-            if known != Some(folder.as_str()) {
-                fact("Folder", &folder);
-            }
+            fact("Folder", &cwd.display().to_string());
         }
+    }
+}
+
+/// At the right end of a title, where there is room: that nothing goes on without an answer, or how many more questions
+/// there are.
+fn says_who_waits(title: &mut Line, width: usize, more: usize) {
+    let waiting = match more {
+        0 => vec!["Waiting for you".to_owned()],
+        _ => vec![format!("{more} more waiting   tab"), format!("+{more}  tab"), format!("+{more}")],
+    };
+    let room = width.saturating_sub(title.width() + 1);
+    if let Some(waiting) = waiting.into_iter().find(|waiting| waiting.len() <= room) {
+        title.push(&" ".repeat(width - title.width() - waiting.len()), TEXT);
+        title.push(&waiting, SOFT);
     }
 }
 
@@ -1128,7 +1145,14 @@ const LEAST_NAME: usize = 16;
 /// A file in the project by its place there, and any other one by its whole path.
 fn name_of(path: &Path, root: &str) -> String {
     let inside = path.strip_prefix(root).ok().filter(|rest| !root.is_empty() && rest.file_name().is_some());
-    text::exact(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+    text::exact_row(&inside.unwrap_or(path).to_string_lossy()).into_owned()
+}
+
+/// A line feed in the name of one would make two of it.
+fn each_in_a_row(paths: &[PathBuf]) -> String {
+    let rows: Vec<_> =
+        paths.iter().map(|path| text::exact_row(&path.to_string_lossy()).into_owned()).collect();
+    rows.join("\n")
 }
 
 /// With its folder, because many files have the same name. The path of one outside the project is there in full or
@@ -1142,7 +1166,7 @@ fn name_files(paths: &[PathBuf], root: &str, width: usize) -> String {
             let room = width.saturating_sub(LEAST_BESIDE).max(LEAST_NAME);
             let is_shown = inside.is_some() || text::width(&name) <= room;
             let last = only.file_name().filter(|_| !is_shown).map(|name| name.to_string_lossy());
-            let name = last.map_or(name, |last| text::exact(&last).into_owned());
+            let name = last.map_or(name, |last| text::exact_row(&last).into_owned());
             text::shorten_middle(&name, room).into_owned()
         }
         many => format!("{} files", many.len()),
@@ -1171,6 +1195,79 @@ mod tests {
             preview: None,
             is_new: false,
         }
+    }
+
+    /// In everything that somebody says yes to: a command, a new file, an edit, what a tool of a server gets, a path, a
+    /// folder and a name. Each character stands between two letters that never stand side by side. These are all up to
+    /// U+3100, and of the others those that are spelled out.
+    #[test]
+    fn no_character_is_lost_in_a_question() {
+        let asks = |access: Access, arguments: Value| {
+            let mut question = run("r", "");
+            (question.access, question.call.arguments) = (access, arguments.to_string());
+            let mut rows = vec![question.title("", 1_000_000, 0)];
+            question.places("", 1_000_000, &mut rows);
+            question.subject(1_000_000, &mut rows);
+            question.facts(1_000_000, &mut rows);
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        // A path has no NUL, and its parts end at a slash.
+        let is_asked = |letter: &char| {
+            !matches!(letter, '/' | 'x' | 'y')
+                && (*letter < '\u{3100}' || text::exact(&letter.to_string()) != letter.to_string())
+        };
+        let all: Vec<char> = ('\u{1}'..=char::MAX).filter(is_asked).collect();
+        for some in all.chunks(4_000) {
+            let text: String = some.iter().map(|letter| format!("x{letter}y ")).collect();
+            let own = |letter: &&char| !matches!(**letter, '\n');
+            let lines: String = some.iter().filter(own).map(|letter| format!("x{letter}y ")).collect();
+            let run_in = |command: &str, folder: &str| Access::Execute {
+                command: command.into(),
+                cwd: folder.into(),
+                unconfined_reason: None,
+            };
+            let write = || Access::Write { paths: vec!["a.js".into()] };
+            let server = Access::Mcp(serde_json::from_value(json!({"server": text, "tool": text})).unwrap());
+            let places = [
+                ("a command", asks(run_in(&lines, "/work"), json!({}))),
+                ("a folder", asks(run_in("make", &text), json!({}))),
+                ("a new file", asks(write(), json!({"file_path": "a.js", "content": lines}))),
+                (
+                    "an edit",
+                    asks(write(), json!({"file_path": "a.js", "old_string": "a", "new_string": lines})),
+                ),
+                ("a path", asks(Access::Read { paths: vec![text.as_str().into()] }, json!({}))),
+                ("paths", asks(Access::Write { paths: vec!["a".into(), text.as_str().into()] }, json!({}))),
+                ("a tool", asks(server, json!({"some": text}))),
+            ];
+            for (place, rows) in places {
+                // A tab takes its cells like a space.
+                let odd = |letter: char| letter.is_control() && letter != '\t';
+                let is_cut = |row: &String| row.contains("xy") || row.contains(odd);
+                let cut = rows.iter().find(|row| is_cut(row));
+                let from = some[0] as u32;
+                assert!(cut.is_none(), "{place}, from {from:04X}: {:?}", cut.map(|row| near(row)));
+                let count = rows.iter().map(|row| row.matches('x').count()).max().unwrap_or_default();
+                assert!(count >= some.len() - 1, "{place}, from {from:04X}: {count} in the fullest row");
+            }
+        }
+    }
+
+    /// Where a row has lost something.
+    fn near(row: &str) -> String {
+        let at = row
+            .find("xy")
+            .or_else(|| row.find(|letter: char| letter.is_control() && letter != '\t'))
+            .unwrap_or_default();
+        row[..at]
+            .chars()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .chain(row[at..].chars().take(20))
+            .collect()
     }
 
     /// Its words stand in quotes and in one row, whatever is in them, and never in the place of the command.
@@ -1215,21 +1312,6 @@ mod tests {
             let mut question = run("r", "make");
             question.call.arguments = arguments.into();
             assert_eq!(question.purpose(60), None, "{arguments}");
-        }
-    }
-
-    #[test]
-    fn a_question_leaves_out_the_way_into_the_folder_that_stands_above_it() {
-        let question = run("r", "cd /work && make");
-        let shown = |known| {
-            let mut out = Vec::new();
-            question.subject(known, 80, &mut out);
-            out.iter().map(|line| line.text.trim_end().to_owned()).collect::<Vec<_>>().join("\n")
-        };
-        assert_eq!(shown(Some("/work")), "make");
-        // The shell stands somewhere else, or nobody has said where: then it is part of what happens.
-        for known in [Some("/work/shop"), None] {
-            assert_eq!(shown(known), "cd /work && make");
         }
     }
 

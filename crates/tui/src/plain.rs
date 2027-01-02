@@ -157,6 +157,9 @@ impl Plain {
                     self.say(format!("{who}Done after {}: {title}", format::elapsed(*duration_ms)));
                 }
             }
+            EventBody::Beside { answer, .. } => {
+                self.say(format!("Beside the work: {}", text::prose(answer.trim_end())));
+            }
             EventBody::OwnStarted { id, command } => {
                 self.say(format!("You run: {}. /stop stops it.", one_line(command)));
                 self.titles.push((id.clone(), one_line(command)));
@@ -366,6 +369,7 @@ impl Plain {
                 }
                 lines.iter().for_each(|line| self.say(text::prose(&text::spoken(line))));
             }
+            Asked::Debug => self.say(text::prose(&host.debug().unwrap_or_else(|why| why))),
             Asked::Hooks => host.hooks().iter().for_each(|row| self.say(text::prose(&row.in_words()))),
             Asked::Rules => {
                 let rows = host.rules();
@@ -377,7 +381,7 @@ impl Plain {
             Asked::Usage => {
                 let usage = Mutex::new(Usage::default());
                 let lock = || usage.lock().unwrap_or_else(PoisonError::into_inner);
-                host.usage(true, &|news| lock().learn(news));
+                host.usage(true, &|news| lock().learn(news, 0));
                 read_out(&lock(), &self.meter).into_iter().for_each(|line| self.say(line));
             }
             _ => {}
@@ -573,6 +577,10 @@ impl Plain {
                     }
                     return;
                 }
+                Asked::Beside(question) if question.is_empty() => {
+                    return self.say("Ask something beside the work, as in /btw why is this file here?");
+                }
+                Asked::Beside(question) => return self.commands.push(Command::Beside { question }),
                 Asked::Goal => return self.say(sentence(&self.goals.in_words(time_of_day()))),
                 Asked::Planned { only_loops } => return self.say_plans(only_loops),
                 asked @ (Asked::Status | Asked::Doctor | Asked::Hooks | Asked::Rules | Asked::Usage) => {
@@ -583,7 +591,7 @@ impl Plain {
                 Asked::Login | Asked::Logout => {
                     return self.say("Leave with /exit and run blinkcode login or blinkcode logout. blinkcode --continue comes back here.");
                 }
-                Asked::Copy
+                Asked::Copy(_)
                 | Asked::Search(_)
                 | Asked::Redo
                 | Asked::Rewind
@@ -608,6 +616,7 @@ impl Plain {
                 }
                 // A skill of the person's own may have the name. Only the engine knows them here.
                 Asked::Unknown | Asked::Elsewhere(_) | Asked::Mention(_) | Asked::Import => {}
+                asked @ Asked::Debug => self.wants.push(asked),
             }
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });
@@ -652,10 +661,10 @@ impl Permission {
         let mut subject = Vec::new();
         self.places("", 100_000, &mut subject);
         subject.extend(self.purpose(one_row(columns)));
-        self.subject(None, 100_000, &mut subject);
+        self.subject(100_000, &mut subject);
         lines.extend(subject.iter().map(|line| line.text.trim_end().to_owned()));
         let mut facts = Vec::new();
-        self.facts(None, 100_000, &mut facts);
+        self.facts(100_000, &mut facts);
         lines.extend(facts.iter().map(|line| line.text.clone()));
         lines.push(self.how_to_answer());
         lines
@@ -729,8 +738,10 @@ pub fn run_plain(
         plain.columns = columns();
         let now = begun.elapsed().as_millis() as u64 + TOO_SOON_MS;
         for message in &batch.system {
-            if let Arrived::Unread(all) = message {
-                unread = Some(all.clone());
+            match message {
+                Arrived::Unread(all) => unread = Some(all.clone()),
+                Arrived::SaidOnce(text) => plain.say(text.clone()),
+                _ => {}
             }
         }
         for mut event in batch.events {

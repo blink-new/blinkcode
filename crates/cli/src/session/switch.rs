@@ -36,6 +36,13 @@ impl Switch {
         now.as_deref().unwrap_or(self.providers.first()) == BLINK
     }
 
+    /// The provider of the model of now, as a person knows it.
+    pub fn title(&self) -> String {
+        let now = self.now.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let client = self.providers.get(now.as_deref().unwrap_or(self.providers.first()));
+        client.map(|client| client.endpoint().title().to_owned()).unwrap_or_default()
+    }
+
     /// Who pays since the last change, for whoever has to end that at a sign-out. Gives it once.
     pub fn new_payer(&self) -> Option<Payer> {
         self.payer.lock().unwrap_or_else(PoisonError::into_inner).take()

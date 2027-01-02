@@ -1,0 +1,28 @@
+---
+source: crates/tui/tests/in_background.rs
+expression: person.screen()
+---
+          1 agent   1 working   2 commands
+
+          Working
+      ▸   agent 1               no answer for 1h 00m                  1h 00m
+
+          Commands
+      ▸   npm run dev           GET /cart/items 200                   1h 00m
+      ▸   cargo test --worksp…  GET /cart/items 200                   1h 00m
+
+          ──────────────────────────────────────────────────────────────────
+
+          GET / 200
+          GET /cart 200
+          GET /cart/items 200
+
+
+
+
+
+
+
+          ↑↓ move    enter open    ctrl+x stop npm run dev    esc back
+
+          big    ?  Ask first on    1 agent, 2 commands (ctrl+t)

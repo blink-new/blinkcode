@@ -145,6 +145,18 @@ fn a_name_in_the_head_belongs_to_one() {
     let name = |typed: &str| found.skill(typed).map(|skill| skill.entry.name.as_str());
     assert_eq!((name("same"), name("one"), name("three")), (Some("five"), Some("one"), Some("three")));
     assert_eq!(name("off"), None, "one that is off keeps its name");
+    // A rule means the same skill by a name as the model does, and holds for its other names too.
+    let known = found.names_of_skills();
+    let known: Vec<(&str, String)> = known.iter().map(|(name, all)| (&**name, all.join(" "))).collect();
+    let expected = [
+        ("five", "five same"),
+        ("four", "four off"),
+        ("one", "one same"),
+        ("same", "five same"),
+        ("three", "three one"),
+        ("two", "two same"),
+    ];
+    assert_eq!(known, expected.map(|(name, all)| (name, all.to_owned())));
     let told = told(&found);
     assert_eq!(told.matches("This one says it has that name too").count(), 4, "{told}");
 }

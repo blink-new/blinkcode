@@ -80,7 +80,7 @@ pub enum RuleTrouble {
 impl RuleRow {
     /// `refuses Bash(rm:*)`
     pub fn in_short(&self) -> String {
-        format!("{} {}", self.does.word(), text::exact(&self.rule).replace('\n', " "))
+        format!("{} {}", self.does.word(), text::exact_row(&self.rule))
     }
 
     /// For lines that are read aloud.
@@ -152,7 +152,7 @@ impl RulesPage {
     /// The mode with what it does, and what was said about the last key, which stands below the marked rule.
     pub fn sheet(
         &self,
-        (mode, does): (&str, &str),
+        (mode, does, mode_key): (&str, &str, &str),
         said: Option<&str>,
         marked: usize,
         width: usize,
@@ -166,7 +166,7 @@ impl RulesPage {
             wrap(&Line::new(words, style), width, &none, &none, rows);
         };
         say(&mut sheet.rows, mode, TEXT.bold());
-        say(&mut sheet.rows, &format!("{does}. shift+tab changes the mode"), TEXT);
+        say(&mut sheet.rows, &format!("{does}. {mode_key} changes the mode"), TEXT);
         sheet.rows.push(Line::default());
         if let Some(problem) = &self.problem {
             say(&mut sheet.rows, &text::exact(problem), WARN);
@@ -230,7 +230,7 @@ impl RuleRow {
         let (word, style) = self.does.look();
         let first = Line::new(&format!("{word:<WORDS$}"), style);
         let indent = Line::new(&" ".repeat(WORDS), TEXT);
-        let mut line = Line::new(&text::exact(&self.rule), TEXT);
+        let mut line = Line::new(&text::exact_row(&self.rule), TEXT);
         if self.line > 0 {
             line.push(&format!("   line {}", self.line), SOFT);
         }

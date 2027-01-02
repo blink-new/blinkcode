@@ -1,10 +1,11 @@
 //! The first thing a person sees: the name, where it is, where to write, and what it runs on.
 
+use blinkcode_protocol::report::FileCount;
+
 use super::{
     foot::in_short,
-    frame::{self, Place, put_sign},
-    logo,
-    signs::{self, GAP, HANG},
+    frame::{self, Place},
+    signs::{GAP, NARROW},
     wordmark,
 };
 use crate::{
@@ -12,8 +13,9 @@ use crate::{
     areas::{Area, Hit},
     format,
     input::{Code, Key},
+    receipt,
     screen::Screen,
-    style::{ACCENT, ROSE, SOFT, Style, TEXT, WARN},
+    style::{ACCENT, Ink, ROSE, SOFT, Style, TEXT, WARN},
     text::{self, Line},
 };
 
@@ -25,13 +27,16 @@ pub struct Start<'a> {
     /// What answers, and who is paid for it. Empty as long as nobody knows.
     pub model: &'a str,
     /// How long it thinks.
-    pub effort: &'a str,
+    pub effort: String,
     pub payer: &'a str,
     pub is_signed_out: bool,
-    /// Keys with Alt reach the program.
-    pub has_alt: bool,
-    /// The page before the first session: nothing runs yet, so there is no model to name.
-    pub is_before: bool,
+    /// The key that opens the list of models, when one does and reaches the program.
+    pub model_key: Option<String>,
+    pub stage: Stage,
+    /// What somebody has called this session.
+    pub name: &'a str,
+    /// What the session has changed so far.
+    pub changed: Option<&'a FileCount>,
     /// What came with the version that runs for the first time.
     pub news: &'a str,
     /// What the project brings and may not run yet.
@@ -48,125 +53,87 @@ pub struct Start<'a> {
 
 /// Where the parts of the first screen stand.
 pub struct Arranged {
-    rows: Vec<(usize, Place, Drawn)>,
+    /// From the left edge, and below the field from where the text begins.
+    rows: Vec<(usize, Drawn)>,
     /// The row after the last one of the field to write in, when it has three.
     pub field_end: usize,
     head: Head,
     /// Its first row.
-    top: usize,
+    pub top: usize,
 }
 
-/// What stands at the top: the name in large letters with two rows below it, the round B with them beside it, or
-/// the small sign.
-#[derive(Clone, Copy, PartialEq)]
-enum Size {
-    Name,
-    Letter,
-    Sign,
-}
-
+/// What stands at the top: the name, in large letters or in words, and where it works.
 #[derive(Clone, Copy)]
 pub struct Head {
-    size: Size,
+    is_large: bool,
     pub height: usize,
-    /// Where its words stand.
-    beside: Place,
 }
 
 impl Head {
-    /// The largest that fits a window with so many rows.
-    pub fn largest(place: &Place, rows: usize) -> Self {
-        let whole = place.right - place.mark;
-        match rows {
-            ROWS_FOR_NAME.. if whole >= wordmark::WIDTH => Self::new(place, Size::Name),
-            ROWS_FOR_LETTER.. if whole >= logo::WIDTH + 4 + LEAST_BESIDE => Self::new(place, Size::Letter),
-            _ => Self::small(place),
-        }
+    /// Large in most windows, also where the last letter goes beyond the edge of the text.
+    pub fn largest(place: &Place, (cols, rows): (usize, usize)) -> Self {
+        let fits = cols >= NARROW && place.mark + wordmark::WIDTH <= cols && rows >= ROWS_FOR_NAME;
+        if fits { Self { is_large: true, height: wordmark::HEIGHT + 3 } } else { Self::small() }
     }
 
-    pub fn small(place: &Place) -> Self {
-        Self::new(place, Size::Sign)
-    }
-
-    fn new(place: &Place, size: Size) -> Self {
-        let (height, left) = match size {
-            Size::Name => (wordmark::HEIGHT + 3, place.mark),
-            Size::Letter => (logo::HEIGHT, place.mark + logo::WIDTH + 4),
-            Size::Sign => (2, place.left),
-        };
-        let beside = Place { left, width: place.right.saturating_sub(left), ..*place };
-        Self { size, height, beside }
+    pub fn small() -> Self {
+        Self { is_large: false, height: 2 }
     }
 
     /// The model stands here, so it need not stand in the last line too.
     pub fn has_model(&self) -> bool {
-        self.size != Size::Sign
+        self.is_large
     }
 
-    /// The empty rows between it and what comes next on a page that asks something.
-    pub fn below(&self) -> usize {
-        if self.size == Size::Letter { 2 } else { 1 }
-    }
-
-    /// Its words, each with the row it stands in, counted from the first one.
-    fn words(&self, start: &Start<'_>) -> Vec<(usize, Drawn)> {
-        let width = self.beside.width;
-        match self.size {
-            Size::Name => {
-                let version = version();
-                let mut first = if start.is_before {
-                    what_it_is(width.saturating_sub(version.len() + 2))
-                } else {
-                    start.runs_on(width)
-                };
-                let gap = width.saturating_sub(first.line.width() + version.len());
-                first.line.push(&" ".repeat(gap), TEXT);
-                first.line.push(&version, SOFT);
-                vec![(wordmark::HEIGHT + 1, first), (wordmark::HEIGHT + 2, start.folder(width, TEXT))]
-            }
-            Size::Letter => {
-                let runs_on = if start.is_before { what_it_is(width) } else { start.runs_on(width) };
-                vec![(1, start.name()), (3, start.folder(width, TEXT)), (5, runs_on)]
-            }
-            Size::Sign => vec![(0, start.name()), (1, start.folder(width, TEXT.bold()))],
+    /// Its rows from the left edge on, `width` cells wide. `since` the large name began to move.
+    fn rows(&self, start: &Start<'_>, width: usize, since: Option<u64>) -> Vec<Drawn> {
+        if !self.is_large {
+            return vec![start.name(), start.place(width, None)];
         }
+        let below = match start.stage {
+            Stage::Before => Some(Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))),
+            Stage::Empty => Some(start.runs_on(width)),
+            Stage::Begun => None,
+        };
+        let name = wordmark::rows(since).into_iter().map(Drawn::new);
+        name.chain([Drawn::default(), start.place(width, Some(version()))]).chain(below).collect()
     }
 
     pub fn draw(&self, screen: &mut Screen, place: &Place, top: usize, start: &Start<'_>) {
-        self.draw_sign(screen, place, top, None);
-        for (row, words) in self.words(start) {
-            words.draw(screen, &self.beside, top + row);
-        }
+        let rows = self.rows(start, place.right - place.mark, None);
+        rows.iter().enumerate().for_each(|(at, row)| row.draw(screen, place, top + at));
     }
 
-    /// `since` the large name began to move.
-    fn draw_sign(&self, screen: &mut Screen, place: &Place, top: usize, since: Option<u64>) {
-        let rows: &[Line] = match self.size {
-            Size::Name => &wordmark::rows(since),
-            Size::Letter => &logo::rows(),
-            Size::Sign => return put_sign(screen, place, top, signs::OURS),
-        };
-        for (at, line) in rows.iter().enumerate() {
-            screen.put_line(place.mark, top + at, place.right, line);
-        }
+    /// The start as the first thing of the conversation: `above` blank rows, then the name and where it works, and two
+    /// blank rows before what was said. What only helps to begin is gone.
+    pub fn opening(&self, start: &Start<'_>, width: usize, above: usize) -> Vec<Drawn> {
+        let blank = |count| std::iter::repeat_with(Drawn::default).take(count);
+        blank(above).chain(self.rows(start, width, None)).chain(blank(2)).collect()
     }
+}
+
+/// How far somebody has come.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Stage {
+    /// On a page before the first session: nothing runs yet, so there is no model to name.
+    Before,
+    /// Nothing was said yet.
+    #[default]
+    Empty,
+    Begun,
 }
 
 /// For somebody who has never seen it.
 pub const WHAT_IT_IS: &str = "An AI agent that writes and runs code in this folder";
 
-fn what_it_is(width: usize) -> Drawn {
-    Drawn::new(Line::new(&text::shorten(WHAT_IT_IS, width), TEXT))
-}
-
 fn version() -> String {
     format!("v{}", env!("CARGO_PKG_VERSION"))
 }
 
-/// A row, with what a click on its parts does.
-#[derive(Default)]
-struct Drawn {
-    line: Line,
+/// A row that begins right at the left edge, with what a click on its parts does.
+#[derive(Debug, Default)]
+pub struct Drawn {
+    pub line: Line,
     areas: Vec<(std::ops::Range<usize>, Hit)>,
 }
 
@@ -181,37 +148,38 @@ impl Drawn {
         self.areas.push((from..self.line.width(), hit));
     }
 
-    /// Words begin right at the edge here, also where a sign would stand.
-    fn draw(&self, screen: &mut Screen, place: &Place, row: usize) {
-        screen.put_line(place.left, row, place.right, &self.line);
+    /// The same behind what stands before it in the row.
+    fn behind(self, mut line: Line) -> Self {
+        let by = line.width();
+        line.push_line(&self.line);
+        let areas = self.areas.into_iter().map(|(cols, hit)| (cols.start + by..cols.end + by, hit));
+        Self { line, areas: areas.collect() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.line.is_empty()
+    }
+
+    pub fn draw(&self, screen: &mut Screen, place: &Place, row: usize) {
+        self.draw_from(screen, place.mark, row);
+    }
+
+    fn draw_from(&self, screen: &mut Screen, from: usize, row: usize) {
+        screen.put_line(from, row, screen.cols(), &self.line);
         let moved = |(cols, hit): &(std::ops::Range<usize>, Hit)| {
-            Area::new(row, place.left + cols.start..place.left + cols.end, hit.clone())
+            Area::new(row, from + cols.start..from + cols.end, hit.clone())
         };
         screen.areas.extend(self.areas.iter().map(moved));
     }
 }
 
-/// A window with fewer rows has the next smaller sign.
+/// A window with fewer rows has only the words.
 const ROWS_FOR_NAME: usize = 19;
-const ROWS_FOR_LETTER: usize = 20;
-/// Of a folder beside the letter.
-const LEAST_BESIDE: usize = 14;
 const FIELD: usize = 3;
+/// So much of the name of a session, one knows it by.
+const ENOUGH_OF_A_NAME: usize = 16;
 /// The row that says what is new has its place also when there is none, so that nothing moves for it.
 const NEWS: usize = 2;
-/// All of it, from one edge to the other.
-const WHOLE: usize = 82;
-
-/// The columns of the first screen, and of the page before it.
-pub fn place(cols: usize, widest: usize) -> Place {
-    if cols < WHOLE {
-        return Place::new(cols, widest.min(WHOLE - HANG));
-    }
-    let whole = WHOLE.min(cols - 2).min(widest.clamp(20, WHOLE) + HANG);
-    let mark = (cols - whole) / 2;
-    Place { mark, left: mark + HANG, right: mark + whole, width: whole - HANG }
-}
-
 impl Start<'_> {
     /// The parts in a window of `rows` rows, a little above its middle, with one blank row between them.
     pub fn arrange(&self, place: &Place, head: Head, rows: usize) -> Arranged {
@@ -220,23 +188,80 @@ impl Start<'_> {
             head.height + 1 + FIELD + 1 + 1 + NEWS.max(if known.is_empty() { 0 } else { known.len() + 1 });
         let top = (rows.saturating_sub(needs + 1) / 2).min(rows.saturating_sub(needs));
         let field_end = top + head.height + 1 + FIELD;
-        let words = head.words(self).into_iter().map(|(row, words)| (top + row, head.beside, words));
-        let mut out: Vec<_> = words.collect();
-        out.push((field_end + 1, *place, keys(place.width, self.has_alt)));
+        let rows = head.rows(self, place.right - place.mark, None).into_iter().enumerate();
+        let mut out: Vec<_> = rows.map(|(at, row)| (top + at, row)).collect();
+        out.push((field_end + 1, keys(place.width, self.model_key.as_deref())));
         let known = known.into_iter().enumerate();
-        out.extend(known.map(|(at, line)| (field_end + 3 + at, *place, line)));
+        out.extend(known.map(|(at, line)| (field_end + 3 + at, line)));
         Arranged { rows: out, field_end, head, top }
     }
 
-    /// Only the name and the folder, in the terminal's own scrollback.
-    pub fn head(&self, width: usize) -> [Line; 2] {
-        [self.name().line, self.folder(width, TEXT.bold()).line]
-    }
-
+    /// The name in words, each letter in its color, and the version.
     fn name(&self) -> Drawn {
-        let mut line = Line::new("Blink Code", TEXT.bold());
+        const NAME: &str = "Blink Code";
+        let mut line = Line::default();
+        for (at, letter) in NAME.char_indices() {
+            let ink = Ink::Name((at * 255 / (NAME.len() - 1)) as u8);
+            line.push(&NAME[at..at + letter.len_utf8()], Style::ink(ink).bold());
+        }
         line.push(&format!("{GAP}{}", version()), SOFT);
         Drawn::new(line)
+    }
+
+    /// `~/code/orders   on main   the refund bug          3 files changed  +12 −3   /diff   v0.1.5`
+    fn place(&self, width: usize, version: Option<String>) -> Drawn {
+        // Of a long path the end is enough, as long as the folder itself stands there whole. Somebody chose the name of
+        // the session, so enough of it goes before what was changed.
+        let last = self.folder.rsplit(['/', '\\']).next().unwrap_or(self.folder);
+        let branch = self.branch.map_or(0, |branch| text::width(branch) + 6);
+        let least = branch + (text::width(last) * 3 / 2 + 2).min(text::width(self.folder));
+        let for_name = |most: usize| match text::width(self.name) {
+            0 => 0,
+            wide => GAP.len() + wide.min(most),
+        };
+        let for_version = version.as_ref().map_or(0, |version| version.len() + GAP.len());
+        let taken = least + for_name(ENOUGH_OF_A_NAME) + GAP.len() + for_version;
+        let mut right = self.changes(width.saturating_sub(taken));
+        if let Some(version) = version {
+            right.line.push(if right.is_empty() { "" } else { GAP }, TEXT);
+            right.line.push(&version, SOFT);
+        }
+        let room = width.saturating_sub(right.line.width() + GAP.len());
+        let mut row = self.folder(room.saturating_sub(for_name(32)).max(least).min(room), TEXT);
+        let name = self.named(room.saturating_sub(row.line.width() + GAP.len()));
+        if !name.is_empty() {
+            row.line.push(if row.line.is_empty() { "" } else { GAP }, TEXT);
+            row.line.push_line(&name);
+        }
+        if right.is_empty() {
+            return row;
+        }
+        row.line.push(&" ".repeat(width.saturating_sub(row.line.width() + right.line.width())), TEXT);
+        let areas = std::mem::take(&mut row.areas);
+        let mut whole = right.behind(row.line);
+        whole.areas.extend(areas);
+        whole
+    }
+
+    /// The name of the session, where there is room for enough of it to know it by.
+    fn named(&self, room: usize) -> Line {
+        let wide = text::width(self.name);
+        let fits = wide > 0 && room >= wide.min(ENOUGH_OF_A_NAME);
+        Line::new(&if fits { text::shorten(self.name, room) } else { "".into() }, SOFT)
+    }
+
+    fn changes(&self, room: usize) -> Drawn {
+        const DIFF: &str = "/diff";
+        for is_short in [false, true] {
+            let Some(files) = self.changed else { break };
+            let mut row = Drawn::new(receipt::total(files, is_short));
+            row.line.push(GAP, TEXT);
+            row.push(DIFF, ACCENT.bold(), Hit::Run(DIFF));
+            if row.line.width() <= room {
+                return row;
+            }
+        }
+        Drawn::default()
     }
 
     /// `DeepSeek V4.1 Flash   Blink Max`: what answers, and who is paid for it.
@@ -249,9 +274,13 @@ impl Start<'_> {
         if !self.model.is_empty() {
             row.push(&text::shorten(&text::exact(self.model), width), TEXT.bold(), Hit::List("/model "));
         }
-        if !row.line.is_empty() && !self.effort.is_empty() {
+        // In a small window one word is enough, and that it is off takes two.
+        let short = self.effort.strip_prefix("thinking ").filter(|level| *level != "off");
+        let fits = |words: &&str| !words.is_empty() && row.line.width() + 2 + text::width(words) <= width;
+        let effort = [&*self.effort, short.unwrap_or_default()].into_iter().find(fits);
+        if let Some(effort) = effort.filter(|_| !row.line.is_empty()) {
             row.line.push("  ", TEXT);
-            row.push(self.effort, SOFT, Hit::List("/effort "));
+            row.push(effort, SOFT, Hit::List("/effort "));
         }
         let payer = text::exact(self.payer);
         if !payer.is_empty() && row.line.width() + GAP.len() + text::width(&payer) + 10 <= width {
@@ -317,16 +346,15 @@ pub fn notes_in_words(count: usize) -> String {
 }
 
 /// How to begin. In a narrow window the last line is missed the least.
-fn keys(width: usize, has_alt: bool) -> Drawn {
+fn keys(width: usize, model_key: Option<&str>) -> Drawn {
     let letter = |letter| Hit::Key(Key::new(Code::Char(letter)));
     let mut keys = vec![
         ("@", " files", letter('@')),
         ("/", " commands", letter('/')),
         ("?", " help", letter('?')),
-        if has_alt {
-            ("alt+p", " model", Hit::List("/model "))
-        } else {
-            ("/model", " switch model", Hit::List("/model "))
+        match model_key {
+            Some(key) => (key, " model", Hit::List("/model ")),
+            None => ("/model", " switch model", Hit::List("/model ")),
         },
     ];
     let wide = GAP.len() + 1;
@@ -354,21 +382,24 @@ impl Arranged {
     /// `extra` rows of the field stand below its usual end, and move what comes after it. `since` the name began
     /// to move.
     pub fn draw(&self, screen: &mut Screen, place: &Place, extra: usize, rows: usize, since: Option<u64>) {
-        for (at, place, words) in &self.rows {
-            let row = if *at < self.field_end { *at } else { at + extra };
-            if row >= rows {
-                continue;
+        for (at, words) in &self.rows {
+            let (row, from) = if *at < self.field_end { (*at, place.mark) } else { (at + extra, place.left) };
+            if row < rows {
+                words.draw_from(screen, from, row);
             }
-            words.draw(screen, place, row);
         }
-        self.head.draw_sign(screen, place, self.top, since);
+        if since.is_some() && self.head.is_large {
+            for (at, line) in wordmark::rows(since).iter().enumerate() {
+                screen.put_line(place.mark, self.top + at, screen.cols(), line);
+            }
+        }
     }
 }
 
 /// `~/code/orders   on main`: what one calls it stands out, in this style.
 pub fn folder(path: &str, branch: Option<&str>, width: usize, style: Style) -> Line {
-    let path = text::exact(path);
-    let branch = branch.map(|branch| text::exact(branch).into_owned()).unwrap_or_default();
+    let path = text::exact_row(path);
+    let branch = branch.map(|branch| text::exact_row(branch).into_owned()).unwrap_or_default();
     let whole = text::width(&path) + text::width(&branch);
     // The path of a deep folder is cut before anything else, and a branch keeps half of the room.
     let gap = if whole + 6 <= width { "   on " } else { " on " };

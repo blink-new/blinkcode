@@ -4,7 +4,7 @@ expression: person.screen()
 ---
           Context                                                                  big
 
-          In use          ██████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   39% full
+          In use          █████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░   39% full
                           about 76k of 200k, summarized at 180k
 
           Context         % of the 76k in use

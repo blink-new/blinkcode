@@ -12,13 +12,15 @@ use std::{
 };
 
 use crate::{
-    Places, code,
-    facts::{CommandFacts, Cwds, Listing, Part, Source, Unknown, Word, facts, is_name},
+    Places,
+    behind::{self, Language},
+    code,
+    facts::{CommandFacts, Cwds, Listing, Part, Place, Source, Unknown, Word, facts, is_name},
     glob::{Pattern, Token},
     ignored,
     paths::{self, Device, Spot},
     project, scripts,
-    syntax::{RedirectKind, parse},
+    syntax::{Dialect, RedirectKind, parse},
     table::{Argument, Arguments, Command, Kind, Takes, Times, What, table},
 };
 
@@ -140,6 +142,10 @@ pub(crate) struct Judged {
     /// except one that names what `xargs` or `find` starts.
     pub hidden: Option<String>,
     pub destroys: Option<String>,
+    /// Its code removes what `xargs` or `find` fills in.
+    removes_filled: bool,
+    /// Values of options that start a program.
+    starts: Vec<Word>,
     /// All it deletes are folders that a tool fills again.
     renews: bool,
     /// It runs once, after what stands before it and before what stands behind it.
@@ -157,6 +163,8 @@ pub(crate) struct Judged {
     /// Git shows what is in files, out of the repository, and the sandbox hides none of that. The files and folders it is
     /// about, and none when it is about all of them.
     pub shows_history: Option<Vec<PathBuf>>,
+    /// The same of what lies there now. The sandbox hides a refused file in that.
+    pub shows_only_disk: bool,
     /// Git takes another repository than the one around its folder: an option, a variable or `submodule foreach` says so,
     /// or its folder is one itself.
     pub takes_another_repository: bool,
@@ -174,6 +182,8 @@ pub(crate) struct Judged {
     lists: Option<Listing>,
     /// What stands in the line for it to read, as behind `<<`.
     inputs: Vec<Word>,
+    /// What a text for PowerShell or cmd in it starts. Only refusals and questions of rules count for those.
+    pub behind: Vec<Judged>,
 }
 
 impl Judged {
@@ -197,11 +207,13 @@ pub(crate) struct Judge<'a> {
     folders: RefCell<HashMap<PathBuf, PathBuf>>,
     /// Another one for each script inside a line, such as that of `sh -c`.
     script: usize,
+    /// It judges what stands in a text for PowerShell or cmd, and that text was read to its end.
+    is_behind: bool,
 }
 
 /// What a line does, command by command.
 pub(crate) fn judge(facts: &[CommandFacts], places: &Places) -> Vec<Judged> {
-    let judge = Judge { places, facts, folders: RefCell::default(), script: 0 };
+    let judge = Judge { places, facts, folders: RefCell::default(), script: 0, is_behind: false };
     let mut all = Vec::new();
     for command in facts {
         judge.whole(command, &mut all);
@@ -272,38 +284,118 @@ fn means_other_files(given: &Given) -> bool {
 fn follow_new_links(all: &mut [Judged]) {
     let mut links: Vec<(PathBuf, PathBuf)> = Vec::new();
     for part in all {
+        let led = |path: &Path| {
+            let (link, target) = links.iter().rev().find(|(link, _)| path.starts_with(link))?;
+            Some(target.join(path.strip_prefix(link).ok()?))
+        };
         for file in &mut part.files {
             let Where::At(spots) = &mut file.place else { continue };
-            let led = |spot: &Spot| {
-                let (link, target) = links.iter().rev().find(|(link, _)| spot.written.starts_with(link))?;
-                Some(Spot::new(&target.join(spot.written.strip_prefix(link).ok()?)))
-            };
-            let more: Vec<Spot> = spots.iter().filter_map(led).collect();
+            let more: Vec<Spot> =
+                spots.iter().filter_map(|spot| led(&spot.written)).map(|path| Spot::new(&path)).collect();
             spots.extend(more);
         }
-        if matches!(
-            part.words.first().and_then(Word::literal).and_then(program_name).as_deref(),
-            Some("ln" | "gln")
-        ) && let Some(cwds) = &part.cwds.0
-        {
-            let texts: Vec<&str> = part.words[1..].iter().filter_map(Word::literal).collect();
-            let is_soft = texts.iter().any(|text| {
-                *text == "--symbolic"
-                    || text.starts_with('-') && !text.starts_with("--") && text.contains('s')
-            });
-            let names: Vec<&str> = texts.into_iter().filter(|text| !text.starts_with('-')).collect();
-            let ([file], [place]) = (&names[..names.len().min(1)], &names[names.len().min(1)..]) else {
-                continue;
-            };
-            for cwd in cwds {
-                let place = cwd.join(place);
+        let Some(made) = new_links(&part.words) else { continue };
+        let mut new = Vec::new();
+        for cwd in part.cwds.0.iter().flatten() {
+            let place = cwd.join(made.place.unwrap_or("."));
+            let is_folder = made.is_folder || made.files.len() > 1 || place.is_dir();
+            for file in &made.files {
                 let name = Path::new(file).file_name().unwrap_or_default();
-                let link = paths::straight(&if place.is_dir() { place.join(name) } else { place });
-                let from = if is_soft { link.parent().unwrap_or(cwd).to_path_buf() } else { cwd.clone() };
-                links.push((link, from.join(file)));
+                let link = paths::straight(&if is_folder { place.join(name) } else { place.clone() });
+                let from = if made.is_soft { link.parent().unwrap_or(cwd) } else { cwd };
+                let target = paths::straight(&from.join(file));
+                // It can be a link of this line, too, and where that one leads is known by now.
+                new.push((link, led(&target).unwrap_or(target)));
             }
         }
+        links.extend(new);
     }
+}
+
+/// What a command makes links to, and where it puts them.
+struct NewLinks<'w> {
+    files: Vec<&'w str>,
+    /// None: here, with the same name.
+    place: Option<&'w str>,
+    /// An option says that this is a folder.
+    is_folder: bool,
+    /// What stands in it is seen from where it lies.
+    is_soft: bool,
+}
+
+/// `ln`, `link`, and `cp` with `-s` or `-l`.
+fn new_links(words: &[Word]) -> Option<NewLinks<'_>> {
+    let program = words.first().and_then(Word::literal).and_then(program_name)?;
+    let is_copy = match program.as_str() {
+        "ln" | "gln" | "link" => false,
+        "cp" | "gcp" => true,
+        _ => return None,
+    };
+    let (mut files, mut folder, mut is_soft, mut is_hard) = (Vec::new(), None, false, false);
+    let mut texts = words[1..].iter().filter_map(Word::literal);
+    while let Some(text) = texts.next() {
+        match text.strip_prefix("--") {
+            Some("") => files.extend(texts.by_ref()),
+            Some("target-directory") => folder = texts.next(),
+            Some("suffix") => drop(texts.next()),
+            Some(option) => {
+                folder = option.strip_prefix("target-directory=").or(folder);
+                is_soft |= ["symbolic", "symbolic-link"].contains(&option);
+                is_hard |= option == "link";
+            }
+            None if text.len() > 1 && text.starts_with('-') => {
+                // `-st dir` and `-stdir`
+                let (letters, value) = match text[1..].find(['t', 'S']) {
+                    Some(at) => (&text[1..=at], Some((&text[at + 1..=at + 1], &text[at + 2..]))),
+                    None => (&text[1..], None),
+                };
+                is_soft |= letters.contains('s');
+                is_hard |= letters.contains('l');
+                let value = value.map(|(name, value)| (name, Some(value).filter(|value| !value.is_empty())));
+                if let Some((name, value)) = value {
+                    let value = value.or_else(|| texts.next());
+                    folder = value.filter(|_| name == "t").or(folder);
+                }
+            }
+            None => files.push(text),
+        }
+    }
+    if files.is_empty() || is_copy && !is_soft && !is_hard {
+        return None;
+    }
+    let place = folder.or_else(|| (files.len() > 1).then(|| files.pop()).flatten());
+    Some(NewLinks { files, place, is_folder: folder.is_some(), is_soft })
+}
+
+/// What a line for PowerShell or cmd names and starts, when nobody can read it whole.
+pub(crate) fn behind_line(line: &str, language: Language, cwd: &Path, places: &Places) -> Behind {
+    let judge = Judge { places, facts: &[], folders: RefCell::default(), script: 0, is_behind: false };
+    let home = places.home.as_ref().map(|home| home.to_string_lossy());
+    judge.behind(behind::in_line(language, line, home.as_deref()), &Cwds::one(paths::real(cwd)), false)
+}
+
+/// The files that such a text names, and the commands that it starts.
+pub(crate) type Behind = (Vec<FileUse>, Vec<Judged>);
+
+/// A place that a program of Windows names, as WSL has it: `C:/x` is `/mnt/c/x`, and `//wsl.localhost/Ubuntu/x` is `/x`.
+fn from_windows(name: &str, disks: &Path) -> Option<String> {
+    let lower = name.to_lowercase();
+    if ["//wsl.localhost/", "//wsl$/"].iter().any(|start| lower.starts_with(start)) {
+        return name.splitn(5, '/').nth(4).map(|rest| format!("/{rest}"));
+    }
+    let (drive, rest) = name.split_once(":/")?;
+    let is_drive = drive.len() == 1 && drive.starts_with(|c: char| c.is_ascii_alphabetic());
+    is_drive.then(|| format!("{}/{}/{rest}", disks.display(), drive.to_lowercase()))
+}
+
+/// A word with `UNKNOWN` where nobody knows what stands there.
+fn as_word(text: &str) -> Word {
+    let mut parts = Vec::new();
+    for (at, known) in text.split(behind::UNKNOWN).enumerate() {
+        parts.extend((at > 0).then(|| Part::Unknown(Unknown { shown: "$…".into(), ..Unknown::default() })));
+        parts.extend((!known.is_empty()).then(|| Part::Text(known.to_owned())));
+    }
+    Word { parts }
 }
 
 /// Whoever allowed `mytool` meant the program. In a line that defines a function with that name,
@@ -332,6 +424,8 @@ struct Given {
     folder: Option<Word>,
     /// The option that starts another program.
     starts: Option<String>,
+    /// The values of all such options.
+    started: Vec<Word>,
     writes_arguments: bool,
     /// An option the table doesn't know.
     strange: Option<String>,
@@ -480,6 +574,7 @@ fn take(
         word
     };
     let keep = |given: &mut Given, what: What, value: Option<Word>| {
+        given.started.extend(value.clone().filter(|_| flag.starts));
         if let Some(value) = &value {
             match what {
                 What::Read | What::From => given.reads.push(value.clone()),
@@ -658,6 +753,8 @@ impl Judge<'_> {
             functions: Arc::clone(&command.functions),
             hidden: None,
             destroys: None,
+            removes_filled: false,
+            starts: Vec::new(),
             renews: false,
             is_in_turn: {
                 let place = &command.place;
@@ -673,6 +770,7 @@ impl Judge<'_> {
             pipe: (self.script, command.pipe, command.stage),
             substitution: command.place.substitution,
             shows_history: None,
+            shows_only_disk: false,
             takes_another_repository: false,
             names_mean_others: false,
             is_excluded: false,
@@ -681,6 +779,7 @@ impl Judge<'_> {
             named_by: None,
             lists: None,
             inputs: inputs.map(|(_, text)| text.clone()).collect(),
+            behind: Vec::new(),
         }
     }
 
@@ -768,6 +867,8 @@ impl Judge<'_> {
             }
             at += 1;
         }
+        // Where its own words begin, options included.
+        let mut behind_name = at;
         while entry.kind == Kind::Sub {
             if let Some(next) = words.get(at).and_then(Word::literal)
                 && let Some(found) = table().command(&format!("{key} {next}"))
@@ -776,6 +877,7 @@ impl Judge<'_> {
                 path.push(next.to_owned());
                 entry = found;
                 at += 1;
+                behind_name = at;
                 judged.outside |= entry.outside;
                 judged.network |= entry.net;
                 continue;
@@ -870,14 +972,21 @@ impl Judge<'_> {
         }
         self.starts_later(judged, &name, &words[at.min(words.len())..]);
         if name == "git" {
-            judged.shows_history = shows_history(&path, &given).then(|| {
+            // The options of `git reflog -p` were taken while a command behind them was looked for.
+            let all = (behind_name < at).then(|| read_options(entry, &words[behind_name..], false));
+            let shown = shows_history(&path, all.as_ref().unwrap_or(&given));
+            judged.shows_only_disk = shown == Shown::OnDisk;
+            judged.shows_history = (shown != Shown::Nothing).then(|| {
                 let behind = own.iter().position(|word| word.literal() == Some("--"));
                 let named = behind.map_or(&*given.arguments, |at| &own[at + 1..]);
                 // `'*.rs'` and `:/` are patterns of Git, and what is unknown can be anything.
                 let is_pattern = |word: &Word| {
                     word.literal().is_none_or(|text| text.contains(['*', '?', '[']) || text.starts_with(':'))
                 };
-                if judged.names_mean_others || named.iter().any(is_pattern) {
+                // In these the first word is a pattern or a file of its own, and no place to look at.
+                let has_others = behind.is_none() && matches!(path[1].as_str(), "grep" | "bundle");
+                let is_about_all = has_others && shown == Shown::OnDisk || path[1] == "bundle";
+                if is_about_all || judged.names_mean_others || named.iter().any(is_pattern) {
                     return Vec::new();
                 }
                 let at = |cwd: &PathBuf| {
@@ -897,6 +1006,7 @@ impl Judge<'_> {
         judged.path = spelled.iter().map(|word| (*word).to_owned()).collect();
         self.destruction(judged, &spelled, &words[at.min(words.len())..]);
         let rest = Rest { name: &name, words: &words, at, depth, place };
+        self.started_inside(command, rest, all);
         match &entry.arguments {
             Arguments::Code(code) => self.code(code, command, &given, entry, rest, all),
             Arguments::List { list, only_with } => {
@@ -937,6 +1047,110 @@ impl Judge<'_> {
                 if lists_files {
                     self.only_names(judged, command);
                 }
+                if matches!(&*name, "fd" | "fdfind") {
+                    self.started_by_fd(command, entry, rest, all);
+                }
+            }
+        }
+    }
+
+    /// `fd x -X rm` starts a command as `find x -exec rm {} +` does.
+    fn started_by_fd(&self, command: &CommandFacts, entry: &Command, rest: Rest<'_>, all: &mut Vec<Judged>) {
+        const MARKS: [&str; 5] = ["{}", "{/}", "{//}", "{.}", "{/.}"];
+        // `-X rm`, `-HXrm`, `--exec=rm`: what stands in the same word.
+        let starts = |word: &Word| -> Option<Option<Word>> {
+            let text = word.start();
+            let joined = |from: usize| Some(word.after(from)).filter(|word| !word.parts.is_empty());
+            if let Some(name) =
+                ["--exec-batch", "--exec"].iter().find(|name| text.split('=').next() == Some(name))
+            {
+                return Some(joined(name.len() + 1));
+            }
+            let letters = text.strip_prefix('-').filter(|letters| !letters.starts_with('-'))?;
+            let takes_value =
+                |letter: char| entry.short(letter).is_some_and(|flag| flag.takes != Takes::Nothing);
+            let (at, letter) = letters.char_indices().find(|(_, letter)| takes_value(*letter))?;
+            matches!(letter, 'x' | 'X').then(|| joined(at + 2))
+        };
+        let own = &rest.words[rest.at.min(rest.words.len())..];
+        let own = own.split(|word| word.literal() == Some("--")).next().unwrap_or_default();
+        let found = Unknown { shown: "{}".into(), splits: true, ..Unknown::default() };
+        let listed = self.listing(&all[rest.place], &[rest.name.to_owned()]);
+        let found = Part::Unknown(Unknown { listed, ..found });
+        let (mut from, mut before) = (0, None);
+        while let Some((at, joined)) = (from..own.len()).find_map(|at| Some((at, starts(&own[at])?))) {
+            let words = own[at + 1..].split(|word| word.literal() == Some(";")).next().unwrap_or_default();
+            from = at + 1 + words.len();
+            let words: Vec<Word> = joined.into_iter().chain(words.iter().cloned()).collect();
+            let has_mark = words.iter().any(|word| MARKS.iter().any(|mark| word.shown().contains(mark)));
+            let filled = words
+                .into_iter()
+                .map(|word| MARKS.iter().fold(word, |word, mark| replace(&word, mark, &found)));
+            let mut words: Vec<Word> = rest.words[..=rest.at + at].iter().cloned().chain(filled).collect();
+            words.extend((!has_mark).then(|| Word { parts: vec![found.clone()] }));
+            let first = all.len();
+            self.inner(command, &words, rest.at + at + 1, Vec::new(), rest, all);
+            many_times(&mut all[first..]);
+            let before = *before.get_or_insert(rest.at + at);
+            if let Some((why, _)) = self.lists_everything(&rest.words[..before], &all[rest.place].cwds) {
+                takes_it_all(&mut all[first..], |unknown| is_filled(unknown) || is_given(unknown), &why);
+            }
+        }
+    }
+
+    /// What starts among the words of another command: the value of an option such as `--pre`, and what stands behind
+    /// `flock file`. When that is a program from the table it is judged like any other, so that a rule counts for it.
+    fn started_inside(&self, command: &CommandFacts, rest: Rest<'_>, all: &mut Vec<Judged>) {
+        const WITH_OPTIONS: [&str; 12] =
+            ["git", "rg", "ag", "sort", "gsort", "rsync", "ssh", "mosh", "scp", "sftp", "npm", "wget"];
+        const IN_FRONT: [&str; 10] = [
+            "su", "chroot", "nsenter", "unshare", "runuser", "setarch", "script", "flock", "parallel", "entr",
+        ];
+        const OF_TAR: [&str; 4] = ["-I", "--use-compress-program", "--to-command", "--checkpoint-action"];
+        let is_known = |text: &str| {
+            let program = text.split_whitespace().next().and_then(program_name);
+            program.is_some_and(|name| table().command(&name).is_some())
+        };
+        // `pwsh -c …` in one word. When each of them is a word of its own, `look_behind` finds it.
+        let is_for_windows = |text: &str| {
+            let mut words = text.split_whitespace();
+            let language = words.next().and_then(program_name).and_then(|name| behind::language(&name));
+            language.is_some() && words.next().is_some()
+        };
+        let own = &rest.words[rest.at.min(rest.words.len())..];
+        let mut values = std::mem::take(&mut all[rest.place].starts);
+        values.retain(|_| WITH_OPTIONS.contains(&rest.name));
+        if matches!(rest.name, "tar" | "gtar" | "bsdtar") {
+            for (word, next) in own.iter().zip(own.iter().skip(1).map(Some).chain([None])) {
+                let (name, joined) = word.start().split_once('=').unwrap_or((word.start(), ""));
+                if OF_TAR.contains(&name) {
+                    values.push(if joined.is_empty() {
+                        next.cloned().unwrap_or_default()
+                    } else {
+                        Word::text(joined)
+                    });
+                }
+            }
+        }
+        for value in values.iter().filter_map(Word::literal) {
+            // `-c core.pager=less`, `-o ProxyCommand=…`, `exec=…`
+            let named = value.split_once('=').filter(|(name, _)| !name.contains([' ', '/']));
+            let text = named.map_or(value, |(_, text)| text).trim_start_matches('!');
+            if is_known(text) || is_for_windows(text) {
+                self.script(Some(text.to_owned()), Dialect::Sh, rest, all);
+            }
+        }
+        if IN_FRONT.contains(&rest.name) {
+            // Besides the first word that is known, and never in its place: that one can be what removes everything.
+            for text in own.iter().filter_map(Word::literal).filter(|text| is_for_windows(text)) {
+                self.script(Some(text.to_owned()), Dialect::Sh, rest, all);
+            }
+            let starts =
+                |word: &Word| word.literal().is_some_and(|text| !text.starts_with('-') && is_known(text));
+            let Some(at) = own.iter().position(starts) else { return };
+            match own[at].literal().filter(|text| text.contains(char::is_whitespace)) {
+                Some(code) => self.script(Some(code.to_owned()), Dialect::Sh, rest, all),
+                None => self.inner(command, rest.words, rest.at + at, Vec::new(), rest, all),
             }
         }
     }
@@ -971,6 +1185,7 @@ impl Judge<'_> {
     /// What options mean for every command.
     fn common(&self, judged: &mut Judged, given: &Given, entry: &Command) {
         if let Some(option) = &given.starts {
+            judged.starts.extend(given.started.iter().cloned());
             unsure(judged, format!("it starts another program through `{option}`"), true);
         }
         if let Some(strange) = &given.strange
@@ -1070,7 +1285,14 @@ impl Judge<'_> {
 
     /// Git takes a path where a revision can stand, and `HEAD:path` for a file in a commit.
     fn revision(&self, judged: &mut Judged, word: &Word) {
-        let Some(text) = word.literal() else { return };
+        // In `$(git rev-parse HEAD):a.txt` nobody knows the commit, and the file all the same.
+        let text = word.shown_as("\0");
+        let behind = text.rsplit_once(':').map(|(_, path)| path).filter(|path| !path.contains('\0'));
+        let text = match (word.literal(), behind) {
+            (Some(text), _) => text,
+            (None, Some(_)) => &text[text.rfind('\0').unwrap_or_default() + 1..],
+            (None, None) => return,
+        };
         if text.starts_with(['/', '~']) || text == ".." || text.starts_with("../") || text.contains("/../") {
             judged.files.extend(self.file(word, &judged.cwds, false, Via::Argument));
             return;
@@ -1125,7 +1347,8 @@ impl Judge<'_> {
             }
             Some("restore") if given.has(&["--staged", "-S"]) && !given.has(&["--worktree", "-W"]) => &[],
             Some("rm") if given.has(&["--cached"]) => &[],
-            Some("restore" | "rm" | "mv") => behind.unwrap_or(&given.arguments),
+            Some("clean") if given.has(&["-n", "--dry-run"]) => &[],
+            Some("restore" | "rm" | "mv" | "clean") => behind.unwrap_or(&given.arguments),
             _ => &[],
         };
         for word in named {
@@ -1279,8 +1502,8 @@ impl Judge<'_> {
         self.command(&command, inner.to_vec(), assignments, inside, all);
     }
 
-    /// Judges the text of a script, such as the one after `sh -c`.
-    fn script(&self, text: Option<String>, rest: Rest<'_>, all: &mut Vec<Judged>) {
+    /// Judges the text of a script, such as the one after `sh -c`. A program that has a shell run what it gets takes `sh`.
+    fn script(&self, text: Option<String>, dialect: Dialect, rest: Rest<'_>, all: &mut Vec<Judged>) {
         let Some(text) = text else {
             return unsure(
                 &mut all[rest.place],
@@ -1292,7 +1515,7 @@ impl Judge<'_> {
         if rest.depth >= DEEPEST {
             return unsure(&mut all[rest.place], "it is nested too deeply", true);
         }
-        let commands = match parse(&text).and_then(|tree| facts(tree, cwds, self.places, true)) {
+        let commands = match parse(&text, dialect).and_then(|tree| facts(tree, cwds, self.places, true)) {
             Ok(commands) => commands,
             Err(why) => {
                 return unsure(
@@ -1303,7 +1526,7 @@ impl Judge<'_> {
             }
         };
         let script = all.len();
-        let judge = Judge { places: self.places, facts: &commands, folders: RefCell::default(), script };
+        let judge = Judge { facts: &commands, folders: RefCell::default(), script, ..*self };
         for command in &commands {
             let first = all.len();
             judge.whole(command, all);
@@ -1366,7 +1589,7 @@ impl Judge<'_> {
             "trap" => match literal(0) {
                 None if words.is_empty() => {}
                 Some("-" | "" | "-p" | "-l") => {}
-                text => self.script(text.map(str::to_owned), rest, all),
+                text => self.script(text.map(str::to_owned), command.dialect, rest, all),
             },
             "names" => {
                 let plain = given.arguments.iter().all(|word| word.literal().is_some_and(is_name));
@@ -1563,13 +1786,13 @@ impl Judge<'_> {
                 }
                 let text: Option<Vec<&str>> =
                     rest.words[from.min(rest.words.len())..].iter().map(Word::literal).collect();
-                self.script(text.map(|text| text.join(" ")), rest, all);
+                self.script(text.map(|text| text.join(" ")), Dialect::Sh, rest, all);
             }
             "submodule" => {
                 let from = rest.at + given.first;
                 let text: Option<Vec<&str>> =
                     rest.words[from.min(rest.words.len())..].iter().map(Word::literal).collect();
-                self.script(text.map(|text| text.join(" ")), rest, all);
+                self.script(text.map(|text| text.join(" ")), Dialect::Sh, rest, all);
             }
             "sudo" => {
                 judged.outside = true;
@@ -1918,6 +2141,10 @@ impl Judge<'_> {
             words.extend(inner);
             let first = all.len();
             self.inner(command, &words, rest.at + range.start, Vec::new(), rest, all);
+            // `-execdir` starts it in the folder of each file, where Git can find another repository.
+            if tests[range.start - 1].literal().is_some_and(|test| test.ends_with("dir")) {
+                all[first..].iter_mut().for_each(|part| part.cwds = Cwds(None));
+            }
             many_times(&mut all[first..]);
             if let Some(why) = comes_to_all(&tests[..range.start - 1]) {
                 // A script that it starts gets the file as `$1`.
@@ -1964,7 +2191,11 @@ impl Judge<'_> {
             if rest.name == "fish" {
                 return unsure(judged, "commands for Fish can't be checked", true);
             }
-            return self.script(text.literal().map(str::to_owned), rest, all);
+            if let Some(removal) = self.removal_of_filled(text, Dialect::of(rest.name), &judged.cwds) {
+                judged.removes_filled = true;
+                (judged.destroys, judged.always) = (removal.destroys, removal.always);
+            }
+            return self.script(text.literal().map(str::to_owned), Dialect::of(rest.name), rest, all);
         }
         match words.get(at) {
             Some(file) if only_checks => {
@@ -1980,6 +2211,35 @@ impl Judge<'_> {
             }
             None => unsure(judged, "it waits for commands", false),
         }
+    }
+
+    /// `xargs -I{} sh -c 'rm -rf "{}"'`: nobody knows the code before it runs, and yet that it removes what comes in the
+    /// place of `{}`. The command that does.
+    fn removal_of_filled(&self, text: &Word, dialect: Dialect, cwds: &Cwds) -> Option<Judged> {
+        /// A name like any other for the shell.
+        const IN_ITS_PLACE: &str = "_what_is_filled_in_";
+        let mut code = String::new();
+        let mut filled = None;
+        for part in &text.parts {
+            match part {
+                Part::Text(text) => code.push_str(text),
+                Part::Unknown(unknown) if is_filled(unknown) => {
+                    code.push_str(IN_ITS_PLACE);
+                    filled = Some(part);
+                }
+                _ => return None,
+            }
+        }
+        let filled = filled?;
+        let mut commands =
+            parse(&code, dialect).and_then(|tree| facts(tree, cwds.clone(), self.places, true)).ok()?;
+        for word in commands.iter_mut().flat_map(|command| &mut command.words) {
+            *word = replace(word, IN_ITS_PLACE, filled);
+        }
+        let judge = Judge { facts: &commands, folders: RefCell::default(), ..*self };
+        let mut all = Vec::new();
+        commands.iter().for_each(|command| judge.whole(command, &mut all));
+        all.into_iter().find(|judged| removes_one(judged, is_filled))
     }
 
     // ---- Files
@@ -2018,6 +2278,64 @@ impl Judge<'_> {
                 judged.files.extend(self.file(&name, &judged.cwds, false, Via::Perhaps));
             }
         }
+        self.look_behind(judged);
+    }
+
+    /// What a text for PowerShell or cmd names and starts, also behind another program, as in `winpty powershell -c …`.
+    fn look_behind(&self, judged: &mut Judged) {
+        let language = |(at, word): (usize, &Word)| {
+            let name = word.literal()?.rsplit(['/', '\\']).next()?;
+            // `cmd` is a word like any other.
+            let next = judged.words.get(at + 1).map(Word::start).unwrap_or_default();
+            let language = behind::language(name)?;
+            let is_one = at == 0 || language != Language::Cmd || next.starts_with('/');
+            is_one.then(|| (at, language, name.to_lowercase().ends_with(".exe")))
+        };
+        let found = judged.words.iter().enumerate().find_map(language).filter(|_| !self.is_behind);
+        let Some((at, language, is_exe)) = found else { return };
+        let known = |word: &Word| word.shown_as(&behind::UNKNOWN.to_string());
+        let words: Vec<String> = judged.words[at + 1..].iter().map(known).collect();
+        let home = self.places.home.as_ref().map(|home| home.to_string_lossy());
+        let mut all = vec![behind::in_words(language, &words, home.as_deref())];
+        all.extend(
+            judged.inputs.iter().map(|input| behind::in_line(language, &known(input), home.as_deref())),
+        );
+        for found in all {
+            let (files, commands) = self.behind(found, &judged.cwds, is_exe);
+            judged.files.extend(files);
+            judged.behind.extend(commands);
+        }
+    }
+
+    /// `is_exe`: a program of Windows, which WSL can start as well.
+    fn behind(&self, found: behind::Found, cwds: &Cwds, is_exe: bool) -> Behind {
+        let disks = self.places.disks.as_deref().filter(|_| is_exe);
+        let here = |name: &str| from_windows(name, disks?);
+        // As with code, each can be a file and just as well a text.
+        let file = |(name, writes): behind::Named| {
+            let names = here(&name).into_iter().chain([name]);
+            let files = names.flat_map(|name| self.file(&Word::text(name), cwds, writes, Via::Perhaps));
+            files.map(|file| FileUse { in_code: true, ..file }).collect::<Vec<_>>()
+        };
+        let judge = Judge { facts: &[], folders: RefCell::default(), is_behind: true, ..*self };
+        let mut commands = Vec::new();
+        for behind::Started { words, pipe, stage } in found.commands {
+            let words: Vec<Word> = words.iter().map(|word| as_word(word)).collect();
+            let command = CommandFacts {
+                words: words.clone(),
+                assignments: Vec::new(),
+                redirects: Vec::new(),
+                place: Place::START,
+                cwds: cwds.clone(),
+                pipe,
+                stage,
+                input: None,
+                functions: Arc::default(),
+                dialect: Dialect::Sh,
+            };
+            judge.command(&command, words, Vec::new(), Inside { outer: None, depth: 1 }, &mut commands);
+        }
+        (found.names.into_iter().flat_map(file).collect(), commands)
     }
 
     /// Code has many ways to write the home folder: `expanduser("~/.ssh")`, `Path.home() / ".ssh"`,
@@ -2256,10 +2574,84 @@ impl Judge<'_> {
                 let named = if named.is_empty() { vec![Word::text(".")] } else { named };
                 named.iter().find_map(|word| self.is_critical(word, &first.cwds, Does::Removes))
             }
+            Some(_) if only_filter && !is_named => {
+                let list = self.only_reads(first);
+                match list.and_then(|list| self.lists_everything(&list.words, &list.cwds)) {
+                    Some((why, false)) => return Handed::All(why),
+                    // Git brings back what it has, as after `git reset --hard`. In its list a submodule is a folder.
+                    Some((why, true)) => Some(why),
+                    None => None,
+                }
+            }
             _ => None,
         };
         // A plain `rm` leaves the folders that are in such a list, so only one that takes them along is asked about.
         if all.is_some() { Handed::Unknown } else { otherwise() }
+    }
+
+    /// Why the list of Git, `rg`, `fd` or `grep` can hold every file in a folder that nobody should lose. `find` and `ls`
+    /// are looked at by themselves. The second value: only files that Git has.
+    fn lists_everything(&self, words: &[Word], cwds: &Cwds) -> Option<(String, bool)> {
+        let name = words.first().and_then(Word::literal).and_then(program_name)?;
+        let (path, at) = match &*name {
+            "git" => ("git ls-files", words.iter().position(|word| word.literal() == Some("ls-files"))?),
+            "rg" | "fd" | "fdfind" | "grep" => (&*name, 0),
+            _ => return None,
+        };
+        let given = read_options(table().command(path)?, &words[at + 1..], false);
+        // `.`, `'*'` and `:/` are all there is.
+        let is_any = |word: &Word| {
+            word.literal().is_some_and(|text| text.trim_matches(':').trim_matches(EVERY_LETTER).is_empty())
+        };
+        let (first, others) =
+            given.arguments.split_first().map_or((None, &[][..]), |(one, more)| (Some(one), more));
+        let mut only_tracked = false;
+        let (is_limited, folders) = match path {
+            "git ls-files" => {
+                only_tracked = !given.has(&["-o", "--others"]);
+                let others = !only_tracked && !given.has(&["-c", "--cached"]);
+                let some = [
+                    "-d",
+                    "--deleted",
+                    "-m",
+                    "--modified",
+                    "-u",
+                    "--unmerged",
+                    "-k",
+                    "--killed",
+                    "-i",
+                    "--ignored",
+                ];
+                (others || given.has(&some), &*given.arguments)
+            }
+            "rg" if given.has(&["--files"]) => {
+                let is_wanted = |(name, value): &(String, Option<Word>)| match name.as_str() {
+                    "-t" | "--type" => true,
+                    "-g" | "--glob" | "--iglob" => {
+                        !value.as_ref().is_some_and(|glob| glob.start().starts_with('!') || is_any(glob))
+                    }
+                    _ => false,
+                };
+                (given.options.iter().any(is_wanted), &*given.arguments)
+            }
+            "fd" | "fdfind" => {
+                let some = ["-e", "--extension", "-S", "--size", "--changed-within", "--changed-before"];
+                (given.has(&some) || first.is_some_and(|pattern| !is_any(pattern)), others)
+            }
+            _ => (!given.has(&["-l", "--files-with-matches"]) || !first.is_some_and(is_any), others),
+        };
+        if is_limited {
+            return None;
+        }
+        // `':!x'` only takes something away.
+        let leaves_out =
+            |word: &&Word| [":!", ":^", ":(exclude"].iter().any(|sign| word.start().starts_with(sign));
+        let here = Word::text(".");
+        let named: Vec<&Word> = folders.iter().filter(|word| !leaves_out(word)).collect();
+        let named = if named.is_empty() { vec![&here] } else { named };
+        let why =
+            |word: &Word| self.is_critical(if is_any(word) { &here } else { word }, cwds, Does::Removes);
+        named.into_iter().find_map(why).map(|why| (why, only_tracked))
     }
 
     fn printed_files(&self, source: Source) -> Option<Listing> {
@@ -2605,7 +2997,7 @@ impl Judge<'_> {
 }
 
 /// Whether this command of Git prints, or puts somewhere, what is in files of its repository.
-fn shows_history(path: &[String], given: &Given) -> bool {
+fn shows_history(path: &[String], given: &Given) -> Shown {
     const PATCH: [&str; 15] = [
         "-p",
         "-u",
@@ -2642,7 +3034,7 @@ fn shows_history(path: &[String], given: &Given) -> bool {
     // `HEAD:src/a.rs` is that file.
     let names_all =
         !given.arguments.is_empty() && given.arguments.iter().all(|word| word.shown().contains(':'));
-    match path.get(1).map(String::as_str) {
+    let shows = match path.get(1).map(String::as_str) {
         Some("show" | "cat-file") if names_all => false,
         Some("show" | "diff" | "diff-tree" | "diff-index" | "diff-files" | "range-diff" | "whatchanged") => {
             shows_changes || !given.has(&NAMES)
@@ -2652,14 +3044,33 @@ fn shows_history(path: &[String], given: &Given) -> bool {
             let pattern = usize::from(!given.has(&["-e", "-f"]));
             let only_names =
                 given.has(&["-l", "-L", "-c", "-q", "--files-with-matches", "--files-without-match"]);
-            !only_names && (given.has(&["--cached"]) || given.arguments.len() > pattern)
+            if only_names {
+                return Shown::Nothing;
+            }
+            if !given.has(&["--cached"]) && given.arguments.len() <= pattern {
+                return Shown::OnDisk;
+            }
+            true
         }
         Some("cat-file") => !given.has(&["-t", "-s", "-e", "--batch-check"]),
         // What is in the index and not in the last commit.
-        Some("status") => given.has(&["-v", "--verbose"]),
-        Some("archive" | "checkout-index" | "format-patch") => true,
+        Some("status" | "commit") => given.has(&["-v", "--verbose"]),
+        Some("request-pull") => given.has(&["-p"]),
+        Some("bundle") => given.arguments.first().is_some_and(|word| word.literal() == Some("create")),
+        Some("fast-export") => !given.arguments.iter().any(|word| word.literal() == Some("--no-data")),
+        Some("archive" | "checkout-index" | "difftool" | "format-patch") => true,
         _ => false,
-    }
+    };
+    if shows { Shown::History } else { Shown::Nothing }
+}
+
+/// What a command of Git shows of files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Nothing,
+    /// What lies in the folders, and nothing out of the repository.
+    OnDisk,
+    History,
 }
 
 /// Whether a search goes through hidden files and looks for something that stands in a file with
@@ -2758,7 +3169,12 @@ fn removes_one(judged: &Judged, is_wanted: impl Fn(&Unknown) -> bool) -> bool {
         };
         matches!(parts.last(), Some(Part::Unknown(unknown)) if is_wanted(unknown))
     };
-    program.as_deref().is_some_and(removes) && judged.words[1..].iter().any(is_one)
+    judged.removes_filled || program.as_deref().is_some_and(removes) && judged.words[1..].iter().any(is_one)
+}
+
+/// What `xargs`, `find` or `fd` puts in the place of `{}`.
+fn is_filled(unknown: &Unknown) -> bool {
+    unknown.shown == READ_BY_XARGS || unknown.shown == "{}"
 }
 
 /// What a script was started with, `$0`, `$1` or `$@`, or a name that it gave to one of them.

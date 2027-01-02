@@ -1,6 +1,12 @@
 //! How the program ends. Scripts depend on these numbers, so they never change their meaning.
 
-use std::process::{ExitCode, Termination};
+use std::{
+    io::{self, Write},
+    process::{ExitCode, Termination},
+    sync::mpsc,
+    thread,
+    time::Duration,
+};
 
 use blinkcode_protocol::{ErrorKind, TurnOutcome};
 
@@ -32,6 +38,14 @@ pub enum Exit {
 
 impl Termination for Exit {
     fn report(self) -> ExitCode {
+        // Threads of a runtime can still be at work here, and on Windows they could keep the program from ending.
+        if cfg!(windows) {
+            // Nobody waits for a reader that takes nothing.
+            let (done, flushed) = mpsc::channel();
+            thread::spawn(move || done.send(io::stdout().flush()));
+            let _ = flushed.recv_timeout(Duration::from_secs(1));
+            blinkcode_tui::end_now(self as i32)
+        }
         ExitCode::from(self as u8)
     }
 }

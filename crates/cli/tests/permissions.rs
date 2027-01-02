@@ -1132,7 +1132,7 @@ async fn a_rule_that_goes_while_the_agent_works_counts_for_its_next_call() {
     assert_eq!(stage.read("waited"), "waited\n", "what ran went on");
     assert!(terminal.screen().contains("mkdir made") && !stage.project.path().join("made").exists());
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Done.").unwrap();
+    terminal.wait_for("Stopped after").unwrap();
 }
 
 /// A rule that comes while a question is open leaves the question as it was asked. What was allowed is judged once more
@@ -1176,7 +1176,7 @@ async fn a_yes_does_not_follow_a_link_that_moved() {
     wait_for_a_question(&terminal);
     assert!(!first.join("file").exists() && !second.join("file").exists());
     terminal.press(Key::Escape).unwrap();
-    terminal.wait_for("Done.").unwrap();
+    terminal.wait_for("Stopped after").unwrap();
     assert!(!first.join("file").exists() && !second.join("file").exists());
 }
 

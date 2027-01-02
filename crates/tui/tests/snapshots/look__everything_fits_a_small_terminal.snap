@@ -16,7 +16,7 @@ expression: "screen(\"permission\", 40, 20)"
                     script and runs
                     it, outside the
                     sandbox. …
-
+                              esc stop
     1   Yes, run it once
     2   No
     3   No, and say what to do instead

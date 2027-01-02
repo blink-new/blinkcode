@@ -2,7 +2,10 @@
 
 use std::{
     fmt,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use blinkcode_account::{
@@ -13,14 +16,11 @@ use blinkcode_config::Config;
 use blinkcode_models::Client;
 use blinkcode_net::{FailureKind, Net};
 use blinkcode_protocol::{ErrorKind, Secret};
-use blinkcode_tui::{
-    Answer, Help, SignedIn,
-    usage::{Account, Allowance, KeyLimit},
-};
-use jiff::{Timestamp, tz::TimeZone};
+use blinkcode_tui::{Answer, Help, SignedIn, usage::Account};
 
 use super::{
     Failure,
+    last_account::{Said, with_capital},
     printed::Later,
     usage,
     who_pays::{Left, WhoPays},
@@ -30,18 +30,6 @@ use crate::{
     blink_key::{self, Chosen},
     whose_key,
 };
-
-/// `Max`: `GET /key` writes the name of a plan small.
-fn with_capital(plan: &str) -> String {
-    let mut letters = plan.chars();
-    letters.next().map_or_else(String::new, |first| format!("{}{}", first.to_uppercase(), letters.as_str()))
-}
-
-/// `Jan 14`, on this computer's clock.
-fn day(time: &str) -> Option<String> {
-    let time: Timestamp = time.parse().ok()?;
-    Some(time.to_zoned_datetime(TimeZone::system()).strftime("%b %-d").to_string())
-}
 
 const NO_MONEY: &str = "Your AI balance and your plan credits are used up.";
 const TOO_LITTLE: &str = "What is left doesn't cover this call.";
@@ -89,6 +77,10 @@ pub struct Payer {
     left: Mutex<Option<Left>>,
     /// What the session has learned about the account.
     learned: Arc<WhoPays>,
+    /// What the account said last.
+    said: Mutex<Option<Said>>,
+    /// How often another sign-in came. What was asked before that says nothing about this one.
+    turn: AtomicU64,
 }
 
 impl Payer {
@@ -109,6 +101,7 @@ impl Payer {
         }
         let hosts = Hosts::from_environment(&Environment::of_this_process()).map_err(usage)?;
         let now = blink_key::chosen(config, named).map_err(usage)?;
+        let said = Said::read(now.workspace_id());
         Ok(Some(Self {
             clients,
             account: Service::new(net.clone(), hosts),
@@ -121,6 +114,8 @@ impl Payer {
             plan: Mutex::default(),
             left: Mutex::default(),
             learned: Arc::clone(learned),
+            said: Mutex::new(said),
+            turn: AtomicU64::new(0),
         }))
     }
 
@@ -149,13 +144,19 @@ impl Payer {
 
     /// What the account says, with another printed key when the first has run out.
     async fn standing(&self) -> Result<Standing, Trouble> {
-        let key = self.key(false).await?;
-        match self.account.standing(&key).await {
+        let turn = self.turn.load(Ordering::SeqCst);
+        let (key, workspace) = (self.key(false).await?, self.workspace_id());
+        let standing = match self.account.standing(&key, workspace.as_deref()).await {
             Err(AccountError::Refused(refusal)) if refusal.status == 401 && self.is_printed() => {
-                Ok(self.account.standing(&self.key(true).await?).await?)
+                self.account.standing(&self.key(true).await?, workspace.as_deref()).await?
             }
-            said => Ok(said?),
-        }
+            said => said?,
+        };
+        self.learn(turn, |said| {
+            said.learn_key(&standing.key);
+            said.learn_credits(standing.credits);
+        });
+        Ok(standing)
     }
 
     /// The saved sign-in to renew or to forget. `None` means the usual one.
@@ -225,6 +226,11 @@ impl Payer {
 
     fn forget_the_account(&self) {
         *lock(&self.left) = None;
+        let said = Said::read(self.workspace_id().as_deref());
+        let mut known = lock(&self.said);
+        self.turn.fetch_add(1, Ordering::SeqCst);
+        *known = said;
+        drop(known);
         self.learned.another_account();
     }
 
@@ -239,6 +245,9 @@ impl Payer {
     /// No request goes out any more until somebody signs in, also none of an agent.
     pub fn sign_out(&self) {
         self.clients.iter().for_each(Client::sign_out);
+        let mut known = lock(&self.said);
+        self.turn.fetch_add(1, Ordering::SeqCst);
+        *known = None;
     }
 
     fn is_signed_out(&self) -> bool {
@@ -263,34 +272,81 @@ impl Payer {
         matches!(*self.now(), Chosen::Helper)
     }
 
-    /// What `/usage` shows of the account. What one question can't answer is left out, and the others stand.
-    pub async fn account(&self) -> Result<Account, Trouble> {
-        let key = self.key(false).await?;
-        let (standing, plan) = tokio::join!(self.standing(), self.account.plan(&key));
-        let standing = standing?;
-        let page =
-            standing.credits.map(|_| self.account.hosts().add_money_page(self.workspace_id().as_deref()));
-        let (info, plan) = (&standing.key, plan.ok().flatten().unwrap_or_default());
-        let allowance = plan.allowance().map(|(limit, used)| Allowance {
-            limit: limit.0,
-            used: used.0,
-            new_on: plan.credits_reset_at.as_deref().and_then(day),
-        });
-        Ok(Account {
-            plan: plan.name.or_else(|| info.plan.as_deref().map(with_capital)),
-            allowance,
-            credits_left: standing.credits.map(|credits| credits.plan_credits.0),
-            extra: plan.credits_extra.map(|extra| extra.0),
-            balance: standing.credits.map(|credits| credits.balance.0),
-            key: info.limit.zip(info.limit_remaining).map(|(limit, left)| KeyLimit {
-                limit: limit.0,
-                left: left.0,
-                new_on: info.limit_resets_at.as_deref().and_then(day),
-            }),
-            spent: Some([info.spent_today.0, info.spent_this_week.0, info.spent_this_month.0]),
-            page: page.map(|page| page.to_string()),
-            workspace: standing.workspace.map(|workspace| workspace.name),
-        })
+    /// Takes what the account has just said, unless somebody else has signed in since the question. `turn` was read
+    /// before it. Gives what the page shows now.
+    fn learn(&self, turn: u64, take: impl FnOnce(&mut Said)) -> Option<Account> {
+        let mut said = lock(&self.said);
+        if self.turn.load(Ordering::SeqCst) != turn {
+            return None;
+        }
+        let said = said.get_or_insert_default();
+        take(said);
+        said.keep(self.workspace_id().as_deref());
+        Some(said.shown(self.add_money_page(), false))
+    }
+
+    fn add_money_page(&self) -> Option<String> {
+        Some(self.account.hosts().add_money_page(self.workspace_id().as_deref()).to_string())
+    }
+
+    /// What the account said last, and when. It waits for nobody.
+    pub fn known(&self) -> Option<(Account, u64)> {
+        let said = lock(&self.said).clone()?;
+        Some((said.shown(self.add_money_page(), said.is_whole()), said.at()))
+    }
+
+    /// For the page, before anybody opens it.
+    pub async fn look_at_plan(&self) {
+        let turn = self.turn.load(Ordering::SeqCst);
+        let Ok(key) = self.key(false).await else { return };
+        if let Ok(plan) = self.account.plan(&key).await {
+            self.learn(turn, |said| said.learn_plan(plan));
+        }
+    }
+
+    /// The name of the workspace. The service takes some seconds for it.
+    pub async fn look_at_name(&self) -> Option<Account> {
+        let turn = self.turn.load(Ordering::SeqCst);
+        let workspace = self.account.workspace(&self.key(false).await.ok()?).await.ok()?;
+        self.learn(turn, |said| said.name = Some(workspace.name))?;
+        self.known().map(|(account, _)| account)
+    }
+
+    /// What `/usage` shows of the account. `tell` hears of each answer when it is there.
+    pub async fn account(&self, tell: &dyn Fn(Account)) -> Result<Account, Trouble> {
+        match self.account_with(&self.key(false).await?, tell).await {
+            Err(AccountError::Refused(refusal)) if refusal.status == 401 && self.is_printed() => {
+                self.account_with(&self.key(true).await?, tell).await?;
+            }
+            said => said?,
+        }
+        // All that will be said has been said, also where one question got no answer.
+        self.known().map(|(account, _)| Account { is_whole: true, ..account }).ok_or_else(signed_out)
+    }
+
+    async fn account_with(&self, key: &Secret, tell: &dyn Fn(Account)) -> Result<(), AccountError> {
+        let turn = self.turn.load(Ordering::SeqCst);
+        let learn = |take: &dyn Fn(&mut Said)| self.learn(turn, take).into_iter().for_each(tell);
+        let info = async {
+            let info = self.account.key_info(key).await?;
+            learn(&|said| said.learn_key(&info));
+            Ok(())
+        };
+        let credits = async {
+            let may_ask = KeyKind::of(key).is_some_and(KeyKind::is_workspace);
+            let credits = if may_ask { Some(self.account.credits(key).await?) } else { None };
+            learn(&|said| said.learn_credits(credits));
+            Ok(())
+        };
+        // Without it the others still stand.
+        let plan = async {
+            // No answer isn't the answer that there is none.
+            if let Ok(plan) = self.account.plan(key).await {
+                learn(&|said| said.learn_plan(plan.clone()));
+            }
+        };
+        let (info, credits, ()) = tokio::join!(info, credits, plan);
+        info.and(credits)
     }
 
     /// `Blink Max`: the plan as [`Self::trouble`] heard of it.
@@ -456,7 +512,7 @@ impl Payer {
             blink_key::pass_over(&KeySource::Helper);
         }
         let Ok(Chosen::Key(saved)) = self.choose() else { return Ok(None) };
-        if self.account.standing(&saved.key).await.is_err() {
+        if self.account.standing(&saved.key, saved.workspace_id.as_deref()).await.is_err() {
             return Ok(None);
         }
         Ok(self.renew().await.ok())

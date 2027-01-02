@@ -283,6 +283,45 @@ fn a_turn_that_was_undone_says_so() {
     assert!(undone == 0 && screen.contains("+22"), "{screen}");
 }
 
+/// Somebody took back what came of this prompt, and it stands in the line again.
+fn undone_to(prompt: &str) -> (Person, String) {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 40);
+    person.sees(None, message("user", prompt));
+    let at = person.last_event();
+    person.turn_ends();
+    person.sees(None, json!({"type": "rewound", "to_event": at, "files": [], "conversation": true}));
+    let screen = person.screen();
+    (person, screen)
+}
+
+/// 6P7: also a prompt of several rows says what a key does to it, beside its words or below them.
+#[test]
+fn a_long_prompt_after_an_undo_says_that_it_is_replaced() {
+    const WAYS: &str = "type to replace    → edit";
+    for count in [13, 20, 24, 40] {
+        let words: Vec<String> = (0..count).map(|at| format!("word{at:02}")).collect();
+        let (mut person, screen) = undone_to(&words.join(" "));
+        let has_all = |screen: &str| words.iter().all(|word| screen.contains(word.as_str()));
+        assert!(screen.contains(WAYS) && has_all(&screen), "{count}: {screen}");
+        let screen = person.press(Code::Backspace);
+        assert!(!screen.contains("word") && !screen.contains(WAYS), "{count}: {screen}");
+    }
+}
+
+/// While it works, how a prompt goes out never stands over the words of it.
+#[test]
+fn how_a_prompt_goes_out_covers_none_of_its_words() {
+    let mut person = Person::with_agents(0);
+    person.size = (100, 40);
+    person.sees(None, message("user", "go"));
+    for count in 1..40 {
+        let screen = person.types(&format!("word{count:02} "));
+        let has_all = (1..=count).all(|at| screen.contains(&format!("word{at:02}")));
+        assert!(has_all && screen.contains("enter send now    tab after this"), "{count}: {screen}");
+    }
+}
+
 /// 4P34: the prompt that a step back brings is like marked text. What is typed or pasted takes its place, and Up has it
 /// again. Any other key goes into it.
 #[test]
@@ -290,13 +329,7 @@ fn the_prompt_of_an_undo_is_replaced_by_what_is_typed() {
     const OLD: &str = "fix the door";
     const WAYS: &str = "type to replace    → edit";
     let undone = || {
-        let mut person = Person::with_agents(0);
-        person.size = (100, 40);
-        person.sees(None, message("user", OLD));
-        let prompt = person.last_event();
-        person.turn_ends();
-        person.sees(None, json!({"type": "rewound", "to_event": prompt, "files": [], "conversation": true}));
-        let screen = person.screen();
+        let (person, screen) = undone_to(OLD);
         assert!(screen.marks(OLD) && screen.contains(WAYS), "{screen}");
         person
     };
@@ -315,9 +348,14 @@ fn the_prompt_of_an_undo_is_replaced_by_what_is_typed() {
         let screen = person.press(Code::Up);
         assert!(screen.marks(OLD) && !screen.contains(WAYS), "{typed}: {screen}");
     }
-    for (key, now) in
-        [(Code::Right, "fix the doors"), (Code::Left, "fix the doosr"), (Code::Backspace, "fix the doos")]
-    {
+    // As everywhere else, what is marked goes as a whole.
+    for key in [Code::Backspace, Code::Delete] {
+        let mut person = undone();
+        let screen = person.press(key);
+        assert!(!screen.contains("fix the doo") && !screen.contains(WAYS), "{screen}");
+        assert!(person.press(Code::Up).marks(OLD), "{}", person.screen());
+    }
+    for (key, now) in [(Code::Right, "fix the doors"), (Code::Left, "fix the doosr")] {
         let mut person = undone();
         let screen = person.press(key);
         assert!(screen.contains("fix the doo") && !screen.contains(WAYS), "{screen}");
@@ -330,26 +368,6 @@ fn the_prompt_of_an_undo_is_replaced_by_what_is_typed() {
     assert!(!person.press(Code::Enter).contains(WAYS));
     let sent = person.app.take_commands();
     assert!(format!("{sent:?}").contains(OLD), "{sent:?}");
-}
-
-/// The name of a session is the first thing to go where there is no room, and never takes any from the folder.
-#[test]
-fn the_name_of_the_session_stands_in_the_first_row() {
-    let mut person = Person::with_agents(0);
-    person.size = (80, 30);
-    let head = |person: &mut Person| {
-        let screen = person.screen();
-        screen.lines().find(|row| !row.trim().is_empty()).unwrap().trim_end().to_owned()
-    };
-    let without = head(&mut person);
-    person.app.set_name("the refund bug");
-    let named = head(&mut person);
-    assert!(named.starts_with(&without) && named.ends_with("   the refund bug"), "{named}");
-    person.app.set_name(&"long ".repeat(50));
-    let long = head(&mut person);
-    assert!(long.starts_with(&without) && long.contains("long long") && long.ends_with('…'), "{long}");
-    person.size = (32, 30);
-    assert!(!head(&mut person).contains("long"), "{}", head(&mut person));
 }
 
 /// Each row says what going back to exactly there would take back, as soon as it is counted. The mark stays where

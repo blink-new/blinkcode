@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_config::{Config, MemoryScope, Options, Paths, Trust};
+use blinkcode_config::{Config, MemoryScope, Options, Paths, Trust, forget_first_led, has_first_led};
 use blinkcode_store::{ProjectId, Store};
 use blinkcode_tui::{count_prompts, forget_prompts};
 
@@ -169,6 +169,9 @@ impl Saved {
         if config.trust().is_kept() {
             list.push("Saved trust for this project".into());
         }
+        if has_first_led(&self.paths, &self.main) {
+            list.push("Where the folders led that you added to it".into());
+        }
         Ok(list)
     }
 
@@ -185,6 +188,7 @@ impl Saved {
         note(std::fs::remove_dir_all(&self.notes));
         note(forget_prompts(&self.history(), |folder| self.is_ours(folder)));
         note(Trust::forget(&self.paths, &self.main));
+        note(forget_first_led(&self.paths, &self.main));
         if trouble.is_empty() { Ok(()) } else { Err(Failure::new(trouble.join("\n"), Exit::Failed)) }
     }
 

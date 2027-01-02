@@ -284,9 +284,12 @@ async fn keys_are_kept(stage: &Stage, keychain: &Keychain) {
         assert!(said.iter().all(|said| said.contains("in the system keychain")), "{said:?}");
     }
 
-    let all: Vec<Value> = serde_json::from_str(&run(&["mcp", "list", "--json"]).await).unwrap();
+    // Once all four failed on a computer of CI, and nothing said why. What the keychain says stands on stderr here.
+    let ended = stage.end(keychain.command(stage, &["mcp", "list", "--json"]), None).await;
+    assert!(!format!("{}{}", ended.stdout, ended.stderr).contains("hunter2"), "{}", ended.stderr);
+    let all: Vec<Value> = serde_json::from_str(&ended.stdout).unwrap();
     let states: Vec<&str> = all.iter().filter_map(|server| server["state"].as_str()).collect();
-    assert_eq!(states, ["connected"; 4], "{all:?}");
+    assert_eq!(states, ["connected"; 4], "{}{all:?}", ended.stderr);
     let asked = web.seen().into_iter().next_back().unwrap();
     assert_eq!(asked.path, "/mcp?api_key=hunter2query");
     assert_eq!(asked.header("authorization"), "Bearer hunter2header");

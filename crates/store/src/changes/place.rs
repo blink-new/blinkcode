@@ -122,6 +122,65 @@ pub(crate) fn stat_of(meta: &fs::Metadata) -> Stat {
     }
 }
 
+/// When something happened, seen from a moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Age {
+    Older,
+    Younger,
+    /// Too close to it, or the system doesn't say.
+    Unknown,
+}
+
+/// When a file was made, in nanoseconds since 1970, or 0. Nobody can set this time, as an archive or a copy does with
+/// the one that lists show. One that is yet to come is from another clock and says nothing, so that is 0 as well.
+pub(crate) fn made(path: &Path, now: i64) -> i64 {
+    let made = fs::symlink_metadata(path).and_then(|meta| meta.created()).ok();
+    let since = made.and_then(|made| made.duration_since(SystemTime::UNIX_EPOCH).ok());
+    let made = since.and_then(|since| i64::try_from(since.as_nanos()).ok()).unwrap_or(0);
+    if made > now { 0 } else { made }
+}
+
+/// The times of a file, in nanoseconds since 1970.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Stamp {
+    /// The one that lists show.
+    pub modified: i64,
+    /// When anything about it was changed, which nobody can set. Windows has no such time that is easy to ask for, so
+    /// there it is the other one.
+    pub changed: i64,
+}
+
+impl Stamp {
+    pub fn of(meta: &fs::Metadata) -> Self {
+        let Stat { modified, changed, .. } = stat_of(meta);
+        Self { modified, changed: if cfg!(unix) { changed } else { modified } }
+    }
+}
+
+/// One of these as a time of the system.
+pub(crate) fn time_of(nanos: i64) -> Option<SystemTime> {
+    let since = u64::try_from(nanos).ok().filter(|since| *since > 0)?;
+    Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_nanos(since))
+}
+
+const SECOND: i64 = 1_000_000_000;
+
+/// The disk doesn't count in whole seconds.
+pub(crate) fn is_exact(time: i64) -> bool {
+    time % SECOND != 0
+}
+
+pub(crate) fn age(time: i64, moment: i64) -> Age {
+    // The clock of a file is a little behind, and some disks count whole or even seconds.
+    let (tick, after) = if time % SECOND == 0 { (2 * SECOND, 2 * SECOND) } else { (SECOND / 20, 0) };
+    match time {
+        0 => Age::Unknown,
+        time if time < moment.saturating_sub(tick) => Age::Older,
+        time if time >= moment.saturating_add(after) => Age::Younger,
+        _ => Age::Unknown,
+    }
+}
+
 impl Stat {
     /// A file that changed this very moment can change again within the same tick of the
     /// clock. It is read again next time instead of being believed.
@@ -832,6 +891,29 @@ pub(crate) fn sync_all(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Some network disks and FAT count whole or even seconds, and round up or down. Then nobody can tell for all of them.
+    #[test]
+    fn a_time_close_to_a_moment_says_nothing() {
+        const S: i64 = 1_000_000_000;
+        let moment = 1_000 * S + S / 2;
+        for (time, wanted) in [
+            (moment - S, Age::Older),
+            (moment - 60_000_000, Age::Older),
+            (moment - 5_000_000, Age::Unknown),
+            (moment, Age::Younger),
+            (moment + 1, Age::Younger),
+            (0, Age::Unknown),
+            (998 * S, Age::Older),
+            (999 * S, Age::Unknown),
+            (1_000 * S, Age::Unknown),
+            (1_001 * S, Age::Unknown),
+            (1_002 * S, Age::Unknown),
+            (1_003 * S, Age::Younger),
+        ] {
+            assert_eq!(age(time, moment), wanted, "{}", time - moment);
+        }
+    }
 
     /// STATE-095: a file that never stops growing doesn't hold us, and is not taken for whole.
     #[test]

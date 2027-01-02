@@ -7,6 +7,7 @@ use crate::{
     blink_key::Winner,
     exit::Exit,
     out, provider_key,
+    session::last_account,
 };
 
 #[derive(clap::Args)]
@@ -47,6 +48,9 @@ pub fn forget(here: &Here, profile: Option<String>) -> Result<Said, Failure> {
     let mut said = Said::default();
     let active = here.active.get()?;
     let name = profile.or(active.clone()).unwrap_or_else(|| Profiles::DEFAULT.into());
+    if let Some(workspace) = here.profiles.get(&name)?.and_then(|profile| profile.workspace_id) {
+        last_account::forget(&workspace);
+    }
     let found = here.profiles.remove(&name)?;
     if active.as_ref() == Some(&name) {
         here.active.set(None)?;

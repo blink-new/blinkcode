@@ -14,7 +14,7 @@ impl Session {
     pub async fn call(&self, call: ToolCall, cancel: &CancellationToken) -> ToolResult {
         let ready = match self.host.understand(&call) {
             Ok(ready) => ready,
-            Err(reason) => return self.host.refuse(&call, &reason),
+            Err(reason) => return self.host.turn_away(&call, &reason),
         };
         let (host, turns, cancel) = (Arc::clone(&self.host), Arc::clone(&self.turns), cancel.clone());
         // On its own, so that a caller that goes away doesn't cut a change in two.

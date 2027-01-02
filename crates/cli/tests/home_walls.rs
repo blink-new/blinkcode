@@ -439,7 +439,6 @@ async fn a_yes_opens_one_place_at_home() {
     {
         home.stage.model.push(Reply::tool_calls(&[(&format!("c{id}"), "Bash", json!({"command": line}))]));
     }
-    home.stage.model.push(Reply::text("All tried."));
     std::fs::write(home.home.join("Documents/a"), "a letter\n").unwrap();
     let terminal = open_at(&home, "default");
     terminal.wait_until("an empty prompt", is_idle).unwrap();
@@ -450,8 +449,9 @@ async fn a_yes_opens_one_place_at_home() {
     };
     answer("~/notes.txt", Key::Enter);
     answer("~/Documents/a", Key::Enter);
+    // Esc is no, and stops the work.
     answer("~/other.txt", Key::Escape);
-    terminal.wait_for("All tried.").unwrap();
+    terminal.wait_for("stopped before it ran").unwrap();
     let read = |name: &str| std::fs::read_to_string(home.home.join(name)).unwrap_or_default();
     assert_eq!(read("Documents/a"), "a letter\nmore\n");
     assert_eq!(read("other.txt"), "");

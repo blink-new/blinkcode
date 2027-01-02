@@ -12,7 +12,7 @@ use blinkcode_api::Confinement;
 use blinkcode_config::{Behavior, Config, Edit, Extensions, Level, MemoryScope, Origin, with_tilde};
 use blinkcode_engine::{Does, PermissionCheck, Permissions, Verdict};
 use blinkcode_permissions::{
-    Action, Call, Evaluation, Hold, Made, NotTaken, PermissionEngine, Places, RuleSet,
+    Action, Call, Evaluation, Hold, Led, Made, NotTaken, PermissionEngine, Places, RuleSet,
 };
 use blinkcode_protocol::{Access, PermissionMode, RuleScope, ScriptSum};
 use blinkcode_store::SessionWriter;
@@ -23,7 +23,7 @@ use super::{
     Draft, Failure, Ground, Live,
     draft::Refuses,
     full_access::FullAccess,
-    live, main_folder,
+    live, main_folder, named,
     new_folders::NewFolders,
     outside,
     saved::Left,
@@ -36,7 +36,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
     let (config, notes) = (&ground.config, &ground.notes);
     walls::without_effect(config).into_iter().for_each(|note| notes.take(note));
     let build = |cautious| {
-        Walls::new(config, &ground.trial, &ground.cwd, &ground.outputs, cautious)
+        Walls::new(config, &ground.led, &ground.trial, &ground.cwd, &ground.outputs, cautious)
             .trusting(config, ground.waits.is_empty())
     };
     let (usual, careful) = (build(false), build(true));
@@ -66,7 +66,7 @@ pub fn add(ground: &Ground<'_>, draft: &mut Draft) -> Result<(), Failure> {
 
     let (live, found) = (Arc::clone(&ground.live), Arc::clone(&ground.found));
     let record = Some(&ground.saved.writer);
-    let rules = Rules::new(live, Both { usual, careful }, found, &ground.outputs, record);
+    let rules = Rules::new(live, Both { usual, careful }, found, &ground.led, &ground.outputs, record);
     if mode == PermissionMode::Bypass {
         rules.full_access.begins(config, &rules.found, &rules.live);
     }
@@ -126,11 +126,12 @@ fn goes_on_in(ground: &Ground<'_>, usual: PermissionMode, is_trusted: bool) -> O
 pub fn for_others(
     live: &Arc<Live>,
     found: Extensions,
+    led: &Led,
     outputs: &Path,
     build: impl Fn(bool) -> Walls,
 ) -> (Arc<dyn Permissions>, PassesOver) {
     let walls = Both { usual: build(false), careful: build(true) };
-    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), outputs, None);
+    let rules = Rules::new(Arc::clone(live), walls, Arc::new(found), led, outputs, None);
     let passes_over = rules.passes_over();
     (rules, passes_over)
 }
@@ -329,6 +330,7 @@ impl Rules {
         live: Arc<Live>,
         walls: Both,
         found: Arc<Extensions>,
+        led: &Led,
         outputs: &Path,
         record: Option<&SessionWriter>,
     ) -> Arc<Self> {
@@ -339,7 +341,7 @@ impl Rules {
         let (outputs, now, full_access) = (outputs.to_owned(), Mutex::default(), FullAccess::new());
         let rules = Self { live, walls, outputs, found, brought, new_folders, now, full_access };
         // Before any command runs, because one could change where these folders lead.
-        rules.now().places = rules.places(&config, Places::from_config(&config));
+        rules.now().places = rules.places(&config, Places::from_config(&config, led));
         let rules = Arc::new(rules);
         let looks = Arc::clone(&rules);
         std::thread::spawn(move || {
@@ -390,10 +392,13 @@ impl Rules {
         }
         let is_careful = is_broken || live::careful(&config);
         let walls = walls(is_careful);
-        let places = self.places(&config, Places::from_config_after(&config, &now.places)).with_made(made);
+        let led = named::remember(&config, false, |text| self.live.tell(text));
+        let places = Places::from_config_after(&config, &led, &now.places);
+        let places = self.places(&config, places).with_made(made);
         for folder in places.left_out().iter().filter(|folder| !now.places.left_out().contains(folder)) {
             self.live.tell(format!(
-                "{} is a link that a command could have made, so this session doesn't open it. The next one does.",
+                "{} is a link that a command could have made, so this session doesn't open it. The next one does, \
+                 if it still leads there.",
                 folder.display()
             ));
         }
@@ -566,8 +571,13 @@ impl Permissions for Rules {
     /// that the person sees of them.
     fn advice(&self, mode: PermissionMode) -> Option<String> {
         let config = self.live.now();
+        // Nearly every session ends here. The rules wait for the trial of the sandbox, and the first request
+        // would wait for both.
+        if self.walls.usual.wide().is_empty() || self.mode(mode, &config) != PermissionMode::Bypass {
+            return None;
+        }
         let (_, walls) = self.engine_for(Arc::clone(&config));
-        let folder = walls.wide().first().filter(|_| self.mode(mode, &config) == PermissionMode::Bypass)?;
+        let folder = walls.wide().first()?;
         if !matches!(walls.held(mode, true), Held::Sandbox { may_leave: true }) {
             return None;
         }
@@ -743,8 +753,10 @@ fn call<'a>(request: &PermissionCheck<'a>) -> Call<'a> {
 
 /// What a command may need outside and doesn't get, in sentences for `doctor`.
 pub fn kept_closed(config: &Config) -> Vec<String> {
-    let places = with_private_places(config, Places::from_config(config));
-    outside::kept_closed(config, |path| places.closes(path))
+    let led = named::look(config);
+    let places = with_private_places(config, Places::from_config(config, &led));
+    let turned = named::said(config, &led).into_iter();
+    turned.chain(outside::kept_closed(config, |path| places.closes(path))).collect()
 }
 
 /// What nobody reads: the same places that the sandbox hides.
@@ -756,7 +768,7 @@ fn with_private_places(config: &Config, places: Places) -> Places {
     opened.iter().fold(places, |places, place| places.with_legible(place))
 }
 
-fn private_places(config: &Config) -> Vec<PathBuf> {
+pub fn private_places(config: &Config) -> Vec<PathBuf> {
     #[cfg(unix)]
     let hidden = blinkcode_sandbox::private_places();
     #[cfg(not(unix))]
@@ -778,7 +790,7 @@ fn readable_main_folder(config: &Config) -> Option<PathBuf> {
 
 /// The same as [`Rules::refuses`] for the instructions a session begins with.
 pub fn refuses(config: &Config) -> impl Fn(&Path) -> bool + use<> {
-    let places = with_private_places(config, Places::from_config(config));
+    let places = with_private_places(config, Places::from_config(config, &named::look(config)));
     let engine = PermissionEngine::new(RuleSet::from_config(config), places);
     move |path| engine.refuses_reading(path)
 }
@@ -821,6 +833,7 @@ mod tests {
                 Arc::clone(&live),
                 Both { usual: walls.clone(), careful: walls },
                 Arc::default(),
+                &Led::default(),
                 &at("data/outputs"),
                 None,
             );
@@ -1262,6 +1275,22 @@ mod tests {
             let mode = PermissionMode::Plan;
             let check = PermissionCheck { tool, input: &input, access, mode, cwd: &cwd, agent_id: None };
             assert_eq!(desk.rules.rule_fits(rule, &check), fits, "{rule}");
+        }
+    }
+
+    /// The first request asks for it, and doesn't wait until the rules are there.
+    #[test]
+    fn a_session_in_a_project_gets_no_advice_and_waits_for_nothing() {
+        let desk = Desk::new(walls(), &json!({}));
+        for mode in [PermissionMode::Default, PermissionMode::Auto, PermissionMode::Bypass] {
+            // As long as somebody puts the rules together, nobody else gets them.
+            let at_work = desk.rules.now();
+            let (tell, told) = std::sync::mpsc::channel();
+            let rules = Arc::clone(&desk.rules);
+            std::thread::spawn(move || tell.send(rules.advice(mode)));
+            let said = told.recv_timeout(std::time::Duration::from_secs(20));
+            drop(at_work);
+            assert_eq!(said, Ok(None), "{mode:?}");
         }
     }
 

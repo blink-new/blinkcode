@@ -11,6 +11,11 @@ pub enum News {
     Account(Option<Account>),
     /// It couldn't be asked, because this computer has no network.
     Offline,
+    /// What was known the last time, for a page that opened before the session was there.
+    Known {
+        account: Account,
+        at: u64,
+    },
     /// `None` when there is nothing to tell.
     Week(Option<Week>),
 }
@@ -24,12 +29,27 @@ pub enum Payer {
     Other(String),
 }
 
+/// What was known the last time, so that the page has numbers in its first frame. Of the account that is signed in now,
+/// and never of another one.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub payer: Payer,
+    pub account: Option<Account>,
+    pub week: Option<Week>,
+    /// When the account said it, in milliseconds since 1970.
+    pub at: u64,
+}
+
 /// What the account says. Each part is there only when it did.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Account {
+    /// It has said everything. Before that a part that is missing says nothing yet.
+    pub is_whole: bool,
     /// Such as `Max`.
     pub plan: Option<String>,
     pub allowance: Option<Allowance>,
+    /// When the account said that, in milliseconds since 1970, if it hasn't answered this question just now.
+    pub plan_at: Option<u64>,
     /// Everything that can be spent, extra credits included.
     pub credits_left: Option<f64>,
     /// What is left beside the allowance.
@@ -45,11 +65,20 @@ pub struct Account {
     pub workspace: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    Day,
+    Week,
+    Month,
+}
+
 /// The credits of this period.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Allowance {
     pub limit: f64,
     pub used: f64,
+    /// How long they have to last, when somebody knows.
+    pub period: Option<Period>,
     /// Such as `Jan 14`. Without it nobody knows whether they will be new.
     pub new_on: Option<String>,
 }
@@ -79,6 +108,12 @@ pub struct Usage {
     /// The outer one is `None` as long as the account hasn't answered.
     pub account: Option<Option<Account>>,
     pub is_offline: bool,
+    /// When the account said these numbers, in milliseconds since 1970.
+    pub said_at: Option<u64>,
+    /// It is asked now.
+    pub is_asking: bool,
+    /// It was asked and didn't answer. Earlier numbers stay.
+    pub has_failed: bool,
     pub week: Option<Option<Week>>,
     pub has_details: bool,
     /// Somebody wants to add money. Where no browser opens, the address has to be there to read.
@@ -86,13 +121,52 @@ pub struct Usage {
 }
 
 impl Usage {
-    pub fn learn(&mut self, news: News) {
+    pub fn learn(&mut self, news: News, now: u64) {
         match news {
             News::Payer(payer) => self.payer = Some(payer),
-            News::Account(account) => (self.account, self.is_offline) = (Some(account), false),
-            News::Offline => (self.account, self.is_offline) = (Some(None), true),
+            News::Known { account, at } => {
+                if self.account.is_none() {
+                    (self.account, self.said_at) = (Some(Some(account)), Some(at));
+                }
+            }
+            News::Account(Some(account)) => {
+                if account.is_whole {
+                    (self.said_at, self.is_asking) = (Some(now), false);
+                }
+                (self.account, self.is_offline, self.has_failed) = (Some(Some(account)), false, false);
+            }
+            News::Account(None) | News::Offline => {
+                (self.is_offline, self.has_failed, self.is_asking) = (news == News::Offline, true, false);
+                // Numbers with their age say more than that there are none.
+                if self.known_account().is_none() {
+                    self.account = Some(None);
+                }
+            }
             News::Week(week) => self.week = Some(week),
         }
+    }
+
+    /// What was known the last time, until something newer is there.
+    pub fn knew(&mut self, known: Known) {
+        self.payer = Some(known.payer);
+        if let Some(account) = known.account {
+            (self.account, self.said_at) = (Some(Some(account)), Some(known.at));
+        }
+        if let Some(week) = known.week {
+            self.week = Some(Some(week));
+        }
+    }
+
+    /// How old the numbers of the plan are, from a minute on. Nobody has to know it before. They can be older than the
+    /// others, when only that question had no answer.
+    pub fn age(&self, now: u64) -> Option<u64> {
+        let at = self.known_account()?.plan_at.or(self.said_at);
+        at.map(|at| now.saturating_sub(at)).filter(|age| *age >= 60_000)
+    }
+
+    /// Asking again can change something.
+    pub fn may_ask_again(&self, now: u64) -> bool {
+        !self.is_asking && (self.has_failed || self.age(now).is_some())
     }
 
     pub fn known_account(&self) -> Option<&Account> {

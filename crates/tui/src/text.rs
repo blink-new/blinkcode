@@ -142,9 +142,18 @@ pub fn prose(text: &str) -> Cow<'_, str> {
     clean(text, false)
 }
 
-/// Text somebody decides on: commands, file names, diffs. Whatever can't be seen is spelled out.
+/// Text somebody decides on: commands, diffs, what a tool gets. Whatever can't be seen is spelled out. A line ends with a
+/// line feed, also behind a carriage return, and with nothing else.
 pub fn exact(text: &str) -> Cow<'_, str> {
     clean(text, true)
+}
+
+/// The same for what stands in one row: a name, a path, a sentence. There a line feed can't be seen either.
+pub fn exact_row(text: &str) -> Cow<'_, str> {
+    match exact(text) {
+        text if text.contains('\n') => Cow::Owned(text.replace('\n', "␊")),
+        text => text,
+    }
 }
 
 fn clean(text: &str, exact: bool) -> Cow<'_, str> {
@@ -157,12 +166,8 @@ fn clean(text: &str, exact: bool) -> Cow<'_, str> {
     while let Some(letter) = chars.next() {
         match letter {
             '\n' | '\t' => out.push(letter),
-            '\r' => {
-                if chars.peek() != Some(&'\n') {
-                    out.push('\n');
-                }
-            }
-            '\u{2028}' | '\u{2029}' | '\u{85}' => out.push('\n'),
+            '\r' if chars.peek() == Some(&'\n') => {}
+            '\r' | '\u{2028}' | '\u{2029}' | '\u{85}' if !exact => out.push('\n'),
             '\0'..='\x1f' => out.push(control_picture(letter)),
             '\x7f' => out.push('␡'),
             _ if is_hidden(letter, previous, exact) => {
@@ -187,8 +192,11 @@ fn may_break_here(previous: char) -> bool {
 
 fn is_hidden(letter: char, previous: char, exact: bool) -> bool {
     match letter {
-        '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
+        '\u{80}'..='\u{9f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => true,
         '\u{200b}' => exact || !may_break_here(previous),
+        // Marks around a note, and codes that stand for no character.
+        '\u{fff9}'..='\u{fffb}' | '\u{fdd0}'..='\u{fdef}' => exact,
+        _ if letter as u32 & 0xfffe == 0xfffe => exact,
         _ => exact && blinkcode_protocol::hides(letter, previous),
     }
 }
@@ -574,6 +582,31 @@ mod tests {
         );
         assert_eq!(prose("می\u{200c}خواهم 👩\u{200d}💻"), "می\u{200c}خواهم 👩\u{200d}💻");
         assert_eq!(exact("👩\u{200d}💻"), "👩\u{200d}💻");
+    }
+
+    /// Each one that Unicode has takes a cell, changes the letter beside it, or is spelled out, and none but a line feed
+    /// ends a line. In one row that one is spelled out as well.
+    #[test]
+    fn every_character_there_is_can_be_seen() {
+        let mut lost = Vec::new();
+        for letter in ('\0'..=char::MAX).filter(|letter| *letter != '\t') {
+            let text = format!("a{letter}b");
+            let (lines, row) = (exact(&text), exact_row(&text));
+            for shown in [&lines, &row] {
+                let seen: Vec<_> = cells(shown).collect();
+                let has_its_place = seen.len() > 2 || seen.iter().any(|(one, _)| one.chars().count() == 2);
+                let is_fine = has_its_place
+                    && seen.iter().all(|(_, width)| *width > 0)
+                    && !shown.contains(|shown: char| shown.is_control() || is_hidden(shown, 'a', true));
+                if !is_fine && (letter != '\n' || *shown == row) {
+                    lost.push(format!("{:04X}", letter as u32));
+                }
+            }
+        }
+        assert!(lost.is_empty(), "{} can't be seen: {:?}", lost.len(), &lost[..lost.len().min(40)]);
+        assert_eq!(exact("a\r\nb\nc"), "a\nb\nc");
+        assert_eq!(exact("a\u{2028}b\u{2029}c\u{85}d\re"), "a<U+2028>b<U+2029>c<U+0085>d␍e");
+        assert_eq!(exact_row("a\nb"), "a␊b");
     }
 
     /// TUI-020, TUI-024, TUI-025, TUI-026

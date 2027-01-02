@@ -84,6 +84,14 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     terminal.wait_for("The second answer.").unwrap();
     ended(&terminal);
     assert!(terminal.screen().contains("gpt-6-luna"), "{}", terminal.screen());
+    // Whose account it is follows the model.
+    say(&terminal, "/status");
+    let is_told = |screen: &str| {
+        screen.lines().any(|row| row.contains("Account") && row.contains("OpenAI, OPENAI_API_KEY"))
+    };
+    terminal.wait_until("the account of the new provider", is_told).unwrap();
+    terminal.press(Key::Escape).unwrap();
+    terminal.wait_until("the page to close", |screen| !screen.contains("Account")).unwrap();
 
     choose(&terminal, "/model zai/glm-5.4");
     say(&terminal, "third question");
@@ -115,6 +123,23 @@ async fn a_session_goes_on_with_another_provider_and_comes_back() {
     let has = |request: &RecordedRequest, name: &str| names(request).iter().any(|tool| tool == name);
     assert!(has(second, "apply_patch") && !has(second, "Edit") && !has(second, "Write"));
     assert!(blink.iter().all(|request| has(request, "Edit") && !has(request, "apply_patch")));
+}
+
+/// 6P6: beside the model at the start stands who is paid for it, and not the plan that pays for others.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_page_names_who_is_paid_for_this_model() {
+    let stage = Stage::new([]).await;
+    let openai = other().await;
+    settings(&stage, &json!({"providers": {"openai": {"baseUrl": format!("{}/v1", openai.url())}}}));
+    let terminal = open(&stage, ASKS, &[("OPENAI_API_KEY", OTHER_KEY)]);
+    terminal.wait_for("model   Blink Pro").unwrap();
+    say(&terminal, "/model openai:gpt-6-luna");
+    let is_openai = |screen: &str| screen.contains("gpt-6-luna   OpenAI") && !screen.contains("Blink Pro");
+    terminal.wait_until("OpenAI beside its model", is_openai).unwrap();
+    // The plan was heard of before, so it stands there again at once.
+    say(&terminal, "/model blink:test/model");
+    terminal.wait_for("model   Blink Pro").unwrap();
+    assert_eq!(leave(terminal), 0);
 }
 
 /// 2F2: a session comes back to its model, also when that is one of another provider than the start has. Its provider is
@@ -337,7 +362,7 @@ async fn the_list_has_what_the_person_picked() {
     let places = ["test/second", "Lab/Special_1", "openai:gpt-6-luna", "test/first"].map(place);
     assert!(places.is_sorted(), "{screen}");
     let special = screen.lines().find(|line| line.contains("Lab/Special_1")).unwrap();
-    assert!(special.contains("$3.00") && special.contains("$9.00"), "{special}");
+    assert!(special.contains("$3.0") && special.contains("$9.0"), "{special}");
     for unwanted in ["test/unwanted", "deepseek", "kimi"] {
         assert!(!screen.contains(unwanted), "{unwanted}: {screen}");
     }

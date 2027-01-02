@@ -4,6 +4,92 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.9] - 2027-01-02
+
+**Please update: your rules hold in more places.**
+
+- **Your rules count for more commands** that reach the same file, command or host in another way.
+- **A folder you added stays the one you added,** also when a project later points its name somewhere else.
+- **Your company's spending limits hold:** the calls for a prompt and the money for a session.
+
+### Security
+
+- Your `deny` and `ask` rules hold for more commands that reach the same file, command or host in another way.
+- **A folder that you added stays the one that you added.** When a folder in `additionalDirectories`, `sandbox.writable`, `sandbox.readable` or `--add-dir` is a link in a project, or becomes one, and leads somewhere else than when you first used it, it stays closed, and one line says where it led before and where it leads now. To open the new place, name it itself. A link that no command can change is followed as before.
+- When a name from your settings for all projects, such as `"writable": ["build"]`, is a link in a project and leads out of it, it stays closed until you name the place itself, or name it for this project, as with `--add-dir build`.
+- `config/prod.env`, `staging.env` and other files that end in `.env` count as files with keys, as `.env` and `.env.prod` do: reading one is a question, and `/review` and `/diff` name it without its text. `example.env` and the like don't.
+- A command for `sh` is read as every `sh` reads it. What only Bash and Zsh have, such as `[[ … ]]` or `{a,b}`, is a question there.
+- One more command of the shell is a question when something that it gets could run.
+- Git that another command starts is a question when nobody knows in which repository it runs.
+- The company's `policy.spending.turnSteps` holds. It counts the calls of the main agent for a prompt. Those of its agents, of reviews and of summaries don't count yet.
+- Under the company's `policy.spending.sessionUsd` only the company's own prices count, as under its limits for a day and a month.
+- What a part of a line does in the background, such as changing the folder, doesn't count for the commands behind it.
+
+### Changed
+
+- `/doctor` says how far your `deny` rules for files reach when no sandbox holds commands, as on Windows: they hold for the agent's own tools and for what a command names. A program or a script can still open such a file by itself.
+
+### Fixed
+
+- `/undo` no longer takes back what you saved right after a command on a network disk whose clock is ahead. Now it stays, and `/undo` names it as maybe yours.
+
+## [0.1.8] - 2027-01-01
+
+**Please update: this version looks after your own work better.**
+
+- **`/undo` leaves what you saved yourself.** Before, it could take back what you saved while a command was starting, or right after it had ended.
+- **`/undo` also brings back what a command locked away.** Before, a closed folder stopped it, and nothing came back.
+- **The download is smaller,** 16.7 MB in place of 19.7 on Linux with an Intel processor, and a very long session takes less memory while it opens.
+
+### Added
+
+- `--debug` also writes down why the keychain of Windows or Linux failed: the kind of the error and, on Linux, the name of the answer of the bus. Never its text, which could hold a key. `--debug=keychain` writes only that.
+
+### Changed
+
+- The program for Linux on Intel is 16.7 MB to download, and was 19.7.
+- A very long session takes less memory while it opens.
+
+### Fixed
+
+- `/undo` no longer takes back what you saved while a command was starting, or right after it had ended. In a large project that counted as the command's work. Now it stays, and `/undo` names it as maybe yours.
+- `/undo` also brings back what a command put into a folder that it then closed (`chmod 000`). Before, it stopped with "Permission denied" and brought back nothing.
+
+## [0.1.7] - 2027-01-01
+
+**Please update: this version gets out of your way in full access, and holds your rules in more places.**
+
+- **`git push` gets out in full access,** also at the end of a line such as `npm test && git push`.
+- **`--plain` takes what you type from the keyboard only.** For words from a pipe use `blinkcode -p`.
+- **A model you pick while an answer ends counts at once.** Before, the screen showed the old one until your next prompt.
+
+### Security
+
+- Full access asks before more removals that take your whole home folder or project.
+- Your rules count for a command that `fd` starts, as they do for `find`, and for what other commands start.
+
+### Changed
+
+- When a command fails because of the sandbox, the model reads that, and how the same command runs outside. Before, a script with a `git push` in it only said "unable to create temporary object directory" or "Couldn't connect to server", and the model looked for the mistake in the wrong place. On Linux the system itself says whether a command wanted to reach another computer, so a log that only speaks of it isn't taken for one.
+- **If you use hooks on Windows:** they and the status line now run in the Bash of Git for Windows, as in Claude Code, and in PowerShell where Git isn't installed. Before, they ran in `cmd`, where a script such as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/guard.sh` failed. A line for `cmd` needs a small change: write `$HOME` for `%USERPROFILE%`, and paths with `/` or in quotes, or hand it to `cmd` with `cmd //c "…"`. Git's Bash can't start a `.cmd` file when its path and something you hand to it both have a space, so give it a path without one.
+- On Windows without Git, a hook before a call that fails in PowerShell refuses the call, as in Claude Code, because it is probably a guard written for Bash. `"onFailure": "continue"` lets it go on, and `"shell": "powershell"` says that a hook is meant for PowerShell.
+
+### Fixed
+
+- In full access `npm test && git push` reaches the server. Before, the push stayed in the sandbox and failed when something beside it ran code or changed a file. Now the whole line leaves as soon as one command in it has to. Your refusals and those of your company hold as before, and `rm -rf ~/photos; git push` still removes nothing there.
+- `--plain` takes what you type from the keyboard only. For words from a pipe use `blinkcode -p`.
+- A start is as fast as it was before 0.1.6.
+- Commits that are there stay as they are, also when you ask for a push. The line "Made with Blink Code" goes only into commits and pull requests that Blink Code writes itself.
+- A model or an effort that you choose while the last words of an answer arrive counts at once when the answer ends. Before, the screen showed the old one until your next prompt.
+- `/effort` and "default" count also when you choose them before the session has started, as on a slow computer. Before, nothing was changed and nothing was said.
+- A key typed on the first page never ends up in the prompt.
+- Characters that can't be seen are spelled out in questions and changes. Where a change turns the line ends of a file from CRLF into LF, or back, it says so.
+- On Windows `blinkcode -p` ends at once after its answer. Before, it sometimes never did.
+- On Windows, `"shell": "bash"` at a hook takes the Bash of Git, never that of WSL, and `"shell": "powershell"` takes PowerShell 7 where it is installed.
+- On Windows, `CLAUDE_CODE_GIT_BASH_PATH` names the Bash for the agent's commands, for hooks and for the status line, if yours isn't where Git puts it.
+- A hook for PowerShell can name its script with `${CLAUDE_PROJECT_DIR}`, and `/trust` shows that script and asks again when it changes.
+- A hook in PowerShell that ends with 2 stops the call, as one in Bash does.
+
 ## [0.1.6] - 2027-01-01
 
 **Please update: this version is about protection.** Your rules and the sandbox's settings mean what they do in Claude Code, and hold in more places. Some commands that ran before now ask, or stay in the sandbox: what changes is marked below.

@@ -25,13 +25,14 @@ use windows_sys::Win32::{
             ReadConsoleInputW, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
             SetConsoleOutputCP, WINDOW_BUFFER_SIZE_EVENT,
         },
-        Threading::WaitForSingleObject,
+        Threading::{GetCurrentProcess, TerminateProcess, WaitForSingleObject},
     },
 };
 
 use super::{
     inbox::{Inbox, Message},
     modes::{self, Kind},
+    writes::WRITES,
 };
 
 struct Before {
@@ -260,8 +261,8 @@ pub fn is_active() -> bool {
     ACTIVE.load(Ordering::SeqCst)
 }
 
-pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
-    while !bytes.is_empty() {
+pub fn write_all(bytes: &[u8]) -> io::Result<()> {
+    WRITES.all(bytes, |bytes| {
         let mut written = 0;
         let length = u32::try_from(bytes.len().min(32 * 1024)).unwrap_or(0);
         // SAFETY: the slice is live and at least `length` long.
@@ -274,9 +275,8 @@ pub fn write_all(mut bytes: &[u8]) -> io::Result<()> {
                 ptr::null_mut(),
             ))?;
         }
-        bytes = &bytes[written as usize..];
-    }
-    Ok(())
+        Ok(written as usize)
+    })
 }
 
 fn read() {
@@ -343,5 +343,13 @@ fn push_unit(unit: u16, half: &mut Option<u16>, text: &mut String) {
 /// End after a closed window.
 pub fn end_by(signal: i32) -> ! {
     restore();
-    std::process::exit(128 + signal)
+    end_now(128 + signal)
+}
+
+/// Ends here and now. The usual way first stops every other thread wherever it is, and then lets each library clean up.
+/// One stopped in the middle of asking for memory can leave the heap closed, and then the cleaning never ends.
+pub fn end_now(code: i32) -> ! {
+    // SAFETY: the handle stands for this process and needs no closing.
+    unsafe { TerminateProcess(GetCurrentProcess(), code.cast_unsigned()) };
+    std::process::exit(code)
 }

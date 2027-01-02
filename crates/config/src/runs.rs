@@ -13,6 +13,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use blinkcode_api::ScriptShell;
+
 use crate::{
     HookHandler, McpEntry,
     by_name::{ByName, Looks, MANAGERS, is_of_python},
@@ -183,32 +185,68 @@ impl Runs {
     }
 }
 
+/// How the shell of a line reads it. What a person looks at has to be what runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reads {
+    Posix,
+    PowerShell,
+    /// A `\` is part of a path there.
+    Cmd,
+}
+
+/// As the shell of the system does, which runs helpers and the scripts of `package.json`.
+impl Default for Reads {
+    fn default() -> Self {
+        if cfg!(windows) { Self::Cmd } else { Self::Posix }
+    }
+}
+
+impl Reads {
+    /// A line of a hook or of the status line. `asked` is the shell that stands beside it.
+    pub fn script(asked: Option<&str>) -> Self {
+        if ScriptShell::of(asked).is_powershell() { Self::PowerShell } else { Self::Posix }
+    }
+
+    /// What a program of this name reads.
+    fn by(shell: &str) -> Self {
+        match shell {
+            "cmd" => Self::Cmd,
+            "pwsh" | "powershell" => Self::PowerShell,
+            _ => Self::Posix,
+        }
+    }
+}
+
 /// A command as a hook, a server or the status line has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Line {
     pub text: String,
     /// With arguments no shell reads the text.
     pub args: Option<Vec<String>>,
-    pub powershell: bool,
+    pub reads: Reads,
     /// The folder a server asks to start in, from the root of the project.
     pub folder: Option<String>,
 }
 
 pub(crate) fn lines_of_hook(handler: &HookHandler) -> Vec<Line> {
     let text = handler.command.clone();
-    let powershell = handler.shell.as_deref() == Some("powershell");
-    text.map(|text| Line { text, args: handler.args.clone(), powershell, folder: None }).into_iter().collect()
+    let reads = Reads::script(handler.shell.as_deref());
+    text.map(|text| Line { text, args: handler.args.clone(), reads, folder: None }).into_iter().collect()
 }
 
 pub(crate) fn lines_of_server(entry: &McpEntry) -> Vec<Line> {
     let own = entry.command.clone().map(|text| Line {
         text,
         args: Some(entry.args.clone()),
-        powershell: false,
         folder: entry.cwd.clone(),
+        ..Line::default()
     });
     let helper = entry.headers_helper.clone().map(|text| Line { text, ..Line::default() });
     own.into_iter().chain(helper).chain(entry.env.values().map(|value| line_of_variable(value))).collect()
+}
+
+pub(crate) fn line_of_status(text: &str) -> Line {
+    Line { text: text.into(), reads: Reads::script(None), ..Line::default() }
 }
 
 /// `NODE_OPTIONS=--require ./x.js` and `BASH_ENV=./x.sh` run a file with every program.
@@ -237,7 +275,7 @@ pub(crate) fn find(
                     let words = words.map(|word| finder.expand(word, folder)).collect::<Vec<_>>();
                     finder.program(&words, folder, 0);
                 }
-                None => finder.shell(&line.text, folder, 0, line.powershell),
+                None => finder.shell(&line.text, folder, 0, line.reads),
             }
         }
     }
@@ -266,8 +304,8 @@ pub(crate) fn missing(
             std::iter::once(&line.text).chain(args).map(|word| finder.expand(word, folder)).collect()
         }
         None => {
-            let first = finder.commands(&line.text, folder, 0, line.powershell).into_iter().next()?;
-            finder.unwrapped(first, line.powershell)
+            let first = finder.commands(&line.text, folder, 0, line.reads).into_iter().next()?;
+            finder.unwrapped(first, line.reads)
         }
     };
     let program = plain_name(&words.first()?.text);
@@ -275,12 +313,27 @@ pub(crate) fn missing(
     let script = words.get(usize::from(is_given_one)).filter(|word| !word.open)?;
     let is_path = script.text.contains(['/', '\\'])
         || is_given_one && !script.text.starts_with('-') && Path::new(&script.text).extension().is_some();
+    // A folder of the Bash of Git itself.
+    if cfg!(windows) && script.text.starts_with('/') {
+        return None;
+    }
     let path = match (script.text.strip_prefix("~/"), home) {
         (Some(rest), Some(home)) => home.join(rest),
         _ => folder.join(&script.text),
     };
     let is_gone = || path.metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     (is_path && !script.text.starts_with('-') && is_gone()).then_some(path)
+}
+
+/// The Bash of Git writes `/c/work/x.sh` for `C:\work\x.sh`.
+fn of_windows(text: String) -> String {
+    let mut letters = text.chars();
+    match (letters.next(), letters.next(), letters.next()) {
+        (Some('/'), Some(drive), Some('/')) if drive.is_ascii_alphabetic() => {
+            format!("{drive}:/{}", letters.as_str())
+        }
+        _ => text,
+    }
 }
 
 /// `python` for `/usr/bin/python3.12`.
@@ -361,15 +414,15 @@ impl Finder<'_> {
     }
 
     /// Reads a line, or a whole script, as a shell would.
-    fn shell(&mut self, text: &str, folder: &Path, depth: usize, powershell: bool) {
+    fn shell(&mut self, text: &str, folder: &Path, depth: usize, reads: Reads) {
         if depth > DEEPEST {
             self.unclear("These scripts call each other too many times to check them all".into());
             return;
         }
         let mut folder = folder.to_owned();
         let outer = std::mem::replace(&mut self.source, text.to_owned());
-        for command in self.commands(text, &folder, depth, powershell) {
-            let words = self.unwrapped(command, powershell);
+        for command in self.commands(text, &folder, depth, reads) {
+            let words = self.unwrapped(command, reads);
             let Some(first) = words.first() else { continue };
             if matches!(first.text.as_str(), "cd" | "pushd" | "Set-Location") {
                 match words.iter().skip(1).find(|word| !word.text.starts_with('-')) {
@@ -384,7 +437,7 @@ impl Finder<'_> {
     }
 
     /// Splits text into commands and their words. What stands in `$(…)` is read on its own.
-    fn commands(&mut self, text: &str, folder: &Path, depth: usize, powershell: bool) -> Vec<Vec<Word>> {
+    fn commands(&mut self, text: &str, folder: &Path, depth: usize, reads: Reads) -> Vec<Vec<Word>> {
         let mut commands = vec![Vec::new()];
         let mut word: Option<Word> = None;
         let mut quote = None;
@@ -411,9 +464,7 @@ impl Finder<'_> {
                     quote = Some(letter);
                     word.get_or_insert_default();
                 }
-                (_, '\\')
-                    if !powershell && !cfg!(windows) || letter == '\\' && letters.get(at) == Some(&'\n') =>
-                {
+                (_, '\\') if reads == Reads::Posix || letter == '\\' && letters.get(at) == Some(&'\n') => {
                     if let Some(next) = letters.get(at).filter(|next| **next != '\n') {
                         word.get_or_insert_default().text.push(*next);
                     }
@@ -422,15 +473,16 @@ impl Finder<'_> {
                 (_, '$') if letters.get(at) == Some(&'(') => {
                     let inner = until_closing(&letters, at + 1);
                     at = (at + 2 + inner.chars().count()).min(letters.len());
-                    self.inner(&inner, folder, depth, word.get_or_insert_default(), powershell);
+                    self.inner(&inner, folder, depth, word.get_or_insert_default(), reads);
                 }
-                (_, '`') if !powershell => {
+                // Not in `cmd`, where it is only a sign. One file too many is better than one too few.
+                (_, '`') if reads != Reads::PowerShell => {
                     let inner: String = letters[at..].iter().take_while(|letter| **letter != '`').collect();
                     at = (at + 1 + inner.chars().count()).min(letters.len());
-                    self.inner(&inner, folder, depth, word.get_or_insert_default(), powershell);
+                    self.inner(&inner, folder, depth, word.get_or_insert_default(), reads);
                 }
                 (_, '$') => {
-                    let (name, length) = variable(&letters[at..]);
+                    let (name, length) = variable(&letters[at..], reads);
                     at += length;
                     let value = self.variable(&name, folder);
                     let word = word.get_or_insert_default();
@@ -485,6 +537,11 @@ impl Finder<'_> {
         end_word(&mut word, &mut commands, &mut skip_next, &mut input_next);
         self.assign(&mut commands, &None);
         commands.retain(|command| !command.is_empty());
+        if cfg!(windows) && reads == Reads::Posix {
+            for word in commands.iter_mut().flatten() {
+                word.text = of_windows(std::mem::take(&mut word.text));
+            }
+        }
         commands
     }
 
@@ -503,7 +560,7 @@ impl Finder<'_> {
     }
 
     /// `$(…)`: what can be worked out is put in its place, and what it runs counts too.
-    fn inner(&mut self, inner: &str, folder: &Path, depth: usize, word: &mut Word, powershell: bool) {
+    fn inner(&mut self, inner: &str, folder: &Path, depth: usize, word: &mut Word, reads: Reads) {
         let trimmed = inner.trim();
         let (start, wants_folder) = match trimmed
             .strip_suffix("pwd")
@@ -513,7 +570,7 @@ impl Finder<'_> {
             None => (trimmed, false),
         };
         let commands =
-            if depth < DEEPEST { self.commands(start, folder, depth + 1, powershell) } else { Vec::new() };
+            if depth < DEEPEST { self.commands(start, folder, depth + 1, reads) } else { Vec::new() };
         let text = |word: &Word| (!word.open).then(|| word.text.clone());
         let last =
             |words: &Vec<Word>| words.iter().skip(1).rfind(|word| !word.text.starts_with('-')).and_then(text);
@@ -540,7 +597,7 @@ impl Finder<'_> {
             Some(value) => word.text.push_str(&value),
             None => {
                 word.open = true;
-                self.shell(inner, folder, depth + 1, powershell);
+                self.shell(inner, folder, depth + 1, reads);
             }
         }
     }
@@ -581,7 +638,7 @@ impl Finder<'_> {
     }
 
     /// Takes away `if`, `A=b`, `env`, `timeout 5` and the like, down to the program.
-    fn unwrapped(&mut self, mut words: Vec<Word>, powershell: bool) -> Vec<Word> {
+    fn unwrapped(&mut self, mut words: Vec<Word>, reads: Reads) -> Vec<Word> {
         loop {
             let Some(first) = words.first() else { return words };
             let text = first.text.as_str();
@@ -600,7 +657,10 @@ impl Finder<'_> {
                     | "done"
                     | "esac"
             );
-            if keyword || powershell && text == "&" || !first.open && assignment(text).is_some() {
+            if keyword
+                || reads == Reads::PowerShell && text == "&"
+                || !first.open && assignment(text).is_some()
+            {
                 words.remove(0);
             } else if WRAPPERS.contains(&text) {
                 words.remove(0);
@@ -704,7 +764,8 @@ impl Finder<'_> {
     fn shell_program(&mut self, name: &str, args: &[Word], folder: &Path, depth: usize) {
         let powershell = matches!(name, "pwsh" | "powershell");
         let inline = |arg: &Word| match name {
-            "cmd" => arg.text.eq_ignore_ascii_case("/c") || arg.text.eq_ignore_ascii_case("/k"),
+            // `cmd //c` in the Bash of Git, which takes `/c` for a path.
+            "cmd" => ["/c", "/k", "//c", "//k"].iter().any(|flag| arg.text.eq_ignore_ascii_case(flag)),
             "eval" => true,
             _ if powershell => arg.text.to_ascii_lowercase().starts_with("-c"),
             // Also as part of `-lc`.
@@ -721,7 +782,7 @@ impl Finder<'_> {
             } else {
                 text.take(1).collect()
             };
-            self.shell(&text, folder, depth + 1, powershell || name == "cmd");
+            self.shell(&text, folder, depth + 1, Reads::by(name));
             return;
         }
         let option = |arg: &&Word| !arg.text.starts_with('-') && !arg.text.starts_with('+');
@@ -918,7 +979,7 @@ impl Finder<'_> {
                 continue;
             }
             if text.contains(char::is_whitespace) {
-                self.shell(text, folder, depth + 1, false);
+                self.shell(text, folder, depth + 1, Reads::default());
                 continue;
             }
             // The rest of a list, as far as nothing else stands between.
@@ -1093,7 +1154,7 @@ impl Finder<'_> {
         for key in [format!("pre{}", script.text), script.text.clone(), format!("post{}", script.text)] {
             if let Some(line) = scripts.get(&key).and_then(|line| line.as_str()) {
                 found = true;
-                self.shell(line, &place, depth + 1, false);
+                self.shell(line, &place, depth + 1, Reads::default());
                 let program = line.split_whitespace().next().unwrap_or_default();
                 if place.join("node_modules/.bin").join(program).exists() {
                     self.unclear(format!("`{}` comes from the project's packages", clean(program)));
@@ -1254,7 +1315,7 @@ impl Finder<'_> {
             };
             let outer = self.script.replace(path.to_owned());
             let names = std::mem::take(&mut self.names);
-            self.shell(&text, folder, depth + 1, false);
+            self.shell(&text, folder, depth + 1, Reads::Posix);
             self.names = names;
             self.script = outer;
             return;
@@ -1384,7 +1445,20 @@ fn assignment(word: &str) -> Option<(&str, &str)> {
 }
 
 /// Reads the name behind a `$` and how many letters it took.
-fn variable(letters: &[char]) -> (String, usize) {
+fn variable(letters: &[char], reads: Reads) -> (String, usize) {
+    // `$env:NAME` and `${env:NAME}` in PowerShell, where `$NAME` is another thing.
+    let is_braced = letters.first() == Some(&'{');
+    let start: String = letters.iter().skip(usize::from(is_braced)).take(4).collect();
+    if reads == Reads::PowerShell && start.eq_ignore_ascii_case("env:") {
+        let (name, length) = if is_braced {
+            let (name, length) = variable(letters, Reads::Posix);
+            (name.chars().skip(4).collect(), length)
+        } else {
+            let (name, length) = variable(&letters[4..], Reads::Posix);
+            (name, length + 4)
+        };
+        return (name, length);
+    }
     if letters.first() == Some(&'{') {
         let name: String = letters[1..].iter().take_while(|letter| **letter != '}').collect();
         let length = (name.chars().count() + 2).min(letters.len());
@@ -1455,6 +1529,61 @@ mod tests {
             path.strip_prefix(&folder.project.root).unwrap().to_string_lossy().replace('\\', "/")
         };
         (runs.files.iter().map(name).collect(), runs.unclear.len())
+    }
+
+    /// A yes is for the script that runs, so each line is read as its own shell reads it, on every computer.
+    #[test]
+    fn a_line_is_read_as_its_shell_reads_it() {
+        let folder = project(&[("a b.sh", "echo"), ("check.ps1", "exit 2"), ("x.sh", "echo")]);
+        let root = &folder.project.root;
+        for (reads, line, file) in [
+            (Reads::Posix, r"sh a\ b.sh", "a b.sh"),
+            (Reads::Posix, r#"sh "$CLAUDE_PROJECT_DIR"/a\ b.sh"#, "a b.sh"),
+            (Reads::PowerShell, r#"& "$env:CLAUDE_PROJECT_DIR/check.ps1""#, "check.ps1"),
+            (Reads::PowerShell, r#"& "${env:CLAUDE_PROJECT_DIR}/check.ps1""#, "check.ps1"),
+            (Reads::PowerShell, r#"& "${CLAUDE_PROJECT_DIR}/check.ps1""#, "check.ps1"),
+            (Reads::Posix, r#"powershell -Command "& \"$CLAUDE_PROJECT_DIR/check.ps1\"""#, "check.ps1"),
+            (Reads::Posix, r#"cmd //c "x.sh""#, "x.sh"),
+            (Reads::PowerShell, r#"bash -c 'sh ./x.sh'"#, "x.sh"),
+        ] {
+            let line = Line { text: line.into(), reads, ..Line::default() };
+            let runs =
+                find(std::slice::from_ref(&line), &folder.project, None, None, std::slice::from_ref(root));
+            let files: Vec<_> = runs.files.iter().map(|file| file.strip_prefix(root).unwrap()).collect();
+            assert_eq!(files, [Path::new(file)], "{line:?}: {:?}", runs.unclear);
+        }
+    }
+
+    /// In PowerShell and `cmd` a path has its own sign, which in `sh` takes the meaning from the next letter.
+    #[test]
+    #[cfg(windows)]
+    fn a_path_of_windows_is_read_where_it_is_one() {
+        let folder = project(&[("hooks/check.ps1", "exit 2")]);
+        let root = &folder.project.root;
+        for (reads, line, is_there) in [
+            (Reads::PowerShell, r#"& "$env:CLAUDE_PROJECT_DIR\hooks\check.ps1""#, true),
+            (Reads::PowerShell, r"hooks\check.ps1", true),
+            (Reads::Cmd, r"hooks\check.ps1", true),
+            (Reads::Posix, r"hooks\check.ps1", false),
+        ] {
+            let line = Line { text: line.into(), reads, ..Line::default() };
+            let runs =
+                find(std::slice::from_ref(&line), &folder.project, None, None, std::slice::from_ref(root));
+            assert_eq!(runs.files.len(), usize::from(is_there), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_drive_as_the_bash_of_git_writes_it() {
+        for (text, path) in [
+            ("/c/work/x.sh", "c:/work/x.sh"),
+            ("/usr/bin/x", "/usr/bin/x"),
+            ("/c", "/c"),
+            ("//c", "//c"),
+            ("", ""),
+        ] {
+            assert_eq!(of_windows(text.into()), path);
+        }
     }
 
     /// Said only when it is sure, because it is read as a mistake of the person.

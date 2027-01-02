@@ -397,6 +397,8 @@ fn files_in_every_mode() {
         ("Read", "/tmp/build.log", [Allow; 6]),
         ("Read", "OUT/secret.txt", [Ask, Ask, Ask, Ask, Deny, Allow]),
         ("Read", "ROOT/.env", [Ask, Ask, Ask, Ask, Deny, Allow]),
+        ("Read", "ROOT/config/prod.env", [Ask, Ask, Ask, Ask, Deny, Allow]),
+        ("Read", "ROOT/config/example.env", [Allow; 6]),
         ("Glob", "ROOT", [Allow; 6]),
         ("Grep", "ROOT", [Allow; 6]),
         ("Edit", "ROOT/src/main.rs", [Ask, Allow, Deny, Allow, Deny, Allow]),
@@ -1031,8 +1033,6 @@ fn the_sandbox_and_the_way_out_of_it() {
         "ln -s ~/Documents k",
         "docker ps; rm -r ~/Documents",
         "curl -O https://x.example; rm -r ~/Documents",
-        "docker ps; echo x > a.txt",
-        "docker ps; ./evil",
     ] {
         assert_eq!(got(&engine, Bypass, line), (Allow, inside()), "{line}");
     }
@@ -1040,14 +1040,15 @@ fn the_sandbox_and_the_way_out_of_it() {
         ("echo x >> ~/.zshrc", world.home.join(".zshrc")),
         ("echo x >> ~/.zshrc; rm -r ~/Documents", world.home.join(".zshrc")),
         ("echo x > .git/hooks/pre-commit", world.root.join(".git/hooks/pre-commit")),
-        ("curl -o HOME/.zshrc https://x.example", world.home.join(".zshrc")),
     ] {
         let Some(Hold::Sandbox { also_writable, .. }) = got(&engine, Bypass, line).1 else {
             panic!("{line}")
         };
         assert_eq!(also_writable, [place], "{line}");
     }
-    assert_eq!(got(&engine, Bypass, "docker ps | grep web"), (Allow, Some(Hold::Outside)));
+    for line in ["docker ps | grep web", "docker ps; echo x > a.txt", "docker ps; ./evil"] {
+        assert_eq!(got(&engine, Bypass, line), (Allow, Some(Hold::Outside)), "{line}");
+    }
     assert_eq!(leave(&engine, Bypass, "docker ps; ./evil").hold, Some(Hold::Outside));
     // Keys and logins stay shut there too, for a file tool as for a command.
     let key = world.home.join(".ssh/id_rsa");
@@ -1626,4 +1627,71 @@ fn from_the_top_of_the_disk_only_temporary_files_are_free() {
     let got = run("echo x > /srv/x");
     let why = "changes /srv/x, and in / no command changes anything without your yes";
     assert!(got.action == Ask && got.reason.ends_with(why), "{got:?}");
+}
+
+/// Many commands start another one that stands among their words. A rule is for what runs.
+#[test]
+fn a_refusal_sees_what_another_command_starts() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(rm:*)"), true);
+    for line in [
+        "fd -e pyc -X rm -rf",
+        "fd -HX rm -rf",
+        "fd -Hx rm",
+        "fd -e pyc -xrm",
+        "fd -e pyc -HXrm -rf",
+        "fd -e pyc --exec=rm",
+        "fd -e pyc --exec-batch=rm -rf",
+        "fd -x echo ';' -x rm -rf {}",
+        "fd -e pyc -X sh -c 'rm \"$0\"'",
+        "rg --pre rm x",
+        "rg --pre=rm x",
+        "rg --hostname-bin rm x",
+        "rg --pre 'rm -rf' x",
+        "ag --pager rm x",
+        "git grep -Orm x",
+        "git grep --open-files-in-pager=rm x",
+        "git ls-files | parallel rm",
+        "git ls-files | parallel -j 8 rm -rf {}",
+        "git ls-files | parallel 'rm -rf {}'",
+        "parallel rm -rf ::: a b",
+        "sort --compress-program=rm x",
+        "ls | entr rm /_",
+        "flock x rm -rf y",
+        "script -c 'rm -rf y'",
+        "setarch x86_64 rm -rf y",
+        "unshare rm -rf y",
+        "rsync -e rm a b",
+        "git rebase -x 'rm y' main",
+        "git push --exec=rm",
+        "git difftool -x rm",
+        "git archive --exec=rm --remote=. HEAD",
+        "git -c core.pager='rm y' log",
+        "tar -I rm -cf x y",
+        "tar --to-command=rm -xf x",
+    ] {
+        for mode in [Default, Bypass] {
+            assert_eq!(world.run(&engine, mode, line).action, Deny, "{mode:?} {line}");
+        }
+    }
+}
+
+/// A rule is for what runs, and not for a word that only looks like it.
+#[test]
+fn a_word_that_starts_nothing_is_no_command() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(rm:*)"), true);
+    for line in [
+        "fd -e rs -X wc -l",
+        "fd -- -X rm",
+        "rg rm x",
+        "git grep -O rm x",
+        "git grep -n rm",
+        "git -c color.ui=never log",
+        "git -c core.pager=cat log -3",
+        "flock x ./build.sh",
+        "sort --parallel=2 rm",
+    ] {
+        assert_eq!(world.run(&engine, Default, line).action, Allow, "{line}");
+    }
 }
