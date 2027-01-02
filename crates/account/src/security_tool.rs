@@ -5,13 +5,12 @@
 //! update a window would ask for the password. `security` stays the same over all our versions.
 
 use std::{
-    io::{Read, Write},
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    process::{Command, Output},
+    time::Duration,
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
-use blinkcode_api::Start as _;
+use blinkcode_api::output_within;
 
 const TOOL: &str = "/usr/bin/security";
 /// As the person sees it in the program Keychain Access.
@@ -75,37 +74,11 @@ impl Ended {
 }
 
 fn run(arguments: &[&str], input: &str) -> Result<Ended, String> {
-    let words = |error: std::io::Error| error.to_string();
-    let mut child = Command::new(TOOL)
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .start()
-        .map_err(words)?;
-    if let Some(mut pipe) = child.stdin.take() {
-        // What it answers and says fits into the pipes, so nobody waits for the other.
-        pipe.write_all(input.as_bytes()).map_err(words)?;
-    }
-    let code = wait(&mut child)?;
-    let (mut out, mut err) = (String::new(), String::new());
-    child.stdout.take().map(|mut pipe| pipe.read_to_string(&mut out)).transpose().map_err(words)?;
-    child.stderr.take().map(|mut pipe| pipe.read_to_string(&mut err)).transpose().map_err(words)?;
-    Ok(Ended { code, out, err })
-}
-
-fn wait(child: &mut Child) -> Result<Option<i32>, String> {
-    let since = Instant::now();
-    loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            return Ok(status.code());
-        }
-        if since.elapsed() > PATIENCE {
-            // Gone already, or it can't be ended: either way nobody waits for it any longer.
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("no response".into());
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut command = Command::new(TOOL);
+    command.args(arguments);
+    let done =
+        output_within(&mut command, Some(input.into()), PATIENCE).map_err(|error| error.to_string())?;
+    let Output { status, stdout, stderr } = done.ok_or("no response")?;
+    let text = |bytes| String::from_utf8(bytes).map_err(|error| error.utf8_error().to_string());
+    Ok(Ended { code: status.code(), out: text(stdout)?, err: text(stderr)? })
 }

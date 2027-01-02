@@ -87,11 +87,7 @@ async fn ask(place: &Path) -> Answer {
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = match timeout(PATIENCE, async {
-        blinkcode_api::Start::start(&mut command)?.wait_with_output().await
-    })
-    .await
-    {
+    let output = match timeout(PATIENCE, blinkcode_api::output(&mut command)).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) if error.kind() == ErrorKind::NotFound => return Answer::NoGh,
         _ => return Answer::Unknown,

@@ -358,6 +358,7 @@ dependencies = [
  "blinkcode-protocol",
  "futures-core",
  "libc",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -3,11 +3,13 @@ allow-unwrap-in-tests = true
 # start what they like.
 disallowed-methods = [
     { path = "std::process::Command::spawn", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
-    { path = "std::process::Command::output", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "std::process::Command::output", reason = "`blinkcode_api::output_within` doesn't wait for what it leaves behind" },
     { path = "std::process::Command::status", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "std::process::Child::wait_with_output", reason = "`blinkcode_api::output_within` doesn't wait for what it leaves behind" },
     { path = "tokio::process::Command::spawn", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
-    { path = "tokio::process::Command::output", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "tokio::process::Command::output", reason = "`blinkcode_api::output` doesn't wait for what it leaves behind" },
     { path = "tokio::process::Command::status", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "tokio::process::Child::wait_with_output", reason = "`blinkcode_api::output_of` doesn't wait for what it leaves behind" },
     { path = "process_wrap::tokio::CommandWrap::spawn", reason = "`blinkcode_api::keeps_to_itself` comes first" },
 ]
 allow-print-in-tests = true

@@ -89,11 +89,7 @@ impl NewProgram {
             let mut command = tokio::process::Command::new(&self.path);
             command.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
             command.kill_on_drop(true);
-            match tokio::time::timeout(Duration::from_secs(30), async {
-                blinkcode_api::Start::start(&mut command)?.wait_with_output().await
-            })
-            .await
-            {
+            match tokio::time::timeout(Duration::from_secs(30), blinkcode_api::output(&mut command)).await {
                 Ok(Ok(output)) => break output,
                 // Another thread started a program while we wrote this one, and holds it for a moment.
                 Ok(Err(error)) if error.kind() == io::ErrorKind::ExecutableFileBusy && tries < 50 => {

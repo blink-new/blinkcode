@@ -7,11 +7,11 @@ use std::{
     time::Duration,
 };
 
-use blinkcode_api::Start as _;
+use blinkcode_api::{Start as _, output_of};
 use blinkcode_config::{Cleared, HeldBack};
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
-use tokio::{io::AsyncReadExt, process::Command, time::Instant};
+use tokio::{process::Command, time::Instant};
 use url::Url;
 
 use crate::{
@@ -27,7 +27,7 @@ const READ_PATIENCE: Duration = Duration::from_secs(2);
 const WRITE_PATIENCE: Duration = Duration::from_secs(60);
 const COMMAND_PATIENCE: Duration = Duration::from_secs(30);
 const COMMAND_KEY_LIFE: Duration = Duration::from_secs(300);
-const LONGEST_KEY: u64 = 64 * 1024;
+const LONGEST_KEY: usize = 64 * 1024;
 
 /// Where the key of a provider other than Blink comes from, as written in the person's settings.
 /// Never take it from a project that isn't trusted: `Command` runs a program.
@@ -399,18 +399,16 @@ async fn print_key(run: &str) -> Result<Secret, String> {
         command.env_remove(name);
     }
     let work = async {
-        let mut child = command.start().map_err(|error| error.to_string())?;
-        let mut bytes = Vec::new();
-        if let Some(out) = child.stdout.take() {
-            out.take(LONGEST_KEY).read_to_end(&mut bytes).await.map_err(|error| error.to_string())?;
-        }
-        let status = child.wait().await.map_err(|error| error.to_string())?;
-        if !status.success() {
-            return Err(status
+        let child = command.start().map_err(|error| error.to_string())?;
+        // What it leaves running on purpose, such as an agent that holds the sign-in, keeps nobody waiting.
+        let printed = output_of(child, LONGEST_KEY).await.map_err(|error| error.to_string())?;
+        if !printed.status.success() {
+            return Err(printed
+                .status
                 .code()
                 .map_or("it was stopped".into(), |code| format!("it ended with code {code}")));
         }
-        let text = String::from_utf8(bytes).map_err(|_| "the output isn't text".to_owned())?;
+        let text = String::from_utf8(printed.stdout).map_err(|_| "the output isn't text".to_owned())?;
         match text.trim() {
             "" => Err("no output".into()),
             key if key.contains(|c: char| c.is_whitespace() || c.is_control()) => {

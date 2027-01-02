@@ -571,11 +571,7 @@ async fn output(program: &str, command: std::process::Command) -> Result<String,
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = match tokio::time::timeout(PATIENCE, async {
-        blinkcode_api::Start::start(&mut command)?.wait_with_output().await
-    })
-    .await
-    {
+    let output = match tokio::time::timeout(PATIENCE, blinkcode_api::output(&mut command)).await {
         Ok(Ok(output)) => output,
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!("Missing program: {program}. Install it and try again."));

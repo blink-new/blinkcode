@@ -7,7 +7,7 @@ use std::{
 };
 
 use blinkcode_account::SECRET_VARIABLES;
-use blinkcode_api::{Start as _, shell_line};
+use blinkcode_api::{Start as _, output_of, shell_line};
 use blinkcode_config::{Config, Program, Refusal, Start};
 use blinkcode_models::Prints;
 use tokio::process::Command;
@@ -74,7 +74,7 @@ async fn printed(mut command: Command) -> Result<String, String> {
     command.process_group(0);
     let child = command.start().map_err(|error| error.to_string())?;
     let mut all = Group(child.id());
-    let output = child.wait_with_output().await.map_err(|error| error.to_string())?;
+    let output = output_of(child, usize::MAX).await.map_err(|error| error.to_string())?;
     // What it leaves running on purpose, such as an agent that holds the sign-in, stays.
     all.0 = None;
     if !output.status.success() {

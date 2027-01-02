@@ -22,5 +22,5 @@ pub use homes::holds_a_home;
 pub use model::{ModelClient, ModelError, ModelStream, Price, Purse, WaitsFor};
 pub use session::{AgentRequest, Isolation, SessionHost};
 pub use shell::{NO_BASH, ScriptShell, git_bash, only_from_path, shell_line, whole};
-pub use start::{Start, keeps_to_itself};
+pub use start::{Start, keeps_to_itself, output, output_of, output_within};
 pub use tool::{GoesOn, Tool, ToolContext, ToolError, ToolOutput};

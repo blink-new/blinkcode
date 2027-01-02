@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use blinkcode_api::{ModelClient, ModelError, ModelStream, Price, WaitsFor};
+use blinkcode_api::{ModelClient, ModelError, ModelStream, Price, WaitsFor, output};
 use blinkcode_net::{
     Net, NetError, Sent,
     reqwest::{
@@ -770,12 +770,10 @@ impl Client {
         for name in OUR_KEYS {
             run.env_remove(name);
         }
-        let output = tokio::time::timeout(Duration::from_secs(30), async {
-            blinkcode_api::Start::start(&mut run)?.wait_with_output().await
-        })
-        .await
-        .map_err(|_| too_long)?
-        .map_err(|error| error.to_string())?;
+        let output = tokio::time::timeout(Duration::from_secs(30), output(&mut run))
+            .await
+            .map_err(|_| too_long)?
+            .map_err(|error| error.to_string())?;
         if !output.status.success() {
             return Err(format!("the command exited with {}", output.status));
         }
