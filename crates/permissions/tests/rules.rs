@@ -1627,6 +1627,53 @@ fn from_the_top_of_the_disk_only_temporary_files_are_free() {
     assert!(got.action == Ask && got.reason.ends_with(why), "{got:?}");
 }
 
+/// Many commands start another one that stands among their words. A rule is for what runs.
+#[test]
+fn a_refusal_sees_what_another_command_starts() {
+    let world = World::new();
+    let engine = world.engine(RuleSet::new().with(Behavior::Deny, "Bash(rm:*)"), true);
+    for line in [
+        "fd -e pyc -X rm -rf",
+        "fd -HX rm -rf",
+        "fd -Hx rm",
+        "fd -e pyc -xrm",
+        "fd -e pyc -HXrm -rf",
+        "fd -e pyc --exec=rm",
+        "fd -e pyc --exec-batch=rm -rf",
+        "fd -x echo ';' -x rm -rf {}",
+        "fd -e pyc -X sh -c 'rm \"$0\"'",
+        "rg --pre rm x",
+        "rg --pre=rm x",
+        "rg --hostname-bin rm x",
+        "rg --pre 'rm -rf' x",
+        "ag --pager rm x",
+        "git grep -Orm x",
+        "git grep --open-files-in-pager=rm x",
+        "git ls-files | parallel rm",
+        "git ls-files | parallel -j 8 rm -rf {}",
+        "git ls-files | parallel 'rm -rf {}'",
+        "parallel rm -rf ::: a b",
+        "sort --compress-program=rm x",
+        "ls | entr rm /_",
+        "flock x rm -rf y",
+        "script -c 'rm -rf y'",
+        "setarch x86_64 rm -rf y",
+        "unshare rm -rf y",
+        "rsync -e rm a b",
+        "git rebase -x 'rm y' main",
+        "git push --exec=rm",
+        "git difftool -x rm",
+        "git archive --exec=rm --remote=. HEAD",
+        "git -c core.pager='rm y' log",
+        "tar -I rm -cf x y",
+        "tar --to-command=rm -xf x",
+    ] {
+        for mode in [Default, Bypass] {
+            assert_eq!(world.run(&engine, mode, line).action, Deny, "{mode:?} {line}");
+        }
+    }
+}
+
 /// A rule is for what runs, and not for a word that only looks like it.
 #[test]
 fn a_word_that_starts_nothing_is_no_command() {

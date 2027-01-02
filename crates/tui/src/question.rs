@@ -1188,6 +1188,79 @@ mod tests {
         }
     }
 
+    /// In everything that somebody says yes to: a command, a new file, an edit, what a tool of a server gets, a path, a
+    /// folder and a name. Each character stands between two letters that never stand side by side. These are all up to
+    /// U+3100, and of the others those that are spelled out.
+    #[test]
+    fn no_character_is_lost_in_a_question() {
+        let asks = |access: Access, arguments: Value| {
+            let mut question = run("r", "");
+            (question.access, question.call.arguments) = (access, arguments.to_string());
+            let mut rows = vec![question.title("", 1_000_000, 0)];
+            question.places("", 1_000_000, &mut rows);
+            question.subject(1_000_000, &mut rows);
+            question.facts(1_000_000, &mut rows);
+            rows.into_iter().map(|row| row.text).collect::<Vec<_>>()
+        };
+        // A path has no NUL, and its parts end at a slash.
+        let is_asked = |letter: &char| {
+            !matches!(letter, '/' | 'x' | 'y')
+                && (*letter < '\u{3100}' || text::exact(&letter.to_string()) != letter.to_string())
+        };
+        let all: Vec<char> = ('\u{1}'..=char::MAX).filter(is_asked).collect();
+        for some in all.chunks(4_000) {
+            let text: String = some.iter().map(|letter| format!("x{letter}y ")).collect();
+            let own = |letter: &&char| !matches!(**letter, '\n');
+            let lines: String = some.iter().filter(own).map(|letter| format!("x{letter}y ")).collect();
+            let run_in = |command: &str, folder: &str| Access::Execute {
+                command: command.into(),
+                cwd: folder.into(),
+                unconfined_reason: None,
+            };
+            let write = || Access::Write { paths: vec!["a.js".into()] };
+            let server = Access::Mcp(serde_json::from_value(json!({"server": text, "tool": text})).unwrap());
+            let places = [
+                ("a command", asks(run_in(&lines, "/work"), json!({}))),
+                ("a folder", asks(run_in("make", &text), json!({}))),
+                ("a new file", asks(write(), json!({"file_path": "a.js", "content": lines}))),
+                (
+                    "an edit",
+                    asks(write(), json!({"file_path": "a.js", "old_string": "a", "new_string": lines})),
+                ),
+                ("a path", asks(Access::Read { paths: vec![text.as_str().into()] }, json!({}))),
+                ("paths", asks(Access::Write { paths: vec!["a".into(), text.as_str().into()] }, json!({}))),
+                ("a tool", asks(server, json!({"some": text}))),
+            ];
+            for (place, rows) in places {
+                // A tab takes its cells like a space.
+                let odd = |letter: char| letter.is_control() && letter != '\t';
+                let is_cut = |row: &String| row.contains("xy") || row.contains(odd);
+                let cut = rows.iter().find(|row| is_cut(row));
+                let from = some[0] as u32;
+                assert!(cut.is_none(), "{place}, from {from:04X}: {:?}", cut.map(|row| near(row)));
+                let count = rows.iter().map(|row| row.matches('x').count()).max().unwrap_or_default();
+                assert!(count >= some.len() - 1, "{place}, from {from:04X}: {count} in the fullest row");
+            }
+        }
+    }
+
+    /// Where a row has lost something.
+    fn near(row: &str) -> String {
+        let at = row
+            .find("xy")
+            .or_else(|| row.find(|letter: char| letter.is_control() && letter != '\t'))
+            .unwrap_or_default();
+        row[..at]
+            .chars()
+            .rev()
+            .take(20)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .chain(row[at..].chars().take(20))
+            .collect()
+    }
+
     /// Its words stand in quotes and in one row, whatever is in them, and never in the place of the command.
     #[test]
     fn what_the_agent_says_a_command_is_for() {

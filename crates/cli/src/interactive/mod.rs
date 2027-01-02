@@ -929,7 +929,7 @@ impl Current {
         // An earlier conversation ends with what was said last, and not with what the start has to say.
         started.live.news().into_iter().for_each(|text| inbox.send(notice(text)));
         started.unread.take().into_iter().for_each(|unread| inbox.unread(unread));
-        before.into_iter().for_each(|event| inbox.send(event));
+        inbox.earlier(before);
         let held = std::mem::take(&mut started.held);
         let root = started.config.project().root.clone();
         let desk = started.servers.take().map(|servers| Desk::open(servers, root, inbox.clone()));

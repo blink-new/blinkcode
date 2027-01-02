@@ -474,6 +474,40 @@ async fn the_sign_in_stays_on_the_page() {
     assert_eq!(leave(terminal), 0);
 }
 
+/// Somebody types a key, and the sign-in in the browser is through before they are at its end. The rest goes into no
+/// prompt and no file.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rest_of_a_key_goes_nowhere_when_the_browser_was_faster() {
+    let stage = Stage::new([]).await;
+    take_all(&stage);
+    let terminal = open(&stage, &[], &[NOBODY, NO_LOCAL, ("BROWSER", "true")]);
+    terminal.wait_for("Sign in with Blink").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_for("Waiting for you to sign in in the browser").unwrap();
+    let screen: String = terminal.screen().split_whitespace().collect();
+    let value = |name: &str| {
+        let start = screen.find(&format!("{name}=")).unwrap() + name.len() + 1;
+        let end = |letter: char| !(letter.is_ascii_alphanumeric() || "-_".contains(letter));
+        screen[start..].split(end).next().unwrap().to_owned()
+    };
+    let (port, state) = (value("port"), value("state"));
+    terminal.type_text("blnk_ak_0123").unwrap();
+    terminal.wait_for("12 characters").unwrap();
+    let back = format!("GET /callback?code=c0de&state={state} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+    let mut browser = std::net::TcpStream::connect(format!("127.0.0.1:{port}")).unwrap();
+    std::io::Write::write_all(&mut browser, back.as_bytes()).unwrap();
+    terminal.wait_for("You are signed in, so the key isn't needed").unwrap();
+    terminal.type_text("heronheron").unwrap();
+    terminal.paste("heronheron").unwrap();
+    terminal.press(Key::Enter).unwrap();
+    terminal.wait_until("an empty prompt", is_idle).unwrap();
+    first_answer(&terminal, &stage.model);
+    assert!(!String::from_utf8_lossy(&terminal.raw_output()).contains("heron"), "{}", terminal.screen());
+    assert!(saved(&stage).contains(NEW));
+    assert_eq!(leave(terminal), 0);
+}
+
 /// N10: nobody is sent to a browser that can't load the page.
 #[tokio::test(flavor = "multi_thread")]
 async fn without_a_network_the_sign_in_says_so_at_once() {

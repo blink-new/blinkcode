@@ -224,6 +224,17 @@ impl Inbox {
         }
     }
 
+    /// The events of an earlier session, behind what has come already. The list itself is handed over: a long session
+    /// has a hundred thousand, and one by one they would stand in two lists for a while.
+    pub fn earlier(&self, events: Vec<Event>) {
+        let mut batch = self.lock();
+        let first = std::mem::replace(&mut batch.events, events.into());
+        for event in first.into_iter().rev() {
+            batch.events.push_front(event);
+        }
+        self.0.changed.notify_one();
+    }
+
     /// The session couldn't start, and nobody hears what is asked of it. `needs_sign_in`: that is the reason.
     pub fn no_session(&self, needs_sign_in: bool) {
         self.system(Message::NoSession(needs_sign_in));
@@ -515,6 +526,21 @@ mod tests {
             })
             .collect();
         assert_eq!(texts, ["a".repeat(1_000), "b".into(), "c".into()]);
+    }
+
+    /// The list of an earlier session is taken as it is, and not copied. What came before it stays before it.
+    #[test]
+    fn earlier_events_come_in_their_own_list() {
+        let inbox = Inbox::new();
+        inbox.send(delta(1, None, "news"));
+        let mut events = Vec::with_capacity(1_002);
+        events.extend((2..1_002).map(|seq| delta(seq, None, "a")));
+        let place = events.as_ptr();
+        inbox.earlier(events);
+        inbox.send(delta(1_002, Some("x"), "b"));
+        let taken = inbox.take(None, false).events;
+        assert_eq!(taken.iter().map(|event| event.seq).collect::<Vec<_>>(), (1..=1_002).collect::<Vec<_>>());
+        assert!(taken.iter().any(|event| std::ptr::eq(event, place)), "the same list");
     }
 
     /// TUI-072

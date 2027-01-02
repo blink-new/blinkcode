@@ -38,6 +38,14 @@ pub(crate) fn here() -> Option<StandIn> {
     }
 }
 
+/// A test with the real one that is red once in a hundred runs has to say why. Only words of ours come here.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn tell(kind: &'static str, behind: &'static str) {
+    if cfg!(debug_assertions) && std::env::var_os(VARIABLE).is_some_and(|what| what == OsStr::new("system")) {
+        let _ = writeln!(io::stderr(), "The real keychain in a test: {kind} {behind}");
+    }
+}
+
 /// An error could be swallowed on its way, and the test would pass.
 fn stop() -> ! {
     let _ = writeln!(

@@ -4,6 +4,28 @@ All notable changes of Blink Code, for the people who use it. The form is that o
 
 ## [Unreleased]
 
+## [0.1.8] - 2027-01-01
+
+**Please update: this version looks after your own work better.**
+
+- **`/undo` leaves what you saved yourself.** Before, it could take back what you saved while a command was starting, or right after it had ended.
+- **`/undo` also brings back what a command locked away.** Before, a closed folder stopped it, and nothing came back.
+- **The download is smaller,** 16.7 MB in place of 19.7 on Linux with an Intel processor, and a very long session takes less memory while it opens.
+
+### Added
+
+- `--debug` also writes down why the keychain of Windows or Linux failed: the kind of the error and, on Linux, the name of the answer of the bus. Never its text, which could hold a key. `--debug=keychain` writes only that.
+
+### Changed
+
+- The program for Linux on Intel is 16.7 MB to download, and was 19.7.
+- A very long session takes less memory while it opens.
+
+### Fixed
+
+- `/undo` no longer takes back what you saved while a command was starting, or right after it had ended. In a large project that counted as the command's work. Now it stays, and `/undo` names it as maybe yours.
+- `/undo` also brings back what a command put into a folder that it then closed (`chmod 000`). Before, it stopped with "Permission denied" and brought back nothing.
+
 ## [0.1.7] - 2027-01-01
 
 **Please update: this version gets out of your way in full access, and holds your rules in more places.**

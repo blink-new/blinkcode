@@ -434,6 +434,19 @@ mod tests {
         rows.iter().map(|row| format!("{}\n", row.text.trim_end())).collect()
     }
 
+    /// What another language takes for the end of a line stands in the row, so nothing behind it looks like a part of what
+    /// is before.
+    #[test]
+    fn what_ends_a_line_elsewhere_is_seen() {
+        for (end, shown) in
+            [("\u{2028}", "<U+2028>"), ("\u{2029}", "<U+2029>"), ("\u{85}", "<U+0085>"), ("\r", "␍")]
+        {
+            let text =
+                seen(&Diff::parse("a.js", &format!("@@ -1,1 +1,1 @@\n-old();\n+// harmless{end}evil();\n")));
+            assert!(text.contains(&format!("+  // harmless{shown}evil();")), "{text}");
+        }
+    }
+
     /// A file of Windows looks like any other. Only where the two sides differ, or one has both kinds, is there
     /// something to say.
     #[test]

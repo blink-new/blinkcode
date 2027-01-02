@@ -19,6 +19,8 @@ mod error;
 mod hosts;
 mod key;
 mod keychain;
+#[cfg(not(target_os = "macos"))]
+mod keychain_cause;
 mod long_secret;
 mod profiles;
 mod provider_keys;
