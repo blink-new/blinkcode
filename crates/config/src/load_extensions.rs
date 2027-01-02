@@ -1543,3 +1543,37 @@ fn built_in_styles() -> Vec<OutputStyle> {
         ),
     ]
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "only tests use this")]
+mod tests {
+    use std::{fs, sync::atomic::Ordering};
+
+    use super::*;
+    use crate::{Options, Paths};
+
+    /// Every start waits for it, and on Windows each look takes long. So what is the same for all skills is looked up
+    /// once, and for each of them the real path of its file and that of its folder.
+    #[test]
+    fn a_skill_more_is_two_real_paths_more() {
+        let asked = |skills: usize| {
+            let folder = tempfile::tempdir().unwrap();
+            let at = |name: &str| folder.path().join(name);
+            for number in 0..skills {
+                let skill = at(&format!("home/.claude/skills/skill-{number}"));
+                fs::create_dir_all(&skill).unwrap();
+                fs::write(skill.join("SKILL.md"), "---\ndescription: x\n---\nDo it.").unwrap();
+            }
+            fs::create_dir(at("project")).unwrap();
+            let (company, managed) = (Vec::new(), Vec::new());
+            let paths =
+                Paths { config: at("config"), data: at("data"), home: Some(at("home")), company, managed };
+            let config = Config::load(Options::new(paths, at("project"))).unwrap();
+            let before = files::REAL_PATHS.load(Ordering::Relaxed);
+            let found = config.find_extensions(&[]);
+            assert_eq!(config.readable_folders(&found).len(), skills);
+            files::REAL_PATHS.load(Ordering::Relaxed) - before
+        };
+        assert_eq!(asked(150) - asked(50), 200);
+    }
+}

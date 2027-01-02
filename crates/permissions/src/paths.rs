@@ -1746,6 +1746,20 @@ mod tests {
         assert_eq!(again.left_out(), [at("project/link"), at("project/link/below"), at("two-steps")]);
     }
 
+    /// A thousand skills bring a thousand of them, and every start would wait for the disk.
+    #[cfg(unix)]
+    #[test]
+    fn real_folders_are_not_looked_up_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| real(folder.path()).join(name);
+        fs::create_dir(at("private")).unwrap();
+        std::os::unix::fs::symlink(at("private"), at("skill")).unwrap();
+        let places = Places::default().with_readable_real([at("skill")]);
+        assert_eq!(places.readable, [at("skill")], "it opens this path and not where it leads by now");
+        let places = Places { led: HashMap::from([(at("skill"), at("mine"))]), ..Places::default() };
+        assert_eq!(places.with_readable_real([at("skill")]).readable, [at("mine")], "as it was at first");
+    }
+
     /// SAFE-038: `..` and links are followed as the system does.
     #[cfg(unix)]
     #[test]

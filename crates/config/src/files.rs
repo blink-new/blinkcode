@@ -264,8 +264,14 @@ fn settled(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
+/// How often `canonical` was called, for a test.
+#[cfg(test)]
+pub(crate) static REAL_PATHS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// The one true path: links followed, and without the `\\?\` that Windows puts in front.
 pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(test)]
+    REAL_PATHS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let path = fs::canonicalize(path)?;
     if cfg!(windows)
         && let Some(short) = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"))
