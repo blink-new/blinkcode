@@ -43,7 +43,6 @@ pub fn of(config: &Config) -> Look {
         },
         steps: false,
         tips: config.settings().tips.enabled != Some(false),
-        suggests: config.settings().prompt_suggestions != Some(false),
         enter_waits: config.settings().while_working.enter == Some(EnterDoes::Queue),
     }
 }

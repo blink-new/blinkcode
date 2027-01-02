@@ -19,7 +19,6 @@
   "system_midway": true,
   "review": false,
   "tool_call_marks": ["<|tool_calls_section_begin|>", "<|tool_call_begin|>"],
-  "small": ["kimi-k3.2-flash"],
   "think_tags": true,
   "late_tools": "chat",
   "variants": [

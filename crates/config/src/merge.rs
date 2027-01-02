@@ -97,7 +97,6 @@ const CLAUDE: &[(&str, &str)] = &[
     ("env", "env"),
     ("language", "language"),
     ("outputStyle", "outputStyle"),
-    ("promptSuggestionEnabled", "promptSuggestions"),
     ("spinnerTipsEnabled", "tips.enabled"),
     ("spinnerTipsOverride.label", "tips.label"),
     ("spinnerTipsOverride.tipsFile", "tips.file"),

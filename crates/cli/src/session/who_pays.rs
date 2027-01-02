@@ -29,9 +29,6 @@ const MOST_TIMES: f64 = 10.0;
 /// The first call waits so long for the account.
 const LONGEST: Duration = Duration::from_secs(3);
 
-/// With less than this in the balance, and no credit, nothing is asked beside the work.
-const LAST_USD: f64 = 0.05;
-
 pub struct WhoPays {
     account: Option<Account>,
     /// Many agents ask the account once.
@@ -180,17 +177,6 @@ impl WhoPays {
             None => false,
         };
         pays.then(|| known.last_times.unwrap_or(TIMES) / known.credit_usd)
-    }
-
-    /// What is left, as far as anybody knows, is for the work itself.
-    pub fn is_empty(&self) -> bool {
-        let known = self.known();
-        let (balance, credits) = match (known.balance, known.at_start) {
-            (Some(balance), _) => (balance, known.credits),
-            (None, Some(left)) => (left.balance, left.credits),
-            (None, None) => return false,
-        };
-        balance < LAST_USD && credits < 1.0
     }
 
     pub fn learn(&self, cost: &Cost, at_price: Option<f64>) {

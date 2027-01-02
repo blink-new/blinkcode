@@ -1034,7 +1034,6 @@ fn a_session_remembers_its_swarm_and_a_fork_has_none() {
         usage: Usage::default(),
         cost,
         context_window: 1,
-        purpose: None,
     };
     assert!(session.append(Some("a2"), paid).unwrap().unsaved.is_none());
     let output = "every line of a long output\n".repeat(2_000);

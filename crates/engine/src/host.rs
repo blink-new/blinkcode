@@ -32,7 +32,7 @@ use crate::{
     hooks::HookSet,
     in_use::InUse,
     lock,
-    meter::{Meter, Purses, SetAside, Tell, Wish},
+    meter::{Meter, Purses, SetAside, Wish},
     outbox::Outbox,
     place::Place,
     receipt::Evidence,
@@ -162,11 +162,6 @@ pub(crate) struct Answered {
 }
 
 impl Shared {
-    /// A provider asked for quiet, and that is not over yet.
-    pub fn is_quiet(&self) -> bool {
-        lock(&self.quiet_until).is_some_and(|until| until > SystemTime::now())
-    }
-
     /// Whether a question would reach somebody now.
     pub fn is_attended(&self) -> bool {
         self.attended && !self.is_alone.load(Ordering::Relaxed)
@@ -565,18 +560,10 @@ impl AgentHost {
 
     /// Sets money aside for a call, with what who pays takes on top, and says so when that has to wait.
     pub async fn set_aside(&self, model: &str, wish: Wish) -> Result<SetAside, String> {
-        self.set_aside_and_tell(model, wish, &|reason| self.emit(EventBody::WaitsForMoney { reason })).await
-    }
-
-    /// The same for something nobody waits for. A limit that has no room for it is not reached by that.
-    pub async fn set_aside_for_a_guess(&self, model: &str, wish: Wish) -> Result<SetAside, String> {
-        self.set_aside_and_tell(model, Wish { stands_in: true, ..wish }, &|_| {}).await
-    }
-
-    async fn set_aside_and_tell(&self, model: &str, wish: Wish, tell: Tell<'_>) -> Result<SetAside, String> {
         let claim = self.shared.parts.catalog.claim(model, wish.at_price());
         let wish = Wish { surcharge: claim.surcharge, ..wish };
-        Ok(self.purses.reserve(wish, tell).await?.held_by(claim))
+        let tell = |reason| self.emit(EventBody::WaitsForMoney { reason });
+        Ok(self.purses.reserve(wish, &tell).await?.held_by(claim))
     }
 
     pub fn deliver(&self, input: Input) {

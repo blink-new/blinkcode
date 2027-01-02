@@ -274,13 +274,6 @@ pub trait Host: Send + Sync {
         false
     }
 
-    /// How many guesses of the next prompt were not taken, one after the other, when a program ran here last.
-    fn unwanted(&self) -> u32 {
-        0
-    }
-
-    fn keep_unwanted(&self, _count: u32) {}
-
     /// For `/changelog`, in Markdown.
     fn changelog(&self) -> String {
         String::new()

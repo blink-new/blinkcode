@@ -70,8 +70,7 @@ impl Options {
             environment: std::env::vars_os()
                 .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
                 .filter(|(name, _)| {
-                    ["BLINKCODE_SETTINGS", CLAUDE_SUGGESTS].contains(&name.as_str())
-                        || VARIABLES.iter().any(|(known, _)| known == name)
+                    name == "BLINKCODE_SETTINGS" || VARIABLES.iter().any(|(known, _)| known == name)
                 })
                 .collect(),
             company: Vec::new(),
@@ -96,9 +95,6 @@ const VARIABLES: &[(&str, &[&str])] = &[
     ("BLINKCODE_BUDGET_USD", &["budget", "sessionUsd"]),
     ("BLINKCODE_THEME", &["screen", "theme"]),
 ];
-
-/// Whoever has switched the gray prompts off for Claude Code wants none here.
-const CLAUDE_SUGGESTS: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
 
 /// One file, or something that counts as one.
 #[derive(Clone)]
@@ -1107,13 +1103,7 @@ impl<'a> Loader<'a> {
     fn environment(&mut self) {
         for (name, value) in self.options.environment.clone() {
             let file = PathBuf::from(format!("<{name}>"));
-            if name == CLAUDE_SUGGESTS {
-                let is_on = !["0", "false", "no", "off"].contains(&value.trim().to_lowercase().as_str());
-                let text = format!("{{\"promptSuggestions\": {is_on}}}");
-                if !value.trim().is_empty() {
-                    self.document(Level::Environment, &file, text, |root| root, false);
-                }
-            } else if name == "BLINKCODE_SETTINGS" {
+            if name == "BLINKCODE_SETTINGS" {
                 self.document(Level::Environment, &file, value, |root| root, false);
             } else if let Some((_, path)) = VARIABLES.iter().find(|(known, _)| *known == name)
                 && !value.is_empty()

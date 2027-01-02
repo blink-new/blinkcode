@@ -19,8 +19,6 @@ use tokio::{
 
 pub const KEY: &str = "blnk_ak_TESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTESTTEST";
 pub const MODEL: &str = "test/model";
-/// Empty, it says nothing, and then suggestions are on.
-pub const SUGGESTS: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
 
 pub use blinkcode_testkit::HANGS;
 
@@ -122,8 +120,6 @@ impl Stage {
             .env("BLINK_APP_URL", self.model.url())
             .env("BLINK_API_KEY", KEY)
             .env("BLINKCODE_MODEL", MODEL)
-            // A guess of the next prompt would take an answer that is there for the work.
-            .env(SUGGESTS, "false")
             .envs([NO_KEYCHAIN])
             .env("BLINKCODE_TEST_ANY_DISK", "yes")
             .env("BLINKCODE_TEST_WAITS_FOR_GIT", "yes")

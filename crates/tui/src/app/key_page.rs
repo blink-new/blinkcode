@@ -75,7 +75,6 @@ fn defaults(mac: bool) -> Vec<Binding> {
         key("alt+s", "show or hide steps", ""),
         key("alt+o", "switch views", "normal, verbose or focus"),
         extra("ctrl+p", "show commands", "move up in a multiline prompt · esc restores your draft"),
-        extra("tab", "use the suggestion", "the gray text in an empty prompt    → does it too"),
         extra("ctrl+x ctrl+s", "send now", "also in terminals that don't know ctrl+enter"),
         extra("ctrl+x enter", "send later", "works for a command after ! too"),
         extra("drag", "copy selected text", "hold Shift (Option on Mac) to select in the terminal"),

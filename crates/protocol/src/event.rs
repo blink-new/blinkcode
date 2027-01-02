@@ -67,11 +67,6 @@ pub enum EventBody {
     /// The person didn't want to wait for the end of this answer, so it ends here and the turn goes on with their
     /// words. What was written of it is the message before this, unless it was nothing yet.
     AnswerCut,
-    /// What the person may want to say next, after `Command::SuggestNext`. Only a guess of a small model, which
-    /// nobody has said: it is no part of the conversation and not in the session's file.
-    Suggested {
-        text: String,
-    },
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {
         text: String,
@@ -210,10 +205,6 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cost: Option<Cost>,
         context_window: u64,
-        /// What the call was for, when that was not the work itself. It says nothing about how full the
-        /// conversation is then.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        purpose: Option<Purpose>,
     },
     /// When a call to a model got what, also when it failed. A slow answer can be explained with it:
     /// `id` finds the call again at the provider.
@@ -477,7 +468,6 @@ impl EventBody {
             self,
             Self::TextDelta { .. }
                 | Self::Unread { .. }
-                | Self::Suggested { .. }
                 | Self::ReasoningDelta { .. }
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }
@@ -488,27 +478,6 @@ impl EventBody {
                 | Self::RewindCounted { .. }
                 | Self::TurnDiffed { .. }
         )
-    }
-}
-
-/// A call beside the work that has a line of its own where costs are shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Purpose {
-    /// The next prompt, guessed.
-    Suggestion,
-    /// Of a later version.
-    #[serde(other)]
-    Other,
-}
-
-impl Purpose {
-    /// How the line with its cost begins.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Suggestion => "Suggestions",
-            Self::Other => "Beside the work",
-        }
     }
 }
 

@@ -170,7 +170,7 @@ impl App {
                     self.tips.happened(Moment::ChangesModels);
                 }
             }
-            EventBody::UsageUpdated { usage, context_window, purpose: None, .. }
+            EventBody::UsageUpdated { usage, context_window, .. }
                 if usage.context() * 100 >= context_window * NEARLY_FULL && *context_window > 0 =>
             {
                 self.tips.happened(Moment::NearlyFull);

@@ -24,7 +24,6 @@ mod in_line;
 mod key_page;
 mod keys;
 mod models;
-mod next_prompt;
 mod own_keys;
 mod pages;
 mod paying;
@@ -170,8 +169,6 @@ pub struct Look {
     pub enter_waits: bool,
     /// Marking text with the mouse doesn't copy it. Ctrl+C does.
     pub copies_by_key: bool,
-    /// After an answer a small model may guess the next prompt.
-    pub suggests: bool,
     /// A tip may stand below what it is at, when there is a moment for it.
     pub tips: bool,
     /// The window keeps the name it has.
@@ -409,7 +406,6 @@ pub struct App {
     others_have: Option<(String, &'static str)>,
     /// What the empty prompt suggests at the start.
     idea: Option<String>,
-    next_prompt: next_prompt::NextPrompt,
     tips: Tips,
     /// The last frame had the one of this turn.
     tip_is_there: Cell<bool>,
@@ -546,8 +542,6 @@ pub struct App {
 pub enum Effect {
     Quit,
     Suspend,
-    /// So many guesses of the next prompt were not taken, one after the other. Keep it for the next time.
-    CountUnwanted(u32),
     /// A tip was seen, or nobody needs it any more. Keep that for the next time.
     Tip(crate::tips::News),
     /// Find files for the list; answer with [`App::found`].
@@ -860,7 +854,6 @@ impl App {
             set_up: 0,
             others_have: None,
             idea: None,
-            next_prompt: next_prompt::NextPrompt::default(),
             tips: Tips::default(),
             tip_is_there: Cell::new(false),
             counted: tip::Counted::default(),
@@ -1052,7 +1045,7 @@ impl App {
             self.tips_hear(&event.body);
         }
         match event.body {
-            EventBody::UsageUpdated { model, provider, usage, cost, context_window, purpose } => {
+            EventBody::UsageUpdated { model, provider, usage, cost, context_window } => {
                 let other = self.meter.other_provider(provider.as_deref(), &model);
                 let who = event.agent_id.as_deref();
                 if let Some(agent) = who.and_then(|id| self.agents.get(id)) {
@@ -1062,9 +1055,8 @@ impl App {
                 }
                 let name =
                     who.map(|id| self.agents.get(id).map_or(id, |agent| agent.name.as_str()).to_owned());
-                let name = purpose.map(|purpose| purpose.name().to_owned()).or(name);
                 self.meter.add(name.as_deref(), other.as_deref(), &model, usage, cost);
-                if is_main && purpose.is_none() {
+                if is_main {
                     self.meter.context = usage.context();
                     self.meter.window = context_window;
                     self.contexts.push((event.seq, self.meter.context));
@@ -1380,7 +1372,6 @@ impl App {
                 self.heard_what_waits(&request_id, changed, prompts);
             }
             EventBody::AnswerCut => self.transcript_of(None).was_cut(),
-            EventBody::Suggested { text } => self.heard_next(&text),
             EventBody::TextDelta { text } => self.transcript_of(None).text_delta(&text, now),
             EventBody::ReasoningDelta { text } => self.transcript_of(None).reasoning_delta(&text, now),
             EventBody::ToolCallDelta { call_id, name, .. } => {
@@ -1579,9 +1570,6 @@ impl App {
         if outcome == TurnOutcome::Failed {
             self.ask_what_helps();
         }
-        if !was_stopped {
-            self.ask_for_next(outcome);
-        }
         match outcome {
             TurnOutcome::Done => {}
             TurnOutcome::Interrupted => {
@@ -1716,7 +1704,6 @@ impl App {
     /// What to send to the engine since the last call.
     pub fn take_commands(&mut self) -> Vec<Command> {
         self.count_what_is_shown();
-        self.look_at_next();
         self.tips_news();
         std::mem::take(&mut self.commands)
     }
@@ -1868,7 +1855,7 @@ impl App {
 
     /// What the empty prompt suggests, from what is in the folder. Not when somebody has begun already.
     pub fn suggest(&mut self, idea: &str) {
-        self.idea = Some(text::exact(idea).into_owned());
+        self.idea = Some(format!("Try \"{}\"", text::exact(idea)));
     }
 
     /// What is new since the version that ran last, in a few words.

@@ -32,8 +32,6 @@ pub struct Models {
     pub who_pays: Arc<WhoPays>,
     /// The one of Blink that stands in, in a session that began with another provider.
     pub stands_in_at_blink: Arc<OnceLock<Client>>,
-    /// The one the person named for small work, or `None` when it can't be used. Empty when they named none.
-    pub small: Arc<OnceLock<Option<String>>>,
 }
 
 impl Models {
@@ -171,22 +169,6 @@ impl ModelCatalog for Models {
     fn learn_window(&self, model: &str, window: u64) {
         let mut learned = self.learned.lock().unwrap_or_else(PoisonError::into_inner);
         learned.insert(model.to_owned(), window);
-    }
-
-    fn small_beside(&self, model: &str) -> Option<String> {
-        let config = self.live.now();
-        let small = match self.small.get() {
-            Some(named) => named.clone()?,
-            None => {
-                let (provider, client, there) = self.providers.of(model);
-                self.providers.name(&provider, &client.small_beside(&client.full_name(there))?)
-            }
-        };
-        if self.is_at_blink(&small) && self.who_pays.is_empty() {
-            return None;
-        }
-        // The company may have changed what it allows.
-        allowed(&config, &self.providers, &small).ok()
     }
 
     fn find(&self, name: &str) -> Result<String, String> {

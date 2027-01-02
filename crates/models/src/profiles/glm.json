@@ -18,7 +18,6 @@
   "system_midway": false,
   "review": false,
   "tool_call_marks": ["<tool_call>"],
-  "small": ["glm-5.3-flash"],
   "think_tags": true,
   "variants": [
     { "match": ["glm-4", "glm-5", "glm-5-1", "glm-5-2"], "thinking": "optional" },

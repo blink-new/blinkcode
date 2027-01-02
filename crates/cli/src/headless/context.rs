@@ -62,7 +62,6 @@ pub fn costs(report: &UsageReport) -> String {
     parts.sort_by(|a, b| b.usd.total_cmp(&a.usd));
     for part in parts {
         let who = match &part.agent {
-            Some(name) if part.is_beside => name.clone(),
             Some(id) => format!("agent {id}, {}", part.task.lines().next().unwrap_or_default()),
             None => "main agent".into(),
         };

@@ -55,7 +55,6 @@ async fn settings_are_changed_on_one_page() {
         "Theme",
         "View",
         "While it works",
-        "Suggestions",
         "Tips",
         "Notifications",
         "Mouse",

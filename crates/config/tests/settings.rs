@@ -549,17 +549,6 @@ fn claude_settings_are_read_as_they_are() {
     assert_eq!(world.load().settings().language, None);
 }
 
-/// Who switched the gray prompts off for Claude Code wants none here, and our own word is the nearer one.
-#[test]
-fn claude_codes_switch_for_suggestions_counts() {
-    let world = World::new();
-    assert_eq!(world.load().settings().prompt_suggestions, None);
-    world.write("home/.claude/settings.json", r#"{"promptSuggestionEnabled": false}"#);
-    assert_eq!(world.load().settings().prompt_suggestions, Some(false));
-    world.user(r#"{"promptSuggestions": true}"#);
-    assert_eq!(world.load().settings().prompt_suggestions, Some(true));
-}
-
 /// The tips of Claude Code's settings: all fields from the person, and from a project only plain texts.
 #[test]
 fn claude_codes_tips_count() {

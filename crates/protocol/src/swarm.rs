@@ -561,7 +561,6 @@ mod tests {
                 usage: Usage::default(),
                 cost,
                 context_window: 1,
-                purpose: None,
             },
         )
     }

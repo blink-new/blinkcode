@@ -38,7 +38,6 @@ mod saved;
 pub mod serve;
 mod servers;
 mod settings;
-mod small_model;
 mod stand_ins;
 mod start;
 mod swarm;

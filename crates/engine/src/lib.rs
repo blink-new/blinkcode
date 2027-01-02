@@ -51,7 +51,6 @@ mod rules;
 mod schedule;
 mod session;
 mod steps;
-mod suggest;
 mod swarm;
 mod switch;
 mod toolbox;

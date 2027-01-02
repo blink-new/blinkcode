@@ -9,7 +9,7 @@ use std::{
 
 use blinkcode_api::{ModelError, ModelStream, WaitsFor};
 use blinkcode_protocol::{
-    Cost, EventBody, FinishReason, ModelEvent, ModelRequest, Purpose, Usage,
+    Cost, EventBody, FinishReason, ModelEvent, ModelRequest, Usage,
     report::{CarriedPart, ContextKind},
 };
 use tokio_util::sync::CancellationToken;
@@ -35,8 +35,6 @@ pub(crate) struct Call<'a> {
     pub input: u64,
     /// Show the answer while it arrives. Helper calls, such as a summary, are not shown.
     pub live: bool,
-    /// For what it is, when that is not the work. Then only the model that was asked may answer, or nobody.
-    pub purpose: Option<Purpose>,
 }
 
 /// How a call ended.
@@ -91,7 +89,7 @@ impl Call<'_> {
         let shared = &self.host.shared;
         let mut draft = Draft::new(shared.masker.clone());
         let model = request.model.clone();
-        let wallet = Wallet::new(self.host, &model, reservation, self.purpose.is_none());
+        let wallet = Wallet::new(self.host, &model, reservation);
         let asked = Asked { at: Instant::now(), connections: self.line(&model).0 };
         let mut stream = tokio::select! {
             biased;
@@ -209,7 +207,6 @@ impl Call<'_> {
                         bill.usage = Some(usage);
                         bill.cost = cost.or(bill.cost);
                     }
-                    ModelEvent::Notice { .. } if self.purpose.is_some() => {}
                     ModelEvent::Notice { text } => self.host.emit(EventBody::Notice { text }),
                     ModelEvent::Finish { reason: FinishReason::Unknown } if finish.is_none() => {
                         return End::Failed(cut("The answer ended without a reason."));
@@ -269,13 +266,10 @@ impl Call<'_> {
             usage,
             cost,
             context_window: self.info.context_window,
-            purpose: self.purpose,
         });
         news.into_iter().for_each(|text| self.host.emit(EventBody::Notice { text }));
         let usd = cost.map_or(0.0, |cost| cost.usd);
-        if self.purpose.is_none() {
-            self.tell_carried(&usage, usd * share_of_reading(price, &usage));
-        }
+        self.tell_carried(&usage, usd * share_of_reading(price, &usage));
         usd
     }
 

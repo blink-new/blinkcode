@@ -132,12 +132,6 @@ pub trait ModelCatalog: Send + Sync {
     /// every agent.
     fn learn_window(&self, _model: &str, _window: u64) {}
 
-    /// A small model for a few words beside the work of `model`. They may hold words of the conversation, so it is
-    /// one of somebody who has that already, or one the person named. `None` when there is none that may be asked.
-    fn small_beside(&self, _model: &str) -> Option<String> {
-        None
-    }
-
     /// The full name of a model somebody named, or why it can't be used: it doesn't exist, or
     /// the company doesn't allow it. Asked for every way to a model, also during a session, so
     /// there is no default.

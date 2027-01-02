@@ -95,7 +95,6 @@ pub fn spent(model: &str, output: u64, usd: Option<f64>) -> EventBody {
         usage: Usage { input: 10, output, ..Usage::default() },
         cost: usd.map(Cost::reported),
         context_window: 1000,
-        purpose: None,
     }
 }
 

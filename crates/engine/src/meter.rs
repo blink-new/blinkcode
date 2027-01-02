@@ -188,12 +188,6 @@ impl Purses {
         self.list.iter().chain(&round).any(|meter| lock(&meter.state).limits.usd.is_some())
     }
 
-    /// So little is left of a limit that only the work itself gets it.
-    pub fn are_nearly_empty(&self) -> bool {
-        let round = lock(&self.round).clone();
-        self.list.iter().chain(&round).any(|meter| meter.is_nearly_empty())
-    }
-
     /// What this agent and those it started have cost.
     pub fn spent(&self) -> Spent {
         self.list[0].spent()
@@ -261,7 +255,6 @@ pub(crate) struct Wallet<'a> {
     asked: &'a str,
     wish: Wish,
     is_limited: bool,
-    may_stand_in: bool,
     /// What is set aside, and for whom when another one stands in.
     aside: Mutex<Option<(SetAside, Option<StandIn>)>>,
 }
@@ -274,17 +267,9 @@ pub(crate) struct StandIn {
 }
 
 impl<'a> Wallet<'a> {
-    /// Without `may_stand_in` nobody but the one that was asked gets to read it.
-    pub fn new(host: &'a AgentHost, asked: &'a str, aside: SetAside, may_stand_in: bool) -> Self {
+    pub fn new(host: &'a AgentHost, asked: &'a str, aside: SetAside) -> Self {
         let is_limited = host.purses.need_a_price() || aside.is_limited();
-        Self {
-            host,
-            asked,
-            wish: aside.wish,
-            is_limited,
-            may_stand_in,
-            aside: Mutex::new(Some((aside, None))),
-        }
+        Self { host, asked, wish: aside.wish, is_limited, aside: Mutex::new(Some((aside, None))) }
     }
 
     /// What is set aside for whoever answers. Nothing after a refusal, and then nobody does.
@@ -307,9 +292,6 @@ impl Purse for Wallet<'_> {
         // First, or the call would stand in its own way.
         drop(lock(&self.aside).take());
         let stands_in = model != self.asked;
-        if stands_in && !self.may_stand_in {
-            return Err("It is asked of one model only.".into());
-        }
         // What one provider has in its cache no other one has.
         let cached = if stands_in { 0 } else { self.wish.cached };
         // Another one may be paid by another account, and what that takes on top is worked out anew.
@@ -387,14 +369,6 @@ impl Meter {
     /// A call had no room in here, and nobody has given more since.
     pub fn is_at_limit(&self) -> bool {
         lock(&self.state).is_at_limit
-    }
-
-    fn is_nearly_empty(&self) -> bool {
-        const LAST: f64 = 0.95;
-        let State { limits, spent, .. } = &*lock(&self.state);
-        let tokens = (spent.usage.input + spent.usage.output) as f64;
-        limits.usd.is_some_and(|most| spent.usd >= most * LAST)
-            || limits.tokens.is_some_and(|most| tokens >= most as f64 * LAST)
     }
 
     pub fn read(&self) -> Reading {
