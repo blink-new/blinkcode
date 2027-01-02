@@ -47,8 +47,8 @@ fn assert_slept(before: &std::collections::BTreeMap<String, u64>, terminal: &bli
     assert!(woke.iter().map(|(_, times)| times).sum::<u64>() <= MOST_WAKES, "in a minute: {woke:?}");
 }
 
-/// Two sessions in which something is missing: the list of models never came, and the server that has the model doesn't
-/// run. At the empty prompt neither looks for it. Who opens the list, or comes back to the terminal, gets a new look.
+/// Three sessions in which something is missing: the list of models never came, the server that has the model doesn't
+/// run, and nobody knows about the account, which a card says. Left alone, none of them looks for it. Who opens the list, or comes back to the terminal, gets a new look.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_empty_prompt_asks_nobody_and_sleeps() {
     let later = || Reply::error(503, json!("Later."));
@@ -75,19 +75,24 @@ async fn an_empty_prompt_asks_nobody_and_sleeps() {
         }
     });
 
+    let third = Stage::new([]).await;
+    third.model.route("/api/v1/ai/key", later());
+    let with_card = open(&third, ASKS, &[]);
+    with_card.wait_for("Blink can't be reached").unwrap();
+
     tokio::time::sleep(START).await;
     let asked = || {
-        let paths = [&stage.model, &here, &other.model]
+        let paths = [&stage.model, &here, &other.model, &third.model]
             .map(|one| one.requests().into_iter().map(|request| request.path).collect::<Vec<_>>());
         (paths, visits.load(Ordering::SeqCst))
     };
     let before = asked();
     #[cfg(target_os = "linux")]
-    let slept = [sleeps(&without_list), sleeps(&without_server)];
+    let slept = [&without_list, &without_server, &with_card].map(sleeps);
     tokio::time::sleep(MINUTE).await;
     assert_eq!(asked(), before, "nobody is asked anything");
     #[cfg(target_os = "linux")]
-    for (before, terminal) in slept.iter().zip([&without_list, &without_server]) {
+    for (before, terminal) in slept.iter().zip([&without_list, &without_server, &with_card]) {
         assert_slept(before, terminal);
     }
 

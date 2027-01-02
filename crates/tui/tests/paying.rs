@@ -169,6 +169,22 @@ fn a_trouble_at_the_start_keeps_what_is_written() {
     assert!(draw(&mut app).marks("half a thought"));
 }
 
+/// The name on the start page lights up for a moment. A panel that came meanwhile is open for hours, and the screen sleeps.
+#[test]
+fn nothing_moves_behind_a_panel() {
+    let mut app = App::new(Options::default());
+    app.let_name_move(true);
+    app.set_time(1_000);
+    draw(&mut app);
+    assert!(app.wakes_at().is_some_and(|at| at < 1_100), "the name moves");
+    app.trouble(help("The sign-in no longer works.", Answer::SignIn));
+    for now in (1_040..6_000).step_by(40) {
+        app.set_time(now);
+        draw(&mut app);
+    }
+    assert_eq!(app.wakes_at(), None);
+}
+
 /// The service was away for a moment. When it answers again, the prompt goes out by itself.
 #[test]
 fn trying_again_goes_on_or_says_what_is_wrong_now() {

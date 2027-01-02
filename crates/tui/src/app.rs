@@ -2180,7 +2180,11 @@ impl App {
         if self.page.as_ref().is_some_and(|page| page.moves) {
             times.push(after(self.now + 1_000 - self.now % 1_000));
         }
-        if self.may_move && self.began_to_move.is_some() {
+        // Only the start page ends the movement, and something may cover that page.
+        if self.may_move
+            && let Some(began) = self.began_to_move
+            && self.now < began + wordmark::MOVES_MS
+        {
             times.push(after(self.now + wordmark::FRAME_MS));
         }
         if !self.options.still && self.transcript.has_moment(self.now) {
