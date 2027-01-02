@@ -68,6 +68,10 @@ pub struct Plain {
     /// How wide the terminal is. 0: nobody knows.
     columns: usize,
     waiting: Vec<Waiting>,
+    /// A turn runs.
+    works: bool,
+    /// Prompts for after it.
+    later: Vec<String>,
     goals: Goals,
     asked_at: u64,
     titles: Vec<(String, String)>,
@@ -293,6 +297,7 @@ impl Plain {
                 self.say("Nothing has been sent. Type yes to continue or no to start fresh.");
             }
             EventBody::TurnStarted { .. } => {
+                self.works = true;
                 self.waiting.retain(|waiting| !matches!(waiting, Waiting::Takeover(..)));
             }
             EventBody::RewindPlanned { plan } => {
@@ -325,7 +330,7 @@ impl Plain {
                 }
             }
             EventBody::TurnFinished { outcome, duration_ms, .. } => {
-                self.is_offline = false;
+                (self.works, self.is_offline) = (false, false);
                 self.meter.prompts += 1;
                 self.meter.worked_ms += duration_ms;
                 let how = match outcome {
@@ -337,6 +342,16 @@ impl Plain {
                 };
                 let whose = if self.goals.is_round() { "" } else { " Your turn." };
                 self.say(format!("{how} after {}.{whose}", format::took(*duration_ms)));
+                if *outcome != TurnOutcome::Done {
+                    // Whoever stopped it had a reason, so nothing goes out by itself.
+                    for words in std::mem::take(&mut self.later) {
+                        self.say(format!("Not sent: {words}"));
+                    }
+                } else if !self.later.is_empty() {
+                    let words = self.later.remove(0);
+                    self.say(format!("Sent: {words}"));
+                    self.commands.push(Command::Prompt { parts: vec![Part::Text { text: words }] });
+                }
             }
             _ => {}
         }
@@ -552,6 +567,16 @@ impl Plain {
                 None => self.commands.push(Command::Interrupt),
             };
         }
+        if let Some(words) = words_behind(line, "/now") {
+            if !words.is_empty() {
+                self.commands.push(Command::Prompt { parts: vec![Part::Text { text: words.to_owned() }] });
+            }
+            return self.commands.push(Command::ReadNow { agent_id: None });
+        }
+        if let Some(words) = words_behind(line, "/later").filter(|words| !words.is_empty() && self.works) {
+            self.say(format!("After this turn: {words}"));
+            return self.later.push(words.to_owned());
+        }
         if let Some(command) = line.strip_prefix('!').map(str::trim) {
             if command.is_empty() {
                 return self
@@ -571,6 +596,8 @@ impl Plain {
                 }
                 Asked::Help => {
                     self.say("Type what you want done and press enter. /stop stops the work.");
+                    self.say("While it works, what you type is read at the next step.");
+                    self.say("/now and your words: read at once. /later and your words: after this turn.");
                     self.say("Type ! before a command to run it outside the sandbox");
                     for builtin in BUILTINS {
                         self.say(format!("/{} {}: {}", builtin.name, builtin.argument, builtin.description));
@@ -621,6 +648,12 @@ impl Plain {
         }
         self.commands.push(Command::Prompt { parts: vec![Part::Text { text: line.to_owned() }] });
     }
+}
+
+/// What stands behind this word, when the line begins with it.
+fn words_behind<'a>(line: &'a str, word: &str) -> Option<&'a str> {
+    let rest = line.strip_prefix(word)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
 }
 
 impl Waiting {
@@ -934,6 +967,36 @@ mod tests {
         plain.lines(&lines("hello\n\n"), 2_000);
         assert!(matches!(&plain.commands[..], [Command::Prompt { parts }] if parts.len() == 1
             && matches!(&parts[0], Part::Text { text } if text == "hello")));
+    }
+
+    /// What Ctrl+Enter and Tab do on the screen.
+    #[test]
+    fn words_go_out_at_once_or_after_the_turn() {
+        let event = |line: &str| serde_json::from_str::<Event>(line).unwrap();
+        let begins = r#"{"seq":1,"at":1,"type":"turn_started","turn":1}"#;
+        let ends = |how: &str| {
+            format!(r#"{{"seq":2,"at":2,"type":"turn_finished","turn":1,"outcome":"{how}","duration_ms":5}}"#)
+        };
+        let prompt = |text: &str| Command::Prompt { parts: vec![Part::Text { text: text.into() }] };
+        let mut plain = Plain::default();
+        plain.event(&event(begins), 1_000);
+        plain.line("/now use tabs", 1_000);
+        assert_eq!(
+            std::mem::take(&mut plain.commands),
+            [prompt("use tabs"), Command::ReadNow { agent_id: None }]
+        );
+        plain.line("/later run the tests", 1_000);
+        plain.line("/later and the docs", 1_000);
+        assert_eq!(plain.commands, []);
+        plain.event(&event(&ends("done")), 1_000);
+        assert_eq!(std::mem::take(&mut plain.commands), [prompt("run the tests")]);
+        plain.event(&event(begins), 1_000);
+        plain.event(&event(&ends("interrupted")), 1_000);
+        assert!(
+            plain.commands.is_empty() && plain.out.iter().any(|line| line.contains("Not sent: and the docs"))
+        );
+        plain.line("/nowhere is it", 1_000);
+        assert_eq!(plain.commands, [prompt("/nowhere is it")], "another word is no order");
     }
 
     #[test]

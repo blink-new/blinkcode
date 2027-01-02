@@ -44,8 +44,8 @@ use blinkcode_protocol::{Command, ErrorKind, Event, EventBody, Part, PermissionM
 use blinkcode_store::{SessionWriter, Store};
 use blinkcode_tools::Background;
 use blinkcode_tui::{
-    App, CustomCommand, Ended, Entrance, Help, Inbox, Look, Options, Sandbox, Setup, Unread, Words, end_by,
-    mode_name, run_plain,
+    App, CustomCommand, Ended, Entrance, Help, Inbox, Look, Options, Sandbox, Setup, Unread, Waits, Words,
+    end_by, mode_name, run_plain,
 };
 use chosen::{Chosen, Source};
 use clap::Args;
@@ -173,7 +173,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
     if screen.word_waits && has_prompt && waits.is_none() {
         waits = args.prompt.take().map(|word| Words::with(word, Vec::new()));
     }
-    let mut goes_on = false;
+    let (mut goes_on, mut later) = (false, Vec::new());
     if chooses && wanted.entrance.plain {
         // Plain lines have no list to choose from.
         out::error(WHICH_SESSION);
@@ -201,6 +201,7 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
         }
         let begins = Begins {
             waits: waits.take(),
+            later: std::mem::take(&mut later),
             goes_on: std::mem::take(&mut goes_on),
             chooses: std::mem::take(&mut chooses),
             chosen: std::mem::take(&mut chosen),
@@ -220,8 +221,9 @@ pub fn run(mut args: RunArgs, screen: &ScreenArgs) -> Exit {
                 goes_on = waits_for_answer && args.resume.is_some();
                 waits = Some(draft);
             }
-            Next::Session { session, draft, look, mode, chosen: before } => {
+            Next::Session { session, draft, later: rest, look, mode, chosen: before } => {
                 waits = Some(draft);
+                later = rest;
                 // The screen stays the same one.
                 wanted.entrance.look = look;
                 chosen = if session.is_some() { Source::File(Some(mode)) } else { Source::Before(before) };
@@ -241,6 +243,8 @@ enum Next {
     Session {
         session: Option<String>,
         draft: Words,
+        /// What waited behind the command that led here.
+        later: Vec<Waits>,
         look: Look,
         /// What stood on the screen.
         mode: PermissionMode,
@@ -271,6 +275,8 @@ struct Wanted {
 struct Begins {
     /// What waits in the prompt.
     waits: Option<Words>,
+    /// What goes out by itself, one after the other.
+    later: Vec<Waits>,
     goes_on: bool,
     /// With the list of earlier sessions open.
     chooses: bool,
@@ -282,7 +288,7 @@ fn one_session(
     args: &RunArgs,
     screen: &ScreenArgs,
     wanted: &Wanted,
-    Begins { waits, goes_on, chooses, chosen }: Begins,
+    Begins { waits, later, goes_on, chooses, chosen }: Begins,
 ) -> Next {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let inbox = Inbox::new();
@@ -301,6 +307,7 @@ fn one_session(
     if let Some(words) = waits {
         app.begin_with(&words);
     }
+    app.goes_on_with(later);
     if chooses {
         app.choose_session();
     }
@@ -569,9 +576,10 @@ fn show(
         out::note(&format!("To go on: {}", args.to_come_back(id)));
     }
     Next::Leave(match ended {
-        Ok(Ended::Switched { session, draft, look, mode }) => {
+        Ok(Ended::Switched { session, draft, later, look, mode }) => {
             // Also of a session that takes longer to end than anybody waits.
-            return Next::Session { session, draft, look, mode, chosen: background.chosen().clone() };
+            let chosen = background.chosen().clone();
+            return Next::Session { session, draft, later, look, mode, chosen };
         }
         Ok(Ended::Elsewhere { draft, goes_on, look }) => {
             let (model, chosen) = (paying.chosen(), background.chosen().clone().with_another_model());

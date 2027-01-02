@@ -1,6 +1,6 @@
 //! `/config`: the switches of its page, and `key=value` for every setting there is.
 
-use blinkcode_config::{Config, Edit, Level, Notify, Origin};
+use blinkcode_config::{Config, Edit, EnterDoes, Level, Notify, Origin};
 use blinkcode_protocol::{Command, PermissionMode};
 use blinkcode_tui::settings::{Configured, Kept, Switch};
 use serde_json::Value;
@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::look;
 use crate::out;
 
+/// What Enter does while the agent works.
+const ENTER: &str = "whileWorking.enter";
 /// In place of a value: take it out of my file.
 const UNSET: &str = "unset";
 
@@ -22,8 +24,13 @@ pub fn kept(config: &Config) -> Kept {
     };
     let has_mouse = screen.mouse != Some(false);
     let (mouse, other) = if has_mouse { ("on", "false") } else { ("off", "true") };
+    let (enter, turned) = match config.settings().while_working.enter.unwrap_or_default() {
+        EnterDoes::Steer => ("enter: next step, tab: after this turn", "queue"),
+        EnterDoes::Queue => ("enter: after this turn, tab: next step", "steer"),
+    };
     Kept {
         switches: vec![
+            Switch { name: "While it works", key: ENTER, value: enter.into(), next: turned },
             Switch { name: "Notifications", key: "screen.notify", value: notify.into(), next },
             Switch { name: "Mouse", key: "screen.mouse", value: mouse.into(), next: other },
         ],
@@ -70,7 +77,7 @@ pub fn configure(config: &Config, change: &str) -> Result<Configured, String> {
     let now = setting.value.as_ref().map_or("is unset".to_owned(), |value| format!("is {}", plain(value)));
     Ok(Configured {
         said: format!("{key} {now} · {}", from_when(key)),
-        look: key.starts_with("screen.").then(|| look::of(&new)),
+        look: (key.starts_with("screen.") || key == ENTER).then(|| look::of(&new)),
         engine: match key {
             "model" => new.settings().model.clone().map(|model| Command::SetModel { model }),
             "effort" => new.settings().effort.map(|effort| Command::SetEffort { effort }),

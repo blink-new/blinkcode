@@ -14,6 +14,9 @@ const NEXT_MS: u64 = 3_000;
 /// Something a key does, as the file calls it, with the key it has at first. What people read is
 /// [`crate::app::key_name`].
 pub const ACTIONS: &[(&str, &str)] = &[
+    ("send", "enter"),
+    ("send-now", "ctrl+enter"),
+    ("send-later", "tab"),
     ("commands", "ctrl+p"),
     ("mode", "shift+tab"),
     ("model", "alt+p"),
@@ -33,6 +36,12 @@ pub const ACTIONS: &[(&str, &str)] = &[
     ("pause", "ctrl+z"),
 ];
 
+const LATER: &str = "send-later";
+const NEW_LINE: &str = "new-line";
+const SENDS: [&str; 3] = ["send", "send-now", LATER];
+/// What [`LATER`] is, wherever it is bound to.
+pub const SEND_LATER: Key = Key { ctrl: true, alt: true, ..Key::new(Code::Enter) };
+
 /// They stop, leave, send and close, everywhere. Without them there would be no way out. The
 /// last three are other names of Enter, Tab and Backspace.
 const RESERVED: [&str; 7] = ["ctrl+c", "ctrl+d", "enter", "esc", "ctrl+m", "ctrl+i", "ctrl+h"];
@@ -51,6 +60,16 @@ struct Own {
     target: Target,
     /// As it is written in the file.
     does: String,
+}
+
+impl Own {
+    fn breaks_with_enter(&self) -> bool {
+        self.keys == [Key::new(Code::Enter)] && self.does == NEW_LINE
+    }
+
+    fn sends_without_enter(&self) -> bool {
+        self.keys != [Key::new(Code::Enter)] && SENDS.contains(&&*self.does)
+    }
 }
 
 /// What became of a key.
@@ -86,8 +105,9 @@ impl Shortcuts {
             }
         };
         let mut own: Vec<Own> = Vec::new();
+        let may_break = entries.iter().any(|(name, does)| sends_without_enter(name, does.as_deref()));
         for (name, does) in entries {
-            match line(&name, does.as_deref()) {
+            match line(&name, does.as_deref(), may_break) {
                 Ok(new) => match own.iter().find(|other| collide(&other.keys, &new.keys)) {
                     Some(other) => problems.push(format!(
                         "{name} and {} can't both hold, so {name} is left out",
@@ -99,6 +119,32 @@ impl Shortcuts {
             }
         }
         (Self { own, ..Self::default() }, problems)
+    }
+
+    /// The keys that send, as the person has them in Claude Code, and Enter as a new line when another one sends. What
+    /// their own file says about one of them is nearer, and the rest of that file is about things that are different
+    /// here.
+    pub fn also_send_with(&mut self, theirs: &str) {
+        let theirs = foreign_keys::read(theirs).map(|theirs| theirs.entries).unwrap_or_default();
+        let known: Vec<String> = self.own.iter().map(|own| own.does.clone()).collect();
+        for (name, does) in theirs {
+            let breaks = does.as_deref() == Some(NEW_LINE) && is_enter(&name);
+            let is_for_sending = |does: &String| breaks || SENDS.contains(&&**does) && !known.contains(does);
+            let Some(does) = does.filter(is_for_sending) else { continue };
+            if let Ok(new) = line(&name, Some(&does), true)
+                && !self.own.iter().any(|other| collide(&other.keys, &new.keys))
+            {
+                self.own.push(new);
+            }
+        }
+        if !self.own.iter().any(|own| own.sends_without_enter()) {
+            self.own.retain(|own| !own.breaks_with_enter());
+        }
+    }
+
+    /// Enter writes a new line, and another key sends.
+    pub fn breaks_with_enter(&self) -> bool {
+        self.own.iter().any(Own::breaks_with_enter)
     }
 
     pub fn press(&mut self, key: Key, now: u64) -> Taken {
@@ -183,10 +229,23 @@ pub fn with(text: &str, key: &str, action: &str) -> Result<String, String> {
     Ok(format!("{{\n{}\n}}\n", lines.join(",\n")))
 }
 
-fn line(name: &str, does: Option<&str>) -> Result<Own, String> {
+fn is_enter(name: &str) -> bool {
+    key_named(name.trim()).is_ok_and(|key| key == Key::new(Code::Enter))
+}
+
+fn sends_without_enter(name: &str, does: Option<&str>) -> bool {
+    !is_enter(name) && does.is_some() && line(name, does, false).is_ok_and(|own| own.sends_without_enter())
+}
+
+/// `may_break`: another key sends, so Enter may begin a new line.
+fn line(name: &str, does: Option<&str>, may_break: bool) -> Result<Own, String> {
     let keys = name.split_whitespace().map(key_named).collect::<Result<Vec<_>, _>>()?;
     let first = *keys.first().ok_or("no key is named")?;
-    may_change(first)?;
+    // Enter sends, unless another key does. When, is the person's choice.
+    let is_choice = matches!(does, Some("send-now" | LATER)) || may_break && does == Some(NEW_LINE);
+    if !(keys == [Key::new(Code::Enter)] && is_choice) {
+        may_change(first)?;
+    }
     let target = match does {
         None => Target::Nothing,
         Some(command) if command.starts_with('/') => Target::Command(command.to_owned()),
@@ -196,7 +255,8 @@ fn line(name: &str, does: Option<&str>) -> Result<Own, String> {
                 let names: Vec<_> = ACTIONS.iter().map(|(name, _)| *name).collect();
                 format!("there is no action {action}. There are {}, and any /command", names.join(", "))
             })?;
-            Target::Press(key_named(key)?)
+            // Tab has other meanings where nothing works. This one is only about what was written.
+            Target::Press(if action == LATER { SEND_LATER } else { key_named(key)? })
         }
     };
     Ok(Own { keys, target, does: does.unwrap_or("nothing").to_owned() })
@@ -357,6 +417,50 @@ mod tests {
         assert_eq!(own.press(key("n"), 10), Taken::Command("/new".into()));
         // They stay theirs: we never write into them.
         assert!(with(claude, "f5", "model").unwrap_err().contains("in the form of Claude Code"));
+    }
+
+    /// Lines of Claude Code's own file count for the keys that send, unless ours says something about them.
+    #[test]
+    fn the_keys_that_send_come_along() {
+        let theirs = r#"{"bindings": [{"context": "Chat", "bindings": {"enter": "chat:queueSubmit",
+            "alt+n": "chat:sendNow", "ctrl+e": "chat:externalEditor", "ctrl+enter": "chat:submit"}}]}"#;
+        let (mut own, _) = Shortcuts::read("");
+        own.also_send_with(theirs);
+        assert_eq!(own.press(key("enter"), 0), Taken::Key(SEND_LATER));
+        assert_eq!(own.press(key("alt+n"), 0), Taken::Key(key("ctrl+enter")));
+        assert_eq!(own.press(key("ctrl+enter"), 0), Taken::Key(key("enter")));
+        assert_eq!(own.press(key("ctrl+e"), 0), Taken::Key(key("ctrl+e")), "only those");
+        let (mut own, _) = Shortcuts::read(r#"{"f5": "send-now", "enter": "send-later"}"#);
+        own.also_send_with(theirs);
+        assert_eq!(own.press(key("alt+n"), 0), Taken::Key(key("alt+n")));
+        assert_eq!(own.press(key("f5"), 0), Taken::Key(key("ctrl+enter")));
+        own.also_send_with("no file");
+    }
+
+    /// Many write with Enter and send with Ctrl+Enter. Without a key that sends, Enter stays what it is.
+    #[test]
+    fn enter_writes_a_new_line_when_another_key_sends() {
+        let theirs = |more: &str| {
+            format!(
+                r#"{{"bindings": [{{"context": "Chat", "bindings": {{"enter": "chat:newline"{more}}}}}]}}"#
+            )
+        };
+        let after = |ours: &str, theirs: &str| {
+            let (mut own, problems) = Shortcuts::read(ours);
+            own.also_send_with(theirs);
+            (own.press(key("enter"), 0), own.press(key("ctrl+enter"), 0), own.breaks_with_enter(), problems)
+        };
+        let (line, sends, none) = (Taken::Key(key("ctrl+j")), Taken::Key(key("enter")), Vec::<String>::new());
+        let both = theirs(r#", "ctrl+enter": "chat:submit""#);
+        let changed = (line.clone(), sends.clone(), true, none.clone());
+        assert_eq!(after("{}", &both), changed);
+        // The same as a file of ours, and as a link to theirs.
+        assert_eq!(after(&both, ""), changed);
+        assert_eq!(after(r#"{"enter": "new-line", "ctrl+enter": "send"}"#, ""), changed);
+        let usual = Taken::Key(key("ctrl+enter"));
+        assert_eq!(after("{}", &theirs("")), (sends.clone(), usual, false, none));
+        let (enter, _, breaks, problems) = after(r#"{"enter": "new-line"}"#, "");
+        assert!(enter == sends && !breaks && problems[0].contains("always does the same"), "{problems:?}");
     }
 
     /// CC-872, F-0647: at one second and not at four, and the possible next keys are named.

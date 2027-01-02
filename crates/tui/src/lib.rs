@@ -77,7 +77,7 @@ mod words;
 mod work_list;
 
 pub use all_output::{AllOutput, End};
-pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight};
+pub use app::{App, Attention, Effect, Look, Options, PullRequest, Sandbox, Sight, Waits};
 pub use changes::{Changed, Others, Since, read as read_diff};
 pub use commands::{Choice, CustomCommand, INIT, Model, Price, REVIEW, SessionReply, SessionWish};
 pub use connect::{Connect, KeyHere, Page, Picked, Way};

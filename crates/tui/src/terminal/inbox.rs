@@ -99,6 +99,8 @@ pub enum Message {
     },
     /// The person's own keys, and what to say about it.
     Shortcuts(String, Option<String>),
+    /// The same file of Claude Code.
+    KeysElsewhere(String),
     Changes {
         since: Since,
         found: Result<Option<String>, String>,

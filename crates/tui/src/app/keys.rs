@@ -2,8 +2,10 @@
 
 use std::{cmp::Reverse, collections::HashSet};
 
-use super::{prompts::Sent, *};
-use blinkcode_protocol::message::BROUGHT;
+use super::{
+    in_line::{Later, Sent},
+    *,
+};
 
 use crate::{
     ask::Done,
@@ -80,6 +82,7 @@ impl App {
     fn key(&mut self, key: Key) {
         self.may_move = false;
         self.has_alt |= key.alt && matches!(key.code, Code::Char(_));
+        self.has_ctrl_enter |= key.ctrl && key.code == Code::Enter;
         if key.code != Code::Enter {
             // Only the very next Enter is the second one.
             self.confirmed_message = None;
@@ -88,11 +91,21 @@ impl App {
             self.answered = None;
         }
         (self.pointer, self.clicked) = (None, None);
+        if self.questions.is_empty() && self.holds_key(key) {
+            return;
+        }
         // A question goes before it, and its keys are for that.
         if let Some(action) = self.rekeying.take().filter(|_| self.questions.is_empty()) {
             return self.new_key(action, key);
         }
         match self.shortcuts.press(key, self.now) {
+            // Another meaning of Enter is for what is being written. Everywhere else it takes what is marked.
+            Taken::Key(_)
+                if key == Key { repeat: key.repeat, burst: key.burst, ..Key::new(Code::Enter) }
+                    && !self.is_writing() =>
+            {
+                self.dispatch_key(key, false);
+            }
             Taken::Key(mapped) => self.dispatch_key(mapped, mapped != key),
             Taken::Command(command) => {
                 self.type_command(&command);
@@ -161,7 +174,7 @@ impl App {
             self.agents_key(key);
         } else if self.reading.is_some() {
             self.reading_key(key);
-        } else if self.menu.is_some() && self.menu_key(key) {
+        } else if self.menu.is_some() && !self.sends_past_the_list(key) && self.menu_key(key) {
         } else if self.panel.is_some() {
             self.panel_key(key);
         } else if !rebound && key.ctrl && key.code == Code::Char('p') && self.draft.up_in_multiline() {
@@ -169,6 +182,18 @@ impl App {
         } else {
             self.prompt_key(key);
         }
+    }
+
+    /// The keys go to the prompt, and to nothing that lies over it.
+    fn is_writing(&self) -> bool {
+        let is_covered = self.has_page() || self.menu.is_some() || self.panel.is_some();
+        let is_elsewhere = self.agent_list.is_some() || self.reading.is_some();
+        self.questions.is_empty() && !is_covered && !is_elsewhere && self.marked_in_line().is_none()
+    }
+
+    /// These keys are about the words as they stand there, whatever a list would make of them.
+    fn sends_past_the_list(&self, key: Key) -> bool {
+        key.code == Code::Enter && (key.ctrl || self.second == Some(Again::CtrlX))
     }
 
     /// In the prompt they are a paste. A list to look something up in has one line, so there they were typed:
@@ -343,6 +368,7 @@ impl App {
 
     fn leave(&mut self, key: &str) {
         if self.is_second(&Again::Leave) {
+            self.keep_line();
             self.commands.push(Command::Shutdown);
             self.effects.push(Effect::Quit);
         } else {
@@ -357,7 +383,7 @@ impl App {
                 (false, _) if self.background.count() > 0 => {
                     "stops what runs in the background and leaves".to_owned()
                 }
-                (false, _) if self.has_queue() => "leaves, and drops what is queued".to_owned(),
+                (false, _) if self.has_queue() => "leaves, and keeps what waits as a draft".to_owned(),
                 (false, _) if self.goals.has_loop() => "ends the loop and leaves".to_owned(),
                 (false, _) => "leaves".to_owned(),
             };
@@ -369,7 +395,8 @@ impl App {
 
     /// Paging through the conversation never touches the prompt.
     fn scroll_key(&mut self, key: Key) -> bool {
-        if self.has_page() {
+        let moves_in_line = self.marked_in_line().is_some() && matches!(key.code, Code::Up | Code::Down);
+        if self.has_page() || moves_in_line {
             return false;
         }
         // A row or two of the page before stay, to go on from.
@@ -461,10 +488,21 @@ impl App {
 
     fn prompt_key(&mut self, key: Key) {
         let is_plain = !(key.shift || key.alt || key.ctrl);
+        if self.line_key(key) {
+            return;
+        }
+        if key == (Key { ctrl: true, ..Key::new(Code::Char('y')) }) && self.bring_removed() {
+            return;
+        }
         if self.draft.is_own() && self.own_key(key) {
             return;
         }
         match key.code {
+            // For terminals in which these are no keys of their own.
+            Code::Char('s') if key.ctrl && self.is_second(&Again::CtrlX) => self.send_now(),
+            Code::Enter if is_plain && self.is_second(&Again::CtrlX) => self.send_later(),
+            Code::Enter if key.ctrl && key.alt => self.send_later(),
+            Code::Enter if key.ctrl && !key.shift => self.send_now(),
             Code::Enter if is_plain && self.ends_in_backslash() => {
                 self.draft.key(Code::Backspace.into());
                 self.draft.type_text("\n");
@@ -475,7 +513,10 @@ impl App {
                 self.turn.iter_mut().flat_map(|turn| &mut turn.retry).for_each(|retry| retry.at = now);
                 self.commands.push(Command::RetryNow);
             }
+            Code::Enter if is_plain && self.is_editing_in_line() => self.end_edit(),
+            Code::Enter if is_plain && self.look.enter_waits && self.turn.is_some() => self.send_later(),
             Code::Enter if is_plain => self.send(),
+            Code::Escape if self.is_editing_in_line() => self.leave_edit(),
             // The field says that Esc brings it back, so it must not stop the work.
             Code::Escape if self.has_covered_draft() => self.uncover_draft(),
             // Its place is kept for the next look.
@@ -503,10 +544,17 @@ impl App {
             Code::Char('p') if key.ctrl => self.type_command("/"),
             Code::Char('p') if key.alt => self.type_command("/model "),
             Code::Char('t') if key.alt => self.type_command("/effort "),
-            Code::Tab if is_plain && self.turn.is_some() && !self.draft.is_blank() => self.queue_draft(),
+            Code::Tab if is_plain && self.turn.is_some() && !self.draft.is_blank() => {
+                // One that is changed stays what it was until Enter.
+                if self.look.enter_waits && !self.is_editing_in_line() {
+                    self.send()
+                } else {
+                    self.send_later()
+                }
+            }
             Code::Char('g') if key.ctrl => self.effects.push(Effect::Edit(self.draft.for_editor())),
-            Code::Char('x') if key.ctrl => self.ask_again(Again::Editor, ""),
-            Code::Char('e') if key.ctrl && self.is_second(&Again::Editor) => {
+            Code::Char('x') if key.ctrl => self.ask_again(Again::CtrlX, ""),
+            Code::Char('e') if key.ctrl && self.is_second(&Again::CtrlX) => {
                 self.effects.push(Effect::Edit(self.draft.for_editor()));
             }
             // Down in an editor and a shell, so it does what the arrow does.
@@ -526,13 +574,12 @@ impl App {
                     self.read_more();
                 }
             }
-            Code::Up
-                if is_plain && self.draft.is_empty() && !self.queue.is_empty() && self.browsing.is_none() =>
-            {
-                // The last queued prompt is the one that is thought better of.
-                self.draft = self.queue.pop().unwrap_or_default();
+            Code::Up if is_plain && !self.draft.go_row(false) => {
+                // What waits is nearer than what was sent long ago.
+                if !self.go_to_line() {
+                    self.older();
+                }
             }
-            Code::Up if is_plain && !self.draft.go_row(false) => self.older(),
             Code::Down if is_plain && !self.draft.go_row(true) => self.newer(),
             Code::Up | Code::Down if is_plain => {}
             _ => self.edit_draft(key),
@@ -653,7 +700,7 @@ impl App {
         if self.stopped_at.is_some_and(|at| self.now.saturating_sub(at) < FOLLOWS_MS) {
             return self.stopped_at = Some(self.now);
         }
-        if self.take_back_queue() {
+        if self.take_back_line() {
             return;
         }
         let is_second = self.is_second(&Again::Escape);
@@ -746,7 +793,7 @@ impl App {
             && (mode != PermissionMode::Bypass || self.began_with_all)
     }
 
-    fn send(&mut self) {
+    pub(super) fn send(&mut self) {
         // Whoever has sent something waits for what comes of it, be it a command or what begins the work.
         self.typed_at = None;
         self.send_draft();
@@ -786,12 +833,9 @@ impl App {
                 return self.say("This agent has stopped    esc back");
             }
             self.remember();
-            self.draft.take();
-            // It goes out as one text, so with a paste in it no word of it counts as the person's.
-            let text = if words.is_typed() { text } else { format!("{}{text}{}", BROUGHT.0, BROUGHT.1) };
+            let draft = std::mem::take(&mut self.draft);
             self.typed_at = Some(self.now);
-            self.sent.push(Sent { parts: vec![Part::Text { text: text.clone() }], waits: true });
-            self.commands.push(Command::AgentMessage { agent_id, text });
+            self.send_to_agent(agent_id, draft);
             return;
         }
         if let Some(why) = self.no_session {
@@ -804,21 +848,18 @@ impl App {
             ));
         }
         self.remember();
-        let parts = self.draft.take();
-        self.send_parts(parts);
+        let draft = std::mem::take(&mut self.draft);
+        self.send_prompt(draft);
     }
 
-    /// A model that gets a picture it can't read refuses it, and every later message with it.
-    pub(super) fn send_parts(&mut self, mut parts: Vec<Part>) {
-        if self.is_model_blind() {
-            parts.retain(|part| !matches!(part, Part::Image { .. }));
-        }
+    pub(super) fn send_prompt(&mut self, draft: Composer) {
+        let parts = self.what_goes_out(&draft);
         if parts.is_empty() {
             return self.say("Add text or choose a model that accepts images");
         }
         // Into work that goes on people write one sentence after the other.
         self.typed_at = self.turn.is_some().then_some(self.now);
-        self.sent.push(Sent { parts: parts.clone(), waits: self.turn.is_some() });
+        self.line.sent.push(Sent { parts: parts.clone(), draft, waits: self.turn.is_some() });
         self.commands.push(Command::Prompt { parts });
     }
 
@@ -826,7 +867,7 @@ impl App {
         self.model_title(&self.model)
     }
 
-    fn is_model_blind(&self) -> bool {
+    pub(super) fn is_model_blind(&self) -> bool {
         self.models.iter().any(|model| model.value == self.model && model.is_blind)
     }
 
@@ -845,27 +886,6 @@ impl App {
             self.confirmed_message = Some(text.to_owned());
         }
         is_confirmed
-    }
-
-    /// For when this turn is done. Until then it is ours, and can be taken back.
-    fn queue_draft(&mut self) {
-        if self.shown_agent.is_some() {
-            // It has only one turn, so it hears this while it works or never.
-            return self.say("Agents have no queue    enter send now");
-        }
-        self.remember();
-        self.queue.push(std::mem::take(&mut self.draft));
-    }
-
-    /// After a stop nobody would send what is queued, so all of it goes back to the person.
-    pub(super) fn take_back_queue(&mut self) -> bool {
-        let mut back = Composer::default();
-        for queued in std::mem::take(&mut self.queue) {
-            back.append(&queued);
-        }
-        let has_some = !back.is_empty();
-        self.give_back(back);
-        has_some
     }
 
     /// What is in the prompt, before it is sent or run.
@@ -1069,10 +1089,11 @@ impl App {
                 self.commands.push(Command::Shutdown);
                 self.effects.push(Effect::Quit);
             }
-            Asked::New | Asked::Session(SessionWish::Open(_) | SessionWish::Fork)
-                if self.turn.is_some() || !self.own.is_empty() =>
-            {
-                self.say("Still working. Press Esc to stop before you exit.");
+            // They take this conversation off the screen, so they wait until nothing runs in it.
+            Asked::New if self.is_at_something() => self.wait_in_line("/new"),
+            Asked::Session(SessionWish::Fork) if self.is_at_something() => self.wait_in_line("/fork"),
+            Asked::Session(SessionWish::Open(which)) if self.is_at_something() => {
+                self.wait_in_line(&format!("/resume {which}"));
             }
             Asked::Session(SessionWish::Fork) if self.transcript.has_not_begun() => {
                 self.say("Nothing to fork yet");
@@ -1488,7 +1509,9 @@ impl App {
 
     /// Words of the program for the model, on behalf of the person.
     pub fn send_words(&mut self, words: String) {
-        self.send_parts(vec![Part::Text { text: words }]);
+        let mut draft = Composer::default();
+        draft.put(&words.as_str().into());
+        self.send_prompt(draft);
     }
 
     /// Some words of a theme from a file can't be read. They are shown stronger, and that is said.
@@ -1987,7 +2010,8 @@ impl App {
                 self.questions.done();
                 let mut back = Composer::default();
                 back.set(&words.into());
-                self.in_main_prompt(|app| app.give_back(back));
+                let back = Later { draft: back, is_command: false };
+                self.in_main_prompt(|app| app.give_back(vec![back], false));
                 self.stop();
             }
             Some(Said::Edit(text)) => {

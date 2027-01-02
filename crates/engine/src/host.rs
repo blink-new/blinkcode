@@ -390,6 +390,15 @@ impl Input {
     pub fn wakes(&self) -> bool {
         !matches!(self, Self::Aside(_) | Self::Own(_) | Self::Look)
     }
+
+    fn prompt(&self) -> Option<&Vec<Part>> {
+        if let Self::Prompt(parts) = self { Some(parts) } else { None }
+    }
+
+    /// Whether it is a reason to ask a model.
+    pub fn is_to_be_answered(&self) -> bool {
+        matches!(self, Self::Prompt(_) | Self::Note(_))
+    }
 }
 
 /// One agent, as its tools and the session see it while it works.
@@ -418,6 +427,17 @@ pub(crate) struct AgentHost {
     pub behind: Mutex<BTreeMap<String, Box<dyn Watch>>>,
     /// The turn that runs now.
     pub turn: Mutex<CancellationToken>,
+    /// The answer that is waited for now, with every pause before it. It ends with the turn, or alone when the person
+    /// wants to be read.
+    pub answering: Mutex<CancellationToken>,
+    /// The person wants to be read before anything new begins. Until the next look at the inbox.
+    pub is_hurried: AtomicBool,
+    /// A call of the answer that is carried out now was waited for, and then no longer. What comes after it in that
+    /// answer may have counted on its end.
+    pub has_left_one: AtomicBool,
+    /// What another agent, or the program, wants from it, as long as that is in the inbox. It is no word of the person,
+    /// so they neither see nor change it there.
+    new_tasks: Mutex<Vec<Vec<Part>>>,
     /// A hook wants the turn to end, with its words for the person.
     pub stopped: Mutex<Option<String>>,
     /// The agent that started this one.
@@ -474,6 +494,10 @@ impl AgentHost {
                 background: Mutex::default(),
                 behind: Mutex::default(),
                 turn: Mutex::new(CancellationToken::new()),
+                answering: Mutex::default(),
+                is_hurried: AtomicBool::new(false),
+                has_left_one: AtomicBool::new(false),
+                new_tasks: Mutex::default(),
                 stopped: Mutex::default(),
                 parent: None,
                 depth: 0,
@@ -603,7 +627,41 @@ impl AgentHost {
     /// an interrupt belong to the next turn.
     pub fn take_inbox(&self, turn: &CancellationToken) -> Option<Vec<Input>> {
         let mut inbox = lock(&self.inbox);
-        (!turn.is_cancelled()).then(|| inbox.drain(..).collect())
+        if turn.is_cancelled() {
+            return None;
+        }
+        // Whoever was in a hurry is read now.
+        *lock(&self.answering) = turn.child_token();
+        self.is_hurried.store(false, Ordering::SeqCst);
+        lock(&self.new_tasks).clear();
+        Some(inbox.drain(..).collect())
+    }
+
+    /// The person doesn't want to wait until what they wrote is read: what runs goes on without us, nothing new
+    /// begins, and an answer ends where it is. Nothing happens when all of it was read.
+    pub fn hurry(&self) {
+        // Nobody takes the words out meanwhile, so none is hurried for that was read.
+        let inbox = lock(&self.inbox);
+        if !inbox.iter().any(|input| matches!(input, Input::Prompt(_))) {
+            return;
+        }
+        // First this: a call that begins now either sees it, or has its switch already.
+        self.is_hurried.store(true, Ordering::SeqCst);
+        self.shared.switches.send_all_behind(self.id.as_deref());
+        lock(&self.answering).cancel();
+    }
+
+    /// Nobody waits any longer for this command, which only waits itself. What stands behind it in the same answer
+    /// counted on that, so it doesn't begin before the words were read. False when the person has taken them back.
+    pub fn let_go(&self, call_id: &str) -> bool {
+        // As in `hurry`, nobody takes the words out meanwhile.
+        let inbox = lock(&self.inbox);
+        let is_spoken_to = inbox.iter().any(|input| matches!(input, Input::Prompt(_)));
+        if is_spoken_to {
+            self.is_hurried.store(true, Ordering::SeqCst);
+            self.shared.switches.send_one_behind(self.id.as_deref(), call_id);
+        }
+        is_spoken_to
     }
 
     /// The wishes to make room that wait. Everything else stays for the next turn: a prompt that
@@ -642,6 +700,40 @@ impl AgentHost {
 
     pub fn take_back_prompts(&self) -> Vec<Vec<Part>> {
         take_prompts(&mut lock(&self.inbox))
+    }
+
+    /// Puts `now` in the place of the prompts nobody has read, if those are still `was`, and says what waits after
+    /// that. Everything else in the inbox keeps its place. True when there is something to read by that.
+    pub fn change_unread(&self, request_id: String, was: &[Vec<Part>], now: Vec<Vec<Part>>) -> bool {
+        let mut inbox = lock(&self.inbox);
+        let tasks = lock(&self.new_tasks).clone();
+        let is_theirs = |input: &Input| input.prompt().is_some_and(|parts| !tasks.contains(parts));
+        let unread = || inbox.iter().filter(|input| is_theirs(input)).filter_map(Input::prompt);
+        let changed = unread().eq(was);
+        let prompts = if changed {
+            let mut next = now.iter().cloned().map(Input::Prompt);
+            let keep = |input: Input| if is_theirs(&input) { next.next() } else { Some(input) };
+            let kept: Vec<Input> = inbox.drain(..).filter_map(keep).collect();
+            inbox.extend(kept);
+            inbox.extend(next);
+            now
+        } else {
+            unread().cloned().collect()
+        };
+        let is_news = changed && !prompts.is_empty();
+        // Before the inbox is free: else the words could be told as read first, and as waiting after that.
+        self.emit(EventBody::Unread { request_id, changed, prompts });
+        is_news
+    }
+
+    /// What another agent, or the program, wants this one to do.
+    pub fn give_task(&self, parts: Vec<Part>) {
+        let mut inbox = lock(&self.inbox);
+        lock(&self.new_tasks).push(parts.clone());
+        inbox.push_back(Input::Prompt(parts));
+        drop(inbox);
+        self.woken.notify_one();
+        self.spoken.notify_waiters();
     }
 
     /// Whether something waits that should start a turn.

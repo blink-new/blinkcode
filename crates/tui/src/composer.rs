@@ -107,7 +107,7 @@ pub struct Kept {
     chips: Vec<Chip>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Composer {
     now: State,
     chips: Vec<Chip>,
@@ -308,6 +308,16 @@ impl Composer {
             self.cut = std::mem::take(&mut self.now.words);
             self.now.cursor = 0;
         }
+    }
+
+    /// Ctrl+Y puts these words there from now on.
+    pub fn can_bring_back(&mut self, words: &Words) {
+        self.cut = words.clone();
+    }
+
+    /// Whether Ctrl+Y puts exactly these there.
+    pub fn brings_back(&self, words: &Words) -> bool {
+        self.cut == *words
     }
 
     /// The cursor stays behind this place, or at the end when the text ends before it.

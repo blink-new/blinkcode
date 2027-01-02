@@ -5,23 +5,14 @@ use std::mem::{replace, take};
 
 use blinkcode_protocol::{Message, Role};
 
-use super::*;
+use super::{in_line::InLine, *};
 use crate::menu::Kind;
-
-/// What went out and wasn't read yet. The model reads it when it is done with the step it is at.
-#[derive(Debug)]
-pub struct Sent {
-    pub parts: Vec<Part>,
-    /// It went out while the agent worked, so it can take a while.
-    pub waits: bool,
-}
 
 /// The prompt of a conversation that isn't on the screen. That of the other one stands in [`App`].
 #[derive(Debug, Default)]
 pub struct Prompt {
     draft: Composer,
-    sent: Vec<Sent>,
-    queue: Vec<Composer>,
+    line: InLine,
     covered: Option<Composer>,
     unsent: Option<Composer>,
     browsing: Option<usize>,
@@ -41,7 +32,7 @@ impl App {
     pub(super) fn ask_once_more(&mut self) -> bool {
         let asked = self.transcript_of(None).last_prompt();
         self.in_main_prompt(|app| {
-            let is_free = app.draft.is_empty() && !app.draft.is_own() && app.sent.is_empty();
+            let is_free = app.draft.is_empty() && !app.draft.is_own() && app.line.sent.is_empty();
             let Some(asked) = asked.filter(|_| is_free && app.covered.is_none() && app.unsent.is_none())
             else {
                 return false;
@@ -96,8 +87,7 @@ impl App {
     pub(super) fn change_prompt(&mut self, next: Prompt) -> Prompt {
         Prompt {
             draft: replace(&mut self.draft, next.draft),
-            sent: replace(&mut self.sent, next.sent),
-            queue: replace(&mut self.queue, next.queue),
+            line: replace(&mut self.line, next.line),
             covered: replace(&mut self.covered, next.covered),
             unsent: replace(&mut self.unsent, next.unsent),
             browsing: replace(&mut self.browsing, next.browsing),
@@ -148,7 +138,7 @@ impl App {
 
     /// Something waits for the end of the turn, also when another conversation is on the screen.
     pub(super) fn has_queue(&self) -> bool {
-        !self.queue.is_empty() || !self.parked.1.queue.is_empty()
+        !self.line.later.is_empty() || !self.parked.1.line.later.is_empty()
     }
 
     /// Whether the agent on the screen works.
@@ -157,12 +147,6 @@ impl App {
             Some(id) => self.agents.find(id).is_some_and(|agent| agent.ended.is_none()),
             None => self.turn.is_some(),
         }
-    }
-
-    /// What stands over the prompt until the model has read it.
-    pub(super) fn on_its_way(&self) -> impl Iterator<Item = &Sent> {
-        let is_at_work = self.is_at_work();
-        self.sent.iter().filter(move |sent| sent.waits && is_at_work)
     }
 
     /// The model reads all that has arrived in one message, in its order. A hook or the program can have changed the
@@ -174,7 +158,7 @@ impl App {
         }
         let (mut found, mut from) = (0, 0);
         let (mut counted, mut left) = (0, read.len());
-        for (at, sent) in self.sent.iter().enumerate() {
+        for (at, sent) in self.line.sent.iter().enumerate() {
             let first = sent.parts.first();
             if let Some(place) = read[from..].iter().position(|part| Some(*part) == first) {
                 (found, from) = (at + 1, (from + place + sent.parts.len()).min(read.len()));
@@ -183,40 +167,7 @@ impl App {
                 (counted, left) = (at + 1, left - sent.parts.len());
             }
         }
-        self.sent.drain(..found.max(counted));
-    }
-
-    /// The model won't read these any more, so they belong to the person again.
-    pub(super) fn was_returned(&mut self, prompts: &[Vec<Part>]) {
-        let mut back = Composer::default();
-        for prompt in prompts {
-            let at = self.sent.iter().position(|sent| sent.parts == *prompt).unwrap_or(0);
-            if at < self.sent.len() {
-                self.sent.remove(at);
-            }
-            if !back.is_empty() {
-                back.put(&"\n".into());
-            }
-            back.put(&Words::of(&prompt.iter().collect::<Vec<_>>()));
-        }
-        self.give_back(back);
-    }
-
-    /// Words of the person come back, because nobody has read them. They go into the empty prompt. What is being
-    /// written stays as it is, and then they are put aside.
-    pub(super) fn give_back(&mut self, words: Composer) {
-        if words.is_empty() {
-            return;
-        }
-        let is_free =
-            self.draft.is_empty() && !self.draft.is_own() && self.covered.is_none() && self.unsent.is_none();
-        if is_free {
-            // What was cleared there before can still be brought back.
-            self.draft.append(&words);
-        } else {
-            self.keep_aside(words);
-            self.say("Saved the unsent message as a draft    ctrl+s restore from an empty prompt");
-        }
+        self.line.sent.drain(..found.max(counted));
     }
 
     /// The list over the prompt closes. Over the earlier prompts the line had only what was looked for, so what

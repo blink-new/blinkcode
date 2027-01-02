@@ -164,6 +164,11 @@ pub trait Host: Send + Sync {
         String::new()
     }
 
+    /// The same of Claude Code. Only the keys that send count from it.
+    fn keys_elsewhere(&self) -> String {
+        String::new()
+    }
+
     /// Keep that file.
     fn save_shortcuts(&self, _text: &str) -> Result<(), String> {
         Err("there is no place for them here".into())

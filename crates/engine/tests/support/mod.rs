@@ -486,6 +486,14 @@ impl Drop for GiveBack {
 }
 
 impl Permissions for Rules {
+    fn does(&self, command: &str, _: &std::path::Path) -> blinkcode_engine::Does {
+        if command.starts_with("sleep ") {
+            blinkcode_engine::Does::OnlyReads
+        } else {
+            blinkcode_engine::Does::Anything
+        }
+    }
+
     fn refuses_questions(&self) -> Option<String> {
         self.refuses_questions.then(|| "a setting refuses it".to_owned())
     }

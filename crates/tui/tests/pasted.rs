@@ -275,7 +275,7 @@ fn two_hints_never_share_the_end_of_a_row() {
     assert_eq!(end(&screen), "ctrl+o to read", "{screen}");
     let screen = person.types(" and now?");
     let end = end(&screen);
-    assert!(end.starts_with("and now?") && end.ends_with("enter send now    tab after this"), "{screen}");
+    assert!(end.starts_with("and now?") && end.ends_with("ctrl+x ctrl+s now    tab after this"), "{screen}");
     assert!(!end.contains("ctrl+o"), "{screen}");
 }
 

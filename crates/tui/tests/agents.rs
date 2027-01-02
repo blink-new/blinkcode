@@ -318,7 +318,7 @@ fn how_a_prompt_goes_out_covers_none_of_its_words() {
     for count in 1..40 {
         let screen = person.types(&format!("word{count:02} "));
         let has_all = (1..=count).all(|at| screen.contains(&format!("word{at:02}")));
-        assert!(has_all && screen.contains("enter send now    tab after this"), "{count}: {screen}");
+        assert!(has_all && screen.contains("ctrl+x ctrl+s now    tab after this"), "{count}: {screen}");
     }
 }
 

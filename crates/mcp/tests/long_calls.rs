@@ -12,13 +12,15 @@ use blinkcode_api::{AgentRequest, SessionHost, ToolError, ToolOutput};
 use blinkcode_protocol::{Question, Todo, ToolSpec};
 use serde_json::json;
 use support::{Bench, nothing::context_in, text};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 /// A session that takes notes about work in the background.
 #[derive(Default)]
 struct Notes {
     started: Mutex<Vec<(String, String)>>,
     ended: Mutex<Vec<(String, String, bool)>>,
+    /// The person wants nobody to wait for the call any longer.
+    sent_away: Notify,
 }
 
 #[async_trait::async_trait]
@@ -42,6 +44,9 @@ impl SessionHost for Notes {
 
     fn is_listed(&self, _: &str) -> bool {
         false
+    }
+    async fn sent_to_background(&self, _: &str) {
+        self.sent_away.notified().await;
     }
     fn background_started(&self, id: &str, title: &str) {
         self.started.lock().unwrap().push((id.into(), title.into()));
@@ -78,6 +83,24 @@ async fn a_long_call_goes_on_in_the_background() {
     std::fs::write(&other, "").unwrap();
     support::until("the other is done too", || notes.ended.lock().unwrap().len() == 2).await;
     assert_eq!(notes.ended.lock().unwrap()[1].0, "mcp_2");
+}
+
+/// F-0202, F-0630: ctrl+b, or a message that doesn't wait, and its time isn't up.
+#[tokio::test]
+async fn a_call_goes_to_the_background_by_hand() {
+    let bench = Bench::with(&["good"], |options| options.background_after = None);
+    bench.connected("good").await;
+    let (slow, sign) = (bench.tool("mcp__good__wait_for"), bench.path("sign"));
+    let notes = Arc::new(Notes::default());
+    notes.sent_away.notify_one();
+    let context = context_in(bench.cancel.clone(), mpsc::unbounded_channel().0, notes.clone());
+    let output = slow.run(json!({"file": &sign}), context).await.unwrap();
+    assert!(
+        text(&output.content)
+            .contains("doesn't want to wait for it, so it goes on in the background as mcp_1")
+    );
+    std::fs::write(&sign, "").unwrap();
+    support::until("the call is done", || !notes.ended.lock().unwrap().is_empty()).await;
 }
 
 /// CC-809, CX-195: the server does the work as a job and is asked how far it is.

@@ -137,6 +137,8 @@ impl App {
             return;
         }
         self.changes += 1;
+        // They were for the conversation that goes now.
+        self.line.forget_keys();
         self.selecting.clear();
         self.transcript.close_peeked();
         self.close_list();

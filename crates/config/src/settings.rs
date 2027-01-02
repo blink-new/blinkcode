@@ -99,6 +99,8 @@ settings! {
 
         /// How the screen looks and behaves.
         screen "screen": Screen = Join, Person;
+        /// What keys do while the agent works.
+        while_working "whileWorking": WhileWorking = Join, Person;
         /// A command that prints the status line.
         status_line "statusLine": Option<StatusLine> = Replace, Trusted;
         /// New versions of the program.
@@ -535,6 +537,13 @@ settings! {
         respect_gitignore "respectGitignore": Option<bool> = Replace, Person;
     }
 
+    /// What keys do while the agent works.
+    pub struct WhileWorking {
+        /// What Enter does with a message: `steer` sends it into the work, where it is read at the next step, and
+        /// `queue` keeps it for after this turn. Tab does the other one. Ctrl+Enter sends at once.
+        enter "enter": Option<EnterDoes> = Replace, Person;
+    }
+
     /// The line under the prompt: ready parts, or a command that prints it.
     pub struct StatusLine {
         /// The command line.
@@ -633,6 +642,13 @@ words! {
         Normal = "normal" | "default",
         Verbose = "verbose",
         Focus = "focus",
+    }
+
+    /// What Enter does with a message while the agent works.
+    pub enum EnterDoes {
+        #[default]
+        Steer = "steer",
+        Queue = "queue",
     }
 
     /// How the program calls for attention.

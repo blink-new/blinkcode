@@ -90,6 +90,8 @@ fn is_urgent(command: &Command) -> bool {
         command,
         Command::Interrupt
             | Command::Prompt { .. }
+            | Command::ReadNow { .. }
+            | Command::ChangeUnread { .. }
             | Command::Context
             | Command::Usage
             | Command::Stop { .. }

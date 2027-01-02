@@ -39,6 +39,28 @@ impl AgentHost {
         Ok((id, work))
     }
 
+    /// Nobody waits for this work any more. What came of it wakes the one who gave the order.
+    pub(crate) fn leave_order(self: &Arc<Self>, id: &str, about: &str, work: Working) {
+        lock(&self.background).insert(id.to_owned(), format!("agent {id}: {about}"));
+        let (host, id) = (Arc::clone(self), id.to_owned());
+        tokio::spawn(async move {
+            let done = work.await;
+            let mut text = match (done.outcome, done.error) {
+                (TurnOutcome::Done, _) => format!("Agent {id} is done."),
+                (_, Some(error)) => format!("Agent {id} failed: {}", host.fit_report(&id, &error)),
+                (_, None) => format!("Agent {id} was stopped before it was done."),
+            };
+            if !done.words.trim().is_empty() {
+                // It may have read anything, so its words end no mark of ours.
+                let report = host.fit_report(&id, &done.words);
+                text.push_str(&format!("\n\n<agent-report id=\"{id}\">\n{report}\n</agent-report>"));
+            }
+            // First this: whoever waits until nothing runs any more must find it.
+            host.deliver(Input::Note(text));
+            lock(&host.background).remove(&id);
+        });
+    }
+
     /// Gives an agent that rests more to do. It remembers its work. One that is still at work
     /// reads the words before its next step, and the error says so.
     pub(crate) fn go_on(

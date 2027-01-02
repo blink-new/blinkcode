@@ -100,6 +100,8 @@ impl Waits {
             | EventBody::PlanAnswered { .. }
             // Nobody waits for these.
             | EventBody::PromptsReturned { .. }
+            | EventBody::AnswerCut
+            | EventBody::Unread { .. }
             | EventBody::Scheduled { .. }
             | EventBody::Unscheduled { .. }
             | EventBody::Schedules { .. }

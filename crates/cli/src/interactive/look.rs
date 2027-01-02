@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use blinkcode_config::{Config, Edit, Level, Notify, Options, Paths};
+use blinkcode_config::{Config, Edit, EnterDoes, Level, Notify, Options, Paths};
 use blinkcode_protocol::PermissionMode;
 use blinkcode_tui::{Attention, Look, ThemeFile, View};
 
@@ -42,6 +42,7 @@ pub fn of(config: &Config) -> Look {
             Some(blinkcode_config::View::Normal) | None => View::Normal,
         },
         steps: false,
+        enter_waits: config.settings().while_working.enter == Some(EnterDoes::Queue),
     }
 }
 

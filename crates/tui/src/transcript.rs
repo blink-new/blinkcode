@@ -645,6 +645,15 @@ impl Transcript {
         self.items.truncate(self.live_from);
     }
 
+    /// The person didn't wait for the end of this answer. What was written of it is its message by now. Half a call
+    /// was never one.
+    pub fn was_cut(&mut self) {
+        self.void_live();
+        if matches!(self.items.last(), Some(Item { body: Body::Answer(_), .. })) {
+            self.note("Cut off to read what you wrote", SOFT);
+        }
+    }
+
     /// A call that a rule refused, or that needed a person when nobody was there.
     pub fn refused(&mut self, call: &ToolCall, reason: &str) {
         if self.open_tool(&call.id).is_none() {
@@ -971,14 +980,28 @@ impl Transcript {
         self.forget_old_output();
     }
 
+    /// The calls that the model waits for: what each does, and since when.
+    pub fn runs_now(&self) -> Vec<(String, u64)> {
+        let recent = self.items.iter().rev().take(256);
+        let mut runs: Vec<_> = recent
+            .filter_map(|item| match &item.body {
+                Body::Tool(tool) if !tool.is_own => match tool.state {
+                    State::Running { since } => Some((tool.object.clone(), since)),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        runs.reverse();
+        runs
+    }
+
     /// A command or an agent that the turn waits for, and that can go on without it. With `false` when
     /// it is on the screen and hasn't started.
     pub fn can_go_on(&self) -> Option<(String, bool)> {
         let find = |wanted: fn(&Tool) -> bool| {
             self.items.iter().rev().take(256).find_map(|item| match &item.body {
-                Body::Tool(tool) if wanted(tool) && matches!(&*tool.verb, "Run" | "Agent") => {
-                    Some(tool.call_id.clone())
-                }
+                Body::Tool(tool) if wanted(tool) && tool.can_go_on() => Some(tool.call_id.clone()),
                 _ => None,
             })
         };
@@ -2189,6 +2212,11 @@ impl Tool {
         }
     }
 
+    /// A command, an agent, or a call of somebody's server, which has its name in front.
+    fn can_go_on(&self) -> bool {
+        matches!(&*self.verb, "Run" | "Agent") || self.verb == "Use" && self.object.contains(" › ")
+    }
+
     fn is_running(&self) -> bool {
         matches!(self.state, State::Running { .. })
     }
@@ -2270,6 +2298,9 @@ impl Tool {
             (self.state, self.result) = (State::Done, Line::new(what, SOFT));
             (self.no_call, self.detail) =
                 (Some(NoCall::TriesAgain), Detail::Output(Printed::message(&output)));
+        } else if display.and_then(|display| display.get("held_back")).is_some_and(|held| held == true) {
+            // The person wanted to be read first, so nothing went wrong.
+            (self.state, self.result, self.detail) = (State::Done, Line::new("not run", SOFT), Detail::None);
         } else if let Some(answer) = answer {
             (self.state, self.result) = (State::Done, Line::new(answer, SOFT));
             // What the model is told isn't for the person. Their own words are.

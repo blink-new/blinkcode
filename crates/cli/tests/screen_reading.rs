@@ -301,7 +301,7 @@ async fn a_message_reaches_the_work_and_another_waits() {
     terminal.type_text("third").unwrap();
     terminal.wait_for_marked("third").unwrap();
     terminal.press(Key::Tab).unwrap();
-    terminal.wait_for("up takes it back").unwrap();
+    terminal.wait_for("after this turn").unwrap();
     say(&terminal, "second");
     terminal.wait_for("Both done.").unwrap();
     terminal.wait_for("And the third.").unwrap();

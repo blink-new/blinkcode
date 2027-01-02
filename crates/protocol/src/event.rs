@@ -57,6 +57,16 @@ pub enum EventBody {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// The answer to `Command::ChangeUnread`: what waits to be read now, in its order. Not in the session's file.
+    Unread {
+        request_id: String,
+        /// False when it came too late, and then nothing was changed.
+        changed: bool,
+        prompts: Vec<Vec<Part>>,
+    },
+    /// The person didn't want to wait for the end of this answer, so it ends here and the turn goes on with their
+    /// words. What was written of it is the message before this, unless it was nothing yet.
+    AnswerCut,
     /// Live text. Never written to the session file: `MessageAdded` holds the result.
     TextDelta {
         text: String,
@@ -87,7 +97,8 @@ pub enum EventBody {
         /// For the screen only. The model never sees it. All keys are optional: `summary`, a
         /// few words on what came of it (`12 passed`, `exit 101`); `path` and `diff`, a file
         /// and its change as a unified diff with three lines around each part; `never_ran`, when
-        /// nobody could make a call of what the model sent, so that it mostly tries again.
+        /// nobody could make a call of what the model sent, so that it mostly tries again; `held_back`, when
+        /// the person wanted to be read before it began.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         display: Option<Value>,
     },
@@ -456,6 +467,7 @@ impl EventBody {
         !matches!(
             self,
             Self::TextDelta { .. }
+                | Self::Unread { .. }
                 | Self::ReasoningDelta { .. }
                 | Self::ToolCallDelta { .. }
                 | Self::ToolOutputDelta { .. }

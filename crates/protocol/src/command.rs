@@ -11,6 +11,25 @@ pub enum Command {
     Prompt {
         parts: Vec<Part>,
     },
+    /// Every prompt that waits is read at once, and not after this step. A command, a server's call or an agent that
+    /// runs goes on in the background, and an answer that is being written ends where it is. The turn goes on with
+    /// the words. Nothing happens when nothing waits.
+    ReadNow {
+        /// What was written to this agent, in place of the main one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+    },
+    /// Put these prompts in the place of those the model hasn't read yet: changed, in another order, or fewer. All at
+    /// once, and only if `was` is still what waits. Otherwise nothing happens, because the model has read some of
+    /// them. `EventBody::Unread` says which it was.
+    ChangeUnread {
+        request_id: String,
+        was: Vec<Vec<Part>>,
+        now: Vec<Vec<Part>>,
+        /// What was written to this agent, in place of the main one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_id: Option<String>,
+    },
     /// Stop the running turn. What was done stays done and is recorded.
     Interrupt,
     /// What stands behind `/loop`: a prompt that comes again and again, with how often in front

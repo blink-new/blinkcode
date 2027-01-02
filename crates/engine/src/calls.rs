@@ -16,7 +16,7 @@ use tokio::{
     task::{JoinSet, spawn_blocking},
     time::Instant,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::AbortOnDropHandle};
 
 use crate::{
     Does, Files, PermissionCheck, Verdict, Watch,
@@ -35,6 +35,8 @@ struct Interrupted;
 
 /// Whoever waits longer than this is told for what.
 const UNNOTICED: Duration = Duration::from_millis(300);
+/// So long a command that only waits may still come to its end after the person has written.
+const MAY_END: Duration = Duration::from_secs(2);
 /// Calls that only read run side by side, up to this many.
 const SIDE_BY_SIDE: usize = 10;
 /// A last line of defence. Tools limit their results far below this and say where the rest is.
@@ -74,6 +76,7 @@ impl AgentHost {
         cancel: &CancellationToken,
     ) -> CallsDone {
         self.hear_of_hooks().await;
+        self.has_left_one.store(false, Ordering::SeqCst);
         // It knows the tool from last time, or from the instructions of the project.
         let is_missing =
             |call: &ToolCall| call.name.contains("mcp__") && self.tools.take(&call.name).is_err();
@@ -85,7 +88,10 @@ impl AgentHost {
         }
         let mut plans = self.plan(&calls);
         let all_unreadable = plans.iter().all(|plan| matches!(plan, Plan::Refused(_) | Plan::NoCall(_)));
-        self.ask_about_many(&mut plans).await;
+        // Nobody is asked about what won't run.
+        if !self.is_hurried.load(Ordering::SeqCst) {
+            self.ask_about_many(&mut plans).await;
+        }
         let mut results: Vec<Option<ToolResult>> = vec![None; calls.len()];
         let mut at = 0;
         while at < plans.len() {
@@ -187,12 +193,26 @@ impl AgentHost {
         // From here on it can also be ended alone.
         let held = self.shared.switches.hold(self.id.as_deref(), &id, cancel.child_token());
         let cancel = held.stop.clone();
+        if self.is_hurried.load(Ordering::SeqCst) {
+            // What ran before it may not be over, and the person may want something else by now.
+            let text = "Not run: the person wrote something before it began. Read that first. Then call it again if it is \
+                        still wanted.";
+            return self.hold_back(&id, text);
+        }
         let (live, mut pieces) = mpsc::unbounded_channel();
         let mut context = self.context(&id, live, &cancel);
         let mut access = match ready.tool.access(&ready.input, &context) {
             Ok(access) => access,
             Err(error) => return self.finish(&id, refused(error.to_string()), Duration::ZERO, None),
         };
+        // An agent can change files, also that of a skill, and its call says nothing of them.
+        let only_looks = matches!(access, Access::None | Access::Read { .. })
+            && ![TASK, "Skill"].contains(&ready.call.name.as_str());
+        if self.has_left_one.load(Ordering::SeqCst) && !only_looks {
+            let text = "Not run: what you called before it went on in the background and may not be over. Call it again if \
+                        it doesn't depend on that, or once that has ended.";
+            return self.hold_back(&id, text);
+        }
         let mut before = self.before_call(&ready, &access, &cancel).await;
         if let Some(reason) = before.block {
             if let Access::Write { paths } = &access {
@@ -243,6 +263,10 @@ impl AgentHost {
             Access::Read { paths } | Access::Write { paths } => paths.clone(),
             _ => Vec::new(),
         };
+        let _let_go = self.only_waits(&access).then(|| {
+            let (host, id) = (Arc::clone(&self), id.clone());
+            AbortOnDropHandle::new(tokio::spawn(async move { host.let_go_when_spoken_to(&id).await }))
+        });
         let Ok(watch) = self.watch(&id, &access, &context.confinement, &cancel).await else {
             return self.finish(&id, not_run(&id), Duration::ZERO, None);
         };
@@ -258,6 +282,10 @@ impl AgentHost {
             has_ended();
         }
         let took = started.elapsed().saturating_sub(self.waited.so_far() - asked);
+        // Whether a key sent it there, its time was up or it waits for input.
+        if let Ok(ToolOutput { goes_on: Some(GoesOn { began_there: false, .. }), .. }) = &outcome {
+            self.has_left_one.store(true, Ordering::SeqCst);
+        }
         if let (Access::Execute { command, .. }, Ok(ToolOutput { exit_code: Some(code), .. })) =
             (&access, &outcome)
         {
@@ -282,6 +310,28 @@ impl AgentHost {
         result.content.extend(told.map(|text| ToolContent::Text { text }));
         let told = result.content.len().saturating_sub(of_the_tool);
         self.finish(&id, result, took, with_told(display, told))
+    }
+
+    /// A call that has not begun and doesn't any more. On the screen that is no failure.
+    fn hold_back(&self, id: &str, why: &str) -> ToolResult {
+        self.finish(id, ToolResult::error(id, why), Duration::ZERO, Some(json!({"held_back": true})))
+    }
+
+    /// A command that works is waited for when the person says something. One that only lets time pass isn't worth that.
+    fn only_waits(&self, access: &Access) -> bool {
+        let Access::Execute { command, cwd, .. } = access else { return false };
+        checks::has_a_wait(command) && self.shared.parts.permissions.does(command, cwd) == Does::OnlyReads
+    }
+
+    /// Such a command goes on in the background soon after the person has written, so that they are read.
+    async fn let_go_when_spoken_to(&self, id: &str) {
+        loop {
+            self.is_spoken_to().await;
+            tokio::time::sleep(MAY_END).await;
+            if self.let_go(id) {
+                return;
+            }
+        }
     }
 
     /// Instructions of a folder count from the moment work gets there. They go into the result,
