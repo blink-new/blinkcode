@@ -83,6 +83,8 @@ use crate::{
 const COMMAND_QUEUE: usize = 256;
 /// How long the session may take to end its work after the screen has closed.
 const GOODBYE: Duration = Duration::from_secs(2);
+/// The first thing somebody does goes before what nobody waits for.
+const AFTER_THE_START: Duration = Duration::from_secs(1);
 
 /// How to show the session. They mean nothing to a run without a screen.
 #[derive(Debug, Args)]
@@ -721,12 +723,16 @@ async fn relay(
     let asked = look_at_account(&paying, &inbox, &now.started.who_pays);
     let answered = inbox.clone();
     tokio::spawn(async move { asked.await.into_iter().for_each(|help| answered.trouble(help)) });
-    let of_week = paying.clone();
-    let _ = std::thread::Builder::new().name("week".into()).spawn(move || of_week.week());
     // Lists of all folders and their search have the sessions of programs that were killed, too. Nobody waits for it, and
-    // neither does the end of the program.
+    // neither does the end of the program. What was spent in the last days is for `/usage`, and comes after a moment of
+    // rest: on a computer with two cores both together would hold up whoever opens a list at once.
     let refresh = || Store::open(Paths::from_env().ok()?.data).ok()?.refresh_index().ok();
-    let _ = std::thread::Builder::new().name("session-index".into()).spawn(refresh);
+    let of_week = paying.clone();
+    let _ = std::thread::Builder::new().name("session-index".into()).spawn(move || {
+        refresh();
+        std::thread::sleep(AFTER_THE_START);
+        of_week.week();
+    });
     // While a new provider is made ready, events go on and later commands wait: the next prompt is
     // for the new model.
     let mut switching: Option<JoinHandle<Command>> = None;

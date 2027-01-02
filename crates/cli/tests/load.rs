@@ -678,7 +678,8 @@ async fn the_list_of_50_000_sessions_opens_at_once() {
         let file = folder.join(format!("s{i:07}.jsonl"));
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
     }
-    let terminal = person::open(&stage, &[], &[]);
+    // Two processors, as many computers in a cloud have. With more of them nobody sees what else runs at the start.
+    let terminal = person::open_shell(&stage, r#"exec taskset -c 0,1 "$BLINKCODE""#, &[]);
     terminal.wait_until("the session to begin", has_begun).unwrap();
     let start = Instant::now();
     terminal.type_text("/resume ").unwrap();
