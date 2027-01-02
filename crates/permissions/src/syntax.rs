@@ -3,9 +3,13 @@
 //! Commands run in Bash, Zsh or `sh`, whichever is there, so this reader is strict on purpose:
 //! it accepts what all of them read in one way, and refuses the rest with a reason. A refusal
 //! is a question to the person, never a guess. `tests/shells.rs` compares it with real shells.
+//!
+//! What only Bash and Zsh have is read only where one of them runs the line: see [`Dialect`].
 
 use blinkcode_protocol::hides;
 use thiserror::Error;
+
+use crate::facts::is_name;
 
 /// Longer lines are asked about: nobody can check them at a glance.
 const MOST_CHARACTERS: usize = 10_000;
@@ -21,6 +25,24 @@ pub(crate) type Read<T> = Result<T, Unreadable>;
 
 pub(crate) fn refuse<T>(why: impl Into<String>) -> Read<T> {
     Err(Unreadable(why.into()))
+}
+
+/// Who reads the text. dash and BusyBox take `ls &>x evil` for two commands, and Bash for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Dialect {
+    /// Bash or Zsh.
+    #[default]
+    Bash,
+    /// Whatever `sh` is on this computer: dash, BusyBox, or Bash under that name. So only what they all
+    /// read in the same way.
+    Sh,
+}
+
+impl Dialect {
+    /// Of a shell by the name of its program.
+    pub(crate) fn of(name: &str) -> Self {
+        if matches!(name, "bash" | "zsh") { Self::Bash } else { Self::Sh }
+    }
 }
 
 /// What stands between a command and the one before it.
@@ -106,6 +128,8 @@ pub(crate) struct Assignment {
 pub(crate) struct Redirect {
     pub kind: RedirectKind,
     pub target: Pieces,
+    /// `&>` for an `sh`. Some end the command in front of it there and run it in the background.
+    pub may_part: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,13 +202,14 @@ pub(crate) enum Sum {
 
 #[derive(Debug, Clone)]
 pub(crate) struct Tree {
+    pub dialect: Dialect,
     pub root: Node,
     pub texts: Vec<Pieces>,
     /// The name of every function that is defined anywhere in it, each time.
     pub functions: Vec<String>,
 }
 
-pub(crate) fn parse(source: &str) -> Read<Tree> {
+pub(crate) fn parse(source: &str, dialect: Dialect) -> Read<Tree> {
     let text: Vec<char> = source.chars().collect();
     if text.len() > MOST_CHARACTERS {
         return refuse(format!("it is longer than {MOST_CHARACTERS} characters"));
@@ -206,6 +231,7 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
         previous = c;
     }
     let mut parser = Parser {
+        dialect,
         text,
         at: 0,
         depth: 0,
@@ -221,7 +247,7 @@ pub(crate) fn parse(source: &str) -> Read<Tree> {
     if !parser.waiting.is_empty() {
         return refuse("the text after `<<` is missing");
     }
-    Ok(Tree { root, texts: parser.texts, functions: parser.functions })
+    Ok(Tree { dialect, root, texts: parser.texts, functions: parser.functions })
 }
 
 struct Waiting {
@@ -232,6 +258,7 @@ struct Waiting {
 }
 
 struct Parser {
+    dialect: Dialect,
     text: Vec<char>,
     at: usize,
     depth: u32,
@@ -248,6 +275,14 @@ const RESERVED: [&str; 19] = [
 ];
 
 impl Parser {
+    /// Everything that `sh` doesn't have goes through here.
+    fn only_in_bash(&self, what: &str) -> Read<()> {
+        match self.dialect {
+            Dialect::Bash => Ok(()),
+            Dialect::Sh => refuse(format!("not every `sh` reads `{what}` as Bash does")),
+        }
+    }
+
     fn peek(&self) -> Option<char> {
         self.text.get(self.at).copied()
     }
@@ -401,7 +436,9 @@ impl Parser {
             if self.starts("||") || !self.eat("|") {
                 break;
             }
-            self.eat("&");
+            if self.eat("&") {
+                self.only_in_bash("|&")?;
+            }
             self.blanks_and_lines()?;
             parts.push(self.command()?);
         }
@@ -428,6 +465,7 @@ impl Parser {
             Some("for") => self.for_loop()?,
             Some("case") => self.case()?,
             Some("function") => {
+                self.only_in_bash("function")?;
                 self.at += "function".len();
                 self.blanks();
                 let name = self.plain_name()?;
@@ -442,6 +480,7 @@ impl Parser {
             }
             Some(word) => return refuse(format!("`{word}` stands where a command should start")),
             None if self.starts("((") => {
+                self.only_in_bash("((")?;
                 self.at += 2;
                 Compound::Sum(self.sum("))")?)
             }
@@ -454,6 +493,7 @@ impl Parser {
                 Compound::Subshell(body)
             }
             None if self.starts("[[") && matches!(self.peek_at(2), Some(' ' | '\t' | '\n')) => {
+                self.only_in_bash("[[")?;
                 self.at += 2;
                 Compound::Test(self.test()?)
             }
@@ -504,6 +544,7 @@ impl Parser {
         self.at += 3;
         self.blanks();
         if self.eat("((") {
+            self.only_in_bash("for ((")?;
             let mut header = self.sum(";")?;
             header.extend(self.sum(";")?);
             header.extend(self.sum("))")?);
@@ -537,7 +578,7 @@ impl Parser {
                 Some('<' | '>') if self.peek_at(1) != Some('(') => {
                     return refuse("a list of words is not finished");
                 }
-                Some(_) => words.extend(braces(self.word()?)?),
+                Some(_) => words.extend(braces(self.word()?, self.dialect)?),
             }
         }
     }
@@ -571,7 +612,9 @@ impl Parser {
                 }
             }
             let body = self.list(&["esac", ";;"])?;
-            let _ = self.eat(";;&") || self.eat(";;") || self.eat(";&");
+            if self.eat(";;&") || !self.eat(";;") && self.eat(";&") {
+                self.only_in_bash(";&")?;
+            }
             arms.push((patterns, body));
         }
     }
@@ -584,6 +627,11 @@ impl Parser {
         }
         // One level deeper than its parts, so that `f() { f() { …` ends.
         let body = self.deeper(Self::command)?;
+        if let Node::Compound(_, redirects) = &body
+            && redirects.iter().any(|redirect| redirect.may_part)
+        {
+            return refuse("for some `sh` a command ends at `&>`, and then there is no such function");
+        }
         self.functions.push(name.clone());
         Ok(Compound::Function { name, body })
     }
@@ -718,6 +766,12 @@ impl Parser {
             }
             match self.peek() {
                 None | Some('\n' | ';' | '&' | '|' | ')') => break,
+                // What stands behind the file is a command of its own for some.
+                _ if simple.redirects.iter().any(|redirect| redirect.may_part) => {
+                    return refuse(
+                        "for some `sh` a command ends at `&>`, and another one begins behind the file",
+                    );
+                }
                 Some('(') => {
                     return self.maybe_function(simple);
                 }
@@ -733,7 +787,7 @@ impl Parser {
             if matches!(self.peek(), Some('<' | '>')) && names_a_descriptor(&word) {
                 return refuse("`{name}>` can't be followed");
             }
-            simple.words.extend(braces(word)?);
+            simple.words.extend(braces(word, self.dialect)?);
         }
         if simple.words.is_empty() && simple.assignments.is_empty() && simple.redirects.is_empty() {
             return refuse(format!("a command is missing before `{}`", self.here()));
@@ -752,7 +806,12 @@ impl Parser {
         self.at += 1;
         self.blanks();
         match name {
-            Some(name) if self.eat(")") => Ok(Node::Compound(Box::new(self.function(name)?), Vec::new())),
+            Some(name) if self.eat(")") => {
+                if !is_name(&name) {
+                    self.only_in_bash(&format!("{name}()"))?;
+                }
+                Ok(Node::Compound(Box::new(self.function(name)?), Vec::new()))
+            }
             _ => refuse("shells read a bracket in this place in different ways"),
         }
     }
@@ -768,6 +827,7 @@ impl Parser {
         let start = match (self.text.get(after), self.text.get(after + 1)) {
             (Some('='), _) => after + 1,
             (Some('+'), Some('=')) => {
+                self.only_in_bash("+=")?;
                 untold = true;
                 after + 2
             }
@@ -780,6 +840,7 @@ impl Parser {
         };
         self.at = start;
         if self.eat("(") {
+            self.only_in_bash("=(")?;
             let mut value = Vec::new();
             loop {
                 self.blanks_and_lines()?;
@@ -811,9 +872,11 @@ impl Parser {
             }
             return Ok(None);
         }
+        let may_part = self.dialect == Dialect::Sh && !numbered && self.starts("&>");
         let kind = if !numbered && (self.eat("&>>") || self.eat("&>")) {
             RedirectKind::Write
         } else if self.eat("<<<") {
+            self.only_in_bash("<<<")?;
             RedirectKind::Text
         } else if self.eat("<<") {
             return self.text_ahead().map(|text| Some(vec![text]));
@@ -834,6 +897,7 @@ impl Parser {
             if !writes || numbered {
                 return refuse("where an output goes can't be followed");
             }
+            self.only_in_bash(">&")?;
             RedirectKind::Write
         } else if self.eat(">>") || self.eat(">|") || self.eat(">") {
             RedirectKind::Write
@@ -856,7 +920,7 @@ impl Parser {
         if target.iter().any(|piece| matches!(piece, Piece::Open)) && kind != RedirectKind::Text {
             return refuse("shells read braces after `>` in different ways");
         }
-        Ok(Some(vec![Redirect { kind, target }]))
+        Ok(Some(vec![Redirect { kind, target, may_part }]))
     }
 
     fn text_ahead(&mut self) -> Read<Redirect> {
@@ -878,7 +942,7 @@ impl Parser {
         let place = self.texts.len();
         self.texts.push(Vec::new());
         self.waiting.push(Waiting { end, literal, tabs, place });
-        Ok(Redirect { kind: RedirectKind::Text, target: vec![Piece::Below(place)] })
+        Ok(Redirect { kind: RedirectKind::Text, target: vec![Piece::Below(place)], may_part: false })
     }
 
     /// Reads the text of one `<<`, which starts right here.
@@ -934,6 +998,7 @@ impl Parser {
             return refuse("it is nested too deeply");
         }
         let mut inner = Self {
+            dialect: self.dialect,
             text,
             at: 0,
             depth: self.depth + 1,
@@ -963,6 +1028,7 @@ impl Parser {
             match c {
                 ' ' | '\t' | '\n' | ';' | '&' | '|' | ')' => break,
                 '<' | '>' if first && self.peek_at(1) == Some('(') => {
+                    self.only_in_bash(&format!("{c}("))?;
                     self.at += 1;
                     let script = self.bracketed()?;
                     pieces.push(Piece::Process(Box::new(script)));
@@ -1058,6 +1124,10 @@ impl Parser {
                 }
             }
         }
+        // BusyBox reads `&&` behind this word as a word too, wherever it stands.
+        if matches!(pieces.as_slice(), [Piece::Text { text, quoted: false }] if text == "[[") {
+            self.only_in_bash("[[")?;
+        }
         Ok(pieces)
     }
 
@@ -1080,7 +1150,10 @@ impl Parser {
                 Some(_) => end += 1,
             }
         }
-        let class = self.text[self.at + 1..end].iter().collect();
+        let class: String = self.text[self.at + 1..end].iter().collect();
+        if class.starts_with('^') {
+            self.only_in_bash("[^")?;
+        }
         self.at = end + 1;
         Ok(Some(class))
     }
@@ -1151,6 +1224,7 @@ impl Parser {
                 self.deeper(|parser| parser.braced(quoted))
             }
             '\'' if !quoted => {
+                self.only_in_bash("$'")?;
                 self.at += 1;
                 self.escaped()
             }
@@ -1223,7 +1297,9 @@ impl Parser {
         if self.starts("#") && self.peek_at(1) != Some('}') {
             self.at += 1;
             let name = self.plain_name()?;
-            let _ = self.eat("[@]") || self.eat("[*]");
+            if self.eat("[@]") || self.eat("[*]") {
+                self.only_in_bash("[@]")?;
+            }
             return if self.eat("}") {
                 Ok(Piece::Variable { name, quoted, change: Change::Length })
             } else {
@@ -1239,6 +1315,7 @@ impl Parser {
         };
         let mut listed = false;
         if self.peek() == Some('[') {
+            self.only_in_bash("${name[")?;
             let inside: String = self.text[self.at + 1..].iter().take_while(|c| **c != ']').collect();
             if inside != "@" && inside != "*" && !inside.chars().all(|c| c.is_ascii_digit()) {
                 return refuse("which value of a list it uses can't be followed");
@@ -1259,6 +1336,9 @@ impl Parser {
         let Some(change) = known.into_iter().find(|change| self.starts(change)) else {
             return refuse("a variable in it is changed in a way that can't be followed");
         };
+        if change.starts_with('/') || change == ":" {
+            self.only_in_bash(&format!("${{name{change}"))?;
+        }
         self.at += change.len();
         if change == ":" {
             let range: String = self.text[self.at..].iter().take_while(|c| **c != '}').collect();
@@ -1401,7 +1481,7 @@ fn names_a_descriptor(word: &Pieces) -> bool {
 }
 
 /// `{a,b}` as the words it stands for.
-fn braces(mut pieces: Pieces) -> Read<Vec<Pieces>> {
+fn braces(mut pieces: Pieces, dialect: Dialect) -> Read<Vec<Pieces>> {
     let mut open = 0i32;
     let mut lonely = false;
     for piece in &pieces {
@@ -1450,6 +1530,9 @@ fn braces(mut pieces: Pieces) -> Read<Vec<Pieces>> {
             let ends = commas.iter().copied().chain([close]);
             ends.map(|end| pieces[std::mem::replace(&mut start, end + 1)..end].to_vec()).collect()
         };
+        if dialect == Dialect::Sh {
+            return refuse("not every `sh` reads `{a,b}` as Bash does");
+        }
         let mut words = Vec::new();
         for choice in choices {
             let mut word = pieces[..open].to_vec();
@@ -1458,7 +1541,7 @@ fn braces(mut pieces: Pieces) -> Read<Vec<Pieces>> {
             if word.is_empty() {
                 return refuse("shells read braces with an empty choice in different ways");
             }
-            words.extend(braces(word)?);
+            words.extend(braces(word, dialect)?);
             if words.len() > MOST_WORDS_FROM_BRACES {
                 return refuse("its braces stand for too many words");
             }

@@ -9,9 +9,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Places,
+    behind::language,
+    code,
     facts::Word,
     judge::{Effect, FileUse, GOES_ONLINE, Judged, Via, Where, shown_word},
     paths, project,
+    table::table,
 };
 
 /// What is known about a question in the mode `auto`.
@@ -91,10 +94,7 @@ pub struct Script {
 const LARGEST_SCRIPT: u64 = 1 << 20;
 
 pub(crate) fn of(part: &Judged, all: &[Judged], places: &Places) -> Deed {
-    let folder = match part.cwds.0.as_deref() {
-        Some([folder]) => Some(folder.as_path()),
-        _ => None,
-    };
+    let folder = one_folder(part);
     let hosts = hosts(part, folder, places);
     Deed {
         words: part.words.iter().map(name).collect(),
@@ -206,6 +206,26 @@ fn host_before_colon(text: &str) -> Option<String> {
 /// The computer that Git talks to at this address. None for a folder on this one.
 fn host_of_remote(address: &str) -> Option<String> {
     if address.contains("://") { host(address) } else { host_before_colon(address) }
+}
+
+/// The computers that a command connects to, as far as its words name them. An address that is printed, searched for or
+/// written down leads nowhere, and in code it can be just a text.
+pub(crate) fn connects_to(part: &Judged, places: &Places) -> Vec<String> {
+    let program = part.words.first().and_then(Word::literal).unwrap_or_default();
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let is_code = || code::given_to_a_language(&part.words).is_some() || language(program).is_some();
+    if !part.network && (table().command(program).is_some() || is_code()) {
+        return Vec::new();
+    }
+    let hosts = hosts(part, one_folder(part), places);
+    hosts.into_iter().filter(|host| host.known).map(|host| host.text).collect()
+}
+
+fn one_folder(part: &Judged) -> Option<&Path> {
+    match part.cwds.0.as_deref() {
+        Some([folder]) => Some(folder),
+        _ => None,
+    }
 }
 
 fn hosts(part: &Judged, folder: Option<&Path>, places: &Places) -> Vec<Name> {

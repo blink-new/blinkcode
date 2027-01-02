@@ -813,7 +813,8 @@ impl Core {
         }
         if command.is_unseen {
             // Only what was made later can't hold anything from before. What was changed later can.
-            return !change.is_new || place::age(place::made(&self.path(change.name)), began) != Age::Younger;
+            return !change.is_new
+                || place::age(place::made(&self.path(change.name), walk::now()), began) != Age::Younger;
         }
         // The look was over a moment before the command began. Who saved something just then has left a time.
         let changed = change.changed.unwrap_or(0);
@@ -836,8 +837,8 @@ impl Core {
         // Nobody can tell, unless it was read right after the command.
         let was_read_late = has_read > ended.saturating_add(RIGHT_AFTER);
         let is_later = match change.changed {
-            // One that is yet to come is from another clock.
-            Some(time) if place::is_exact(time) && time > has_read => false,
+            // One that is yet to come is from another clock, as on a network disk, and says nothing.
+            Some(time) if time > has_read => was_read_late,
             // Where anybody can set the time, as a copy or an archive does, an old one says nothing.
             Some(time) if cfg!(windows) && place::age(time, nanos(command.began)) == Age::Older => {
                 was_read_late
@@ -2421,6 +2422,93 @@ mod tests {
         locked(&core.db).transaction(|db| saved.put(db)).unwrap();
         let state = FileState::File { content: saved.id, bytes: text.len() as u64, mode: 0o644 };
         Kept { state, extra: Extra::default() }
+    }
+
+    /// Folders are opened below the project and nowhere else. Where a command has put a link, the way goes on outside,
+    /// and what is closed there stays closed. The same when the link comes while a folder is open.
+    #[test]
+    #[cfg(unix)]
+    fn no_folder_is_opened_behind_a_link() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let root = project::real(dir.path()).unwrap().join("app");
+        let other = root.with_file_name("other");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let close = |path: &Path| fs::set_permissions(path, fs::Permissions::from_mode(0o500)).unwrap();
+        for folder in [root.join("own/closed"), other.join("closed/deep")] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        close(&other.join("closed/deep"));
+        close(&other.join("closed"));
+        close(&root.join("own/closed"));
+        symlink(&other, root.join("link")).unwrap();
+        let paths = [root.join("link/closed/deep/a.txt"), root.join("own/closed/a.txt")];
+        let opened = Opened::above(std::slice::from_ref(&root), paths.iter().map(PathBuf::as_path));
+        assert_eq!(opened.paths.keys().collect::<Vec<_>>(), [&root.join("own/closed")]);
+        let modes = [other.join("closed"), other.join("closed/deep"), root.join("own/closed")];
+        assert_eq!(modes.each_ref().map(|path| mode(path)), [0o500, 0o500, 0o700]);
+        fs::rename(root.join("own"), root.join("was")).unwrap();
+        symlink(&other, root.join("own")).unwrap();
+        fs::set_permissions(other.join("closed"), fs::Permissions::from_mode(0o750)).unwrap();
+        drop(opened);
+        assert_eq!(mode(&other.join("closed")), 0o750);
+    }
+
+    /// A network disk has a clock of its own. When that is ahead, what the person saves right after a command has a time
+    /// that is yet to come, like all else there. It says nothing, so only what was read right after the command is the
+    /// command's.
+    #[test]
+    fn a_time_that_is_yet_to_come_says_nothing() {
+        const SECOND: i64 = 1_000_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let (store, session, root) = start(dir.path());
+        let core = journal(&store, &session, &root);
+        fs::write(root.join("a.txt"), "theirs").unwrap();
+        let ended = walk::now() / 1_000_000 - 60_000;
+        let origin = Origin { session: "s".into(), event: 1, call: "c".into(), agent: None };
+        let command = |id, began, ended, is_unseen| Watched {
+            id,
+            origin: origin.clone(),
+            text: "make".into(),
+            began,
+            ended,
+            behind: 0,
+            is_alone: true,
+            is_unseen,
+        };
+        let one = command(1, ended - 1_000, ended, false);
+        let next = command(2, ended + 1_000, 0, true);
+        for ahead in [SECOND / 2, 3_600 * SECOND] {
+            for whole in [false, true] {
+                for is_new in [false, true] {
+                    for (read_after, is_late) in [(SECOND / 20, false), (10 * SECOND, true)] {
+                        let has_read = nanos(ended) + read_after;
+                        let mut time = has_read + ahead;
+                        time = if whole { (time / SECOND + 1) * SECOND } else { time | 1 };
+                        let seen = Some(nanos(ended) - 2 * SECOND);
+                        let change =
+                            Change { name: "a.txt", is_new, is_gone: false, seen, changed: Some(time) };
+                        let of = format!("{ahead} {whole} {is_new} {read_after}");
+                        assert_eq!(core.maybe_after((&one, has_read), None, &change), is_late, "{of}");
+                    }
+                }
+            }
+        }
+        // The next command may have made it, or the person just before it.
+        let has_read = nanos(ended) + 10 * SECOND;
+        let change = Change {
+            name: "a.txt",
+            is_new: false,
+            is_gone: false,
+            seen: Some(nanos(ended) - 2 * SECOND),
+            changed: Some((has_read + 3_600 * SECOND) | 1),
+        };
+        assert!(core.maybe_after((&one, has_read), Some(&next), &change));
+        // When a file was made is a time like the others.
+        let now = walk::now();
+        assert_eq!(place::made(&root.join("a.txt"), now - 3_600 * SECOND), 0);
+        let tells = fs::metadata(root.join("a.txt")).unwrap().created().is_ok();
+        assert_eq!(place::made(&root.join("a.txt"), now) != 0, tells);
     }
 
     /// STATE-011, STATE-059, STATE-113: stopped at any point, a change is whole or not there.

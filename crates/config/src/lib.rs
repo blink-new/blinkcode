@@ -29,6 +29,7 @@ mod extension;
 mod fetched_rules;
 mod files;
 mod fill;
+mod first_led;
 mod front;
 pub mod git;
 mod instructions;
@@ -53,6 +54,8 @@ mod runs;
 mod secrets;
 mod settings;
 mod shape;
+#[cfg(unix)]
+mod shell;
 mod spending;
 mod start;
 mod text;
@@ -66,6 +69,7 @@ pub use effect::{IDLE, Idle};
 pub use extension::*;
 pub use fetched_rules::{FRESH, LARGEST_RULES, RulesAnswer, RulesToFetch, keep_rules, rules_to_fetch};
 pub use fill::{FillContext, FillError, Filled, FilledPart, split_args};
+pub use first_led::{FirstLed, first_led, forget_first_led, has_first_led, keep_first_led};
 pub use instructions::{
     InstructionChange, InstructionFile, InstructionState, Instructions, Refuses, holds_login,
     render as render_instructions,
@@ -92,6 +96,8 @@ pub use secrets::{
 };
 pub use settings::*;
 pub use shape::settings_schema;
+#[cfg(unix)]
+pub use shell::shell;
 pub use spending::{Period, Room, SetAside, Spending, SpendingLimit, Totals};
 pub use start::{Cleared, NotStarted, Program, Refusal, RunFile, Start};
 pub use tool_names::{THEIRS, TOOLS, has_parameter, is_elsewhere, parameters, with_our_name};

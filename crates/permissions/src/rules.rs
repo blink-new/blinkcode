@@ -16,7 +16,7 @@ use crate::{
     glob::{HostPattern, Letter, PathPattern, Pattern, ReadyPattern},
     judge::Judged,
     paths::{self, Names},
-    syntax::{Node, Piece, parse},
+    syntax::{Dialect, Node, Piece, parse},
 };
 
 /// One rule, with the file and line it comes from.
@@ -377,6 +377,20 @@ impl RuleSet {
     /// Rules that can't be read or that do nothing, to show at the start.
     pub fn problems(&self) -> &[RuleProblem] {
         &self.problems
+    }
+
+    /// Whether one of them refuses to read or to change certain files.
+    pub fn refuses_files(&self) -> bool {
+        let is_one =
+            |rule: &Rule| rule.behavior == Behavior::Deny && matches!(rule.covers, Covers::File { .. });
+        self.rules.iter().any(is_one)
+    }
+
+    /// Whether one of them refuses the pages of certain hosts.
+    pub fn refuses_hosts(&self) -> bool {
+        let is_one =
+            |rule: &Rule| rule.behavior == Behavior::Deny && matches!(rule.covers, Covers::Site { .. });
+        self.rules.iter().any(is_one)
     }
 
     /// Something that protects the person can't be honoured, so every call is asked about.
@@ -1070,7 +1084,7 @@ type Words = (Vec<(String, String)>, Vec<String>);
 
 /// The words of a rule, read like a command. `None`: it isn't one plain command.
 fn words(text: &str) -> Option<Words> {
-    let tree = parse(text).ok()?;
+    let tree = parse(text, Dialect::Bash).ok()?;
     let Node::List(links) = &tree.root else { return None };
     let [link] = links.as_slice() else { return None };
     let Node::Simple(simple) = &link.node else { return None };

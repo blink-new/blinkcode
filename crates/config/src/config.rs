@@ -13,7 +13,7 @@ use blinkcode_protocol::PermissionMode;
 use serde_json::Value;
 
 use crate::{
-    Behavior, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, Managed, McpServer, Paths,
+    Behavior, Budget, Candidate, ExtraPolicy, HeldBack, Hook, Kind as Thing, Managed, McpServer, Paths,
     PermissionRule, ProjectFiles, PullRequest, Settings, Switch,
     check::{Check, clean, fields_of, nearest},
     fetched_rules,
@@ -1286,15 +1286,12 @@ impl<'a> Loader<'a> {
         }
         for source in &self.policies.sources {
             let limit = &source.policy.spending;
-            let least = |mine: &mut Option<f64>, theirs: Option<f64>| {
-                *mine = match (*mine, theirs) {
-                    (Some(mine), Some(theirs)) => Some(mine.min(theirs)),
-                    (mine, theirs) => mine.or(theirs),
-                };
-            };
-            least(&mut settings.budget.session_usd, limit.session_usd);
-            least(&mut settings.budget.day_usd, limit.day_usd);
-            least(&mut settings.budget.month_usd, limit.month_usd);
+            // Every limit is named here, so a new one can't be forgotten.
+            let Budget { session_usd, day_usd, month_usd, turn_steps } = &mut settings.budget;
+            least(session_usd, limit.session_usd);
+            least(day_usd, limit.day_usd);
+            least(month_usd, limit.month_usd);
+            least(turn_steps, limit.turn_steps);
         }
         if self.policies.no_updates() {
             settings.updates.check = Some(false);
@@ -1314,6 +1311,15 @@ impl<'a> Loader<'a> {
             managed: self.managed,
             view: self.view,
         }
+    }
+}
+
+/// The smaller of two limits, or the one there is.
+fn least<T: PartialOrd + Copy>(mine: &mut Option<T>, theirs: Option<T>) {
+    if let Some(theirs) = theirs
+        && mine.is_none_or(|mine| theirs < mine)
+    {
+        *mine = Some(theirs);
     }
 }
 

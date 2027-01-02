@@ -77,7 +77,8 @@ impl Changed {
 /// Somebody looks over the shoulder, or the screen is shared.
 pub fn holds_secrets(path: &str) -> bool {
     let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_lowercase();
-    if name == ".env" || name == ".envrc" || name.starts_with(".env.") {
+    if name == ".env" || name == ".envrc" || name.starts_with(".env.") || name.ends_with(".env") {
+        let name = name.strip_suffix(".env").unwrap_or(&name);
         return !["example", "sample", "template", "dist"].iter().any(|ending| name.ends_with(ending));
     }
     let endings = [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfvars"];
@@ -204,14 +205,22 @@ mod tests {
                 format!("diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n");
             read(&format!("{head}@@ -0,0 +1 @@\n+TOKEN=abc\n")).remove(0)
         };
-        for name in
-            [".env", "web/.env.local", ".envrc", "deploy/server.pem", "id_ed25519", "config/secrets.yml"]
-        {
+        for name in [
+            ".env",
+            "web/.env.local",
+            "config/prod.env",
+            ".envrc",
+            "deploy/server.pem",
+            "id_ed25519",
+            "config/secrets.yml",
+        ] {
             let file = of(name);
             assert_eq!((file.verb, &*file.diff.path, file.is_private), ("New", name, true));
             assert_eq!((file.diff.added, file.diff.hunks.len()), (0, 0), "{name}");
         }
-        for name in [".env.example", "id_ed25519.pub", "src/secrets.rs", "keys.md", "environment.ts"] {
+        for name in
+            [".env.example", "example.env", "id_ed25519.pub", "src/secrets.rs", "keys.md", "environment.ts"]
+        {
             assert_eq!((of(name).is_private, of(name).diff.added), (false, 1), "{name}");
         }
     }

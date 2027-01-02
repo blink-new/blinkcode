@@ -1959,6 +1959,31 @@ fn a_link_to_the_same_files_is_not_the_folder_that_was_here() {
     }
 }
 
+/// A folder that was swapped for a link comes back, and so does what is below it. Folders of the same names that the
+/// link led to are somebody else's: when they are closed they stay closed, and nobody touches them.
+#[test]
+#[cfg(unix)]
+fn what_is_closed_behind_a_link_stays_closed() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let work = Work::new();
+    work.put("src/deep/a.txt", "before");
+    let other = tempfile::tempdir().unwrap();
+    let closed = other.path().join("deep");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o500)).unwrap();
+    let before = work.picture();
+    let prompt = work.prompt();
+    work.command(|| {
+        fs::remove_dir_all(work.root.join("src")).unwrap();
+        symlink(other.path(), work.root.join("src")).unwrap();
+    });
+    let mode = || fs::metadata(&closed).unwrap().permissions().mode() & 0o777;
+    let undo = work.back(prompt);
+    assert_eq!((work.picture(), mode()), (before, 0o500));
+    work.back(undo);
+    assert_eq!(mode(), 0o500, "redo");
+}
+
 /// A command swaps a folder for a link, and the person leads that link somewhere else. The link is
 /// theirs and stays, so nothing can come back below it. That is said, and the rest comes back.
 #[test]
