@@ -68,7 +68,7 @@ use crate::{
         args::{RunArgs, WHICH_SESSION},
         stdin::read_pipe,
     },
-    mistakes, out, plan_credits,
+    memory, mistakes, out, plan_credits,
     servers::Servers,
     session::{
         Assembled, Failure, GoesOn, Held, Live, Request, Switch, assemble, payer::Payer, who_pays::WhoPays,
@@ -714,6 +714,9 @@ async fn relay(
     let mut takeover = Takeover::look_for(&args, has_task || now.was_used, &now.started);
     let (mut is_leaving, mut cut_off) = (false, 0);
     let mut look_again = tokio::time::interval(effort::LOOK_AGAIN);
+    // Once after the start, and once after each turn and whatever else happened. Nothing ticks in between.
+    let mut quiet = std::pin::pin!(tokio::time::sleep(memory::QUIET));
+    let (mut is_clean, mut is_in_turn) = (false, false);
     // Given while the session started, so before the person could read that another model answers.
     let mut unread = if now.started.has_stand_in { commands.len() } else { 0 };
     loop {
@@ -746,8 +749,19 @@ async fn relay(
                     inbox.send(event);
                 }
             }
+            () = &mut quiet, if !is_clean && !is_in_turn => {
+                memory::give_back();
+                is_clean = true;
+            }
             event = now.started.session.next_event() => match event {
                 Some(event) => {
+                    quiet.as_mut().reset(tokio::time::Instant::now() + memory::QUIET);
+                    is_clean = false;
+                    match event.body {
+                        EventBody::TurnStarted { .. } if event.agent_id.is_none() => is_in_turn = true,
+                        EventBody::TurnFinished { .. } if event.agent_id.is_none() => is_in_turn = false,
+                        _ => {}
+                    }
                     waiting.event(&event);
                     cut_off += usize::from(matches!(event.body, EventBody::AgentFinished { cut_off: true, .. }));
                     background.chosen().event(&event);

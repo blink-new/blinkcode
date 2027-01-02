@@ -21,6 +21,7 @@ mod import;
 mod interactive;
 mod login;
 mod logout;
+mod memory;
 mod mistakes;
 mod models;
 mod out;
@@ -133,35 +134,9 @@ enum Command {
     Version,
 }
 
-/// What musl has for memory serves one thread after the other, and 50 agents took twice as long with it. This call
-/// links mimalloc, and then its `malloc` is the one that our code and all C code use. The crate `mimalloc` isn't needed
-/// for that: it copies a part of itself to every place that asks for memory, 1 MB in all.
-///
-/// What is free goes back to the system after 10 ms. At once, `/undo` of 50,000 files took more than twice as long, and after
-/// 100 ms a huge session had a third more memory.
-#[cfg(target_env = "musl")]
-fn use_mimalloc() {
-    use libmimalloc_sys::{mi_option_purge_delay, mi_option_set, mi_register_error};
-    // SAFETY: they only keep a number and the address of a function, and no other thread runs yet.
-    unsafe {
-        mi_option_set(mi_option_purge_delay, 10);
-        mi_register_error(Some(end_at_a_double_free), std::ptr::null_mut());
-    }
-}
-
-/// With musl it ends the program. mimalloc notices it too, and would go on. A damaged list it ends by itself.
-#[cfg(target_env = "musl")]
-unsafe extern "C" fn end_at_a_double_free(error: std::ffi::c_int, _: *mut std::ffi::c_void) {
-    // Its number for that and for nothing else.
-    if error == rustix::io::Errno::AGAIN.raw_os_error() {
-        std::process::abort();
-    }
-}
-
 /// `--version`, `--help` and `help` end inside `parse`: before a runtime, a file or a socket is opened.
 fn main() -> Exit {
-    #[cfg(target_env = "musl")]
-    use_mimalloc();
+    memory::begin();
     blinkcode_sandbox::hide_own_variables();
     mistakes::end_cleanly();
     let words = typos::with_continue(std::env::args_os().collect());
@@ -253,40 +228,4 @@ fn work(mut run: RunArgs, screen: &interactive::ScreenArgs, worktree: Option<&st
         worktree.leave(has_screen);
     }
     exit
-}
-
-#[cfg(all(test, target_env = "musl"))]
-#[allow(clippy::unwrap_used, reason = "only tests use this")]
-mod tests {
-    use std::{os::unix::process::ExitStatusExt, process::Command};
-
-    use libmimalloc_sys::{mi_any_heap_contains, mi_free, mi_malloc};
-
-    /// Else the linker has taken the one of musl, and nothing but the time would say so.
-    #[test]
-    fn memory_is_the_one_we_link() {
-        let ours = Box::new([0_u8; 64]);
-        // SAFETY: only asks whose the address is.
-        assert!(unsafe { mi_any_heap_contains(ours.as_ptr().cast()) });
-    }
-
-    #[test]
-    fn a_double_free_ends_the_program() {
-        let itself = std::env::current_exe().unwrap();
-        let ended =
-            Command::new(itself).args(["--exact", "tests::frees_twice", "--ignored"]).output().unwrap();
-        assert_eq!(ended.status.signal(), Some(6), "{ended:?}");
-    }
-
-    #[test]
-    #[ignore = "the program that the test above starts"]
-    fn frees_twice() {
-        super::use_mimalloc();
-        // SAFETY: this is the mistake itself. mimalloc notices it before anything else uses the block.
-        unsafe {
-            let block = mi_malloc(64);
-            mi_free(block);
-            mi_free(block);
-        }
-    }
 }
