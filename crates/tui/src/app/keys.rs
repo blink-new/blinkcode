@@ -216,6 +216,13 @@ impl App {
         if self.paste_in_search(text) {
             return;
         }
+        if let Some((_, end)) = self.menu.as_ref().and_then(|menu| menu.waits)
+            && self.list_has_keyboard()
+            && attach::paths(text).is_empty()
+        {
+            self.draft.hold_behind(end);
+            return self.draft.paste(text);
+        }
         self.stop_reading();
         self.page = None;
         self.shortcuts.forget_waiting();
@@ -593,12 +600,21 @@ impl App {
                 self.complete(key);
             }
             Code::Backspace | Code::Delete => self.complete(key),
-            _ if search.is_some() => self.search_again(),
-            _ => self.menu = None,
+            _ => self.leave_word(),
         }
         // A search for nothing yet is still one.
         if self.draft.is_empty() && self.menu.is_none() {
             self.uncover_draft();
+        }
+    }
+
+    /// The cursor is somewhere else now. A list of what fits the word it stood behind closes, and one that looks for
+    /// all behind a command looks again.
+    fn leave_word(&mut self) {
+        if self.menu.as_ref().is_some_and(Menu::is_search) {
+            self.search_again();
+        } else {
+            self.menu = None;
         }
     }
 
@@ -1559,10 +1575,8 @@ impl App {
             None if self.menu.is_none() => self.offer_what_follows("model"),
             None => {}
         }
-        if !(self.models.is_empty() && more_come)
-            && let Some(key) = self.key_waits.take()
-        {
-            self.menu_key(key);
+        if !(self.models.is_empty() && more_come) {
+            self.waiting_key_counts(true);
         }
     }
 
@@ -1586,7 +1600,7 @@ impl App {
     fn look_for(&mut self, query: String, is_new: bool) {
         let Some(menu) = &mut self.menu else { return };
         if is_new {
-            self.key_waits = None;
+            menu.waits = None;
         }
         menu.query.clone_from(&query);
         self.asked += 1;
@@ -1795,10 +1809,76 @@ impl App {
         let Some(menu) = menu else { return };
         let was_old = menu.is_searching && menu.has_moved();
         menu.show(items, is_first || was_old);
-        let key = self.key_waits.take().filter(|_| !was_old && self.list_has_keyboard());
-        if let Some(key) = key {
-            self.menu_key(key);
+        self.waiting_key_counts(!was_old && self.list_has_keyboard());
+    }
+
+    /// The list has what fits, and a key waited for that. It counts for the words that stood there then, and what was
+    /// written since goes to what comes next. A command goes out as it was typed when nothing fits: the list doesn't know
+    /// every name. In a sentence all of it stays in the line then, and nothing is sent.
+    pub(super) fn waiting_key_counts(&mut self, counts: bool) {
+        let Some((key, end)) = self.menu.as_mut().and_then(|menu| menu.waits.take()) else { return };
+        if self.draft.cursor() <= end {
+            if counts {
+                self.menu_key(key);
+            }
+            return;
         }
+        let is_taken = |menu: &Menu| menu.kind == Kind::Argument || menu.marked().is_some();
+        let counts = counts && self.menu.as_ref().is_some_and(is_taken);
+        let Some(next) = counts.then(|| self.draft.take_behind(end)).flatten() else {
+            return self.leave_word();
+        };
+        self.menu_key(key);
+        for (text, is_brought) in next.pieces() {
+            if is_brought {
+                self.draft.put(&Words::brought(text));
+            } else {
+                text.chars().for_each(|letter| self.edit_draft(Code::Char(letter).into()));
+            }
+        }
+    }
+
+    /// A key behind one that waits for the list. False when it is for the list, which takes back the one that waits.
+    fn key_behind_waiting(&mut self, key: Key) -> bool {
+        let Some((_, end)) = self.menu.as_ref().and_then(|menu| menu.waits) else { return false };
+        let has_more = self.draft.cursor() > end;
+        let is_plain = !(key.ctrl || key.alt);
+        let is_new_line = match key.code {
+            Code::Enter if is_plain && !key.shift && has_more && self.ends_in_backslash() => {
+                self.draft.key(Code::Backspace.into());
+                true
+            }
+            Code::Enter => key.shift || key.alt,
+            Code::Char('j') => key.ctrl && !key.alt,
+            _ => false,
+        };
+        let key = if is_new_line { Code::Char('\n').into() } else { key };
+        match key.code {
+            Code::Char(_) if is_plain || is_new_line => {
+                self.typed_at = Some(self.now);
+                self.draft.hold_behind(end);
+                self.draft.key(key);
+            }
+            Code::Backspace if is_plain && has_more => {
+                self.draft.key(key);
+            }
+            // There is nobody yet to send it to. It stays in sight, for an Enter that comes after the list.
+            Code::Enter if is_plain && has_more => {}
+            Code::Escape => {
+                if has_more {
+                    self.draft.complete(end, "");
+                }
+                if let Some(menu) = &mut self.menu {
+                    menu.waits = None;
+                }
+            }
+            _ if has_more => {
+                self.leave_word();
+                return false;
+            }
+            _ => return false,
+        }
+        true
     }
 
     /// Sessions that fit, or what can be reviewed, for the list that asked.
@@ -1818,6 +1898,9 @@ impl App {
 
     /// Returns false for keys that go on to the prompt.
     pub(super) fn menu_key(&mut self, key: Key) -> bool {
+        if self.key_behind_waiting(key) {
+            return true;
+        }
         if self.is_choosing_model() && self.model_key(key) {
             return true;
         }
@@ -1833,7 +1916,8 @@ impl App {
         let has_none = self.menu.as_ref().is_some_and(|menu| menu.count() == 0);
         let themes_come = self.themes_come && has_none && self.is_choosing_theme();
         // The second time it means what stands there, whatever is found.
-        let is_too_early = self.key_waits.take().is_none()
+        let has_waited = self.menu.as_mut().is_some_and(|menu| menu.waits.take().is_some());
+        let is_too_early = !has_waited
             && (themes_come || self.menu.as_ref().is_some_and(|menu| menu.is_searching))
             && !(key.shift || key.alt || key.ctrl);
         let waits = match key.code {
@@ -1844,7 +1928,12 @@ impl App {
         if waits {
             // A review costs something, so only an Enter that has seen how much there is to read is a yes.
             let is_a_yes = self.finds(self.command_name());
-            self.key_waits = (!is_a_yes).then_some(key);
+            if let Some(menu) = self.menu.as_mut().filter(|_| !is_a_yes) {
+                // All behind the command is looked for, and for a file what stands before the cursor.
+                let is_all = menu.kind == Kind::Argument;
+                let end = if is_all { self.draft.text().len() } else { self.draft.cursor() };
+                menu.waits = Some((key, end));
+            }
             return true;
         }
         let finds = self.finds(self.command_name());

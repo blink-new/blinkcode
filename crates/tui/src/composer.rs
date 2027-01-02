@@ -203,12 +203,16 @@ impl Composer {
 
     /// The words between the pictures, and the pictures.
     fn pieces(&self) -> Vec<Piece<'_>> {
+        self.pieces_of(&self.now.words)
+    }
+
+    fn pieces_of(&self, all: &Words) -> Vec<Piece<'_>> {
         let mut pieces = Vec::new();
         let mut words = Words::default();
         let mut from = 0;
-        for (at, letter) in self.now.text().char_indices() {
+        for (at, letter) in all.text().char_indices() {
             let Some(chip) = self.chip(letter) else { continue };
-            words.push(&self.now.words.slice(from..at));
+            words.push(&all.slice(from..at));
             from = at + letter.len_utf8();
             match &chip.content {
                 Content::Paste(pasted) => words.push(&Words::brought(pasted)),
@@ -218,7 +222,7 @@ impl Composer {
                 }
             }
         }
-        words.push(&self.now.words.slice(from..self.now.text().len()));
+        words.push(&all.slice(from..all.text().len()));
         pieces.push(Piece::Words(words));
         pieces
     }
@@ -364,6 +368,16 @@ impl Composer {
         self.now.words.replace(from..cursor, &Words::default());
         self.now.cursor = from;
         self.insert(&typed(text).into());
+    }
+
+    /// What was written from this byte on, out of the line. None when it has a picture, and then it stays.
+    pub fn take_behind(&mut self, from: usize) -> Option<Words> {
+        self.now.text().get(from..self.now.cursor)?;
+        let words = self.now.words.slice(from..self.now.cursor);
+        let mut pieces = self.pieces_of(&words);
+        let Some(Piece::Words(words)) = pieces.pop().filter(|_| pieces.is_empty()) else { return None };
+        self.complete(from, "");
+        Some(words)
     }
 
     /// Without what stands before these bytes, such as the command that the rest is for.

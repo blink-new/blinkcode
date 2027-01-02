@@ -109,6 +109,9 @@ pub struct Menu {
     /// The newest question that was asked for this list.
     pub asked: u64,
     pub is_searching: bool,
+    /// Enter or Tab came before the list had what fits the words, and counts when that is there. With the end of those
+    /// words in the prompt: what is written behind it since then is for what comes next.
+    pub waits: Option<(crate::Key, usize)>,
     /// More items are on their way.
     grows: bool,
     /// The most items it has had since it was opened, so that nothing around it moves while it gets shorter.
@@ -188,6 +191,7 @@ impl Menu {
             has_moved: false,
             asked: 0,
             is_searching: false,
+            waits: None,
             grows: false,
             peak: 0,
             nothing: None,

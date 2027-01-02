@@ -379,8 +379,6 @@ pub struct App {
     models: Vec<commands::Choice>,
     /// Those of the account are still on their way.
     more_models_come: bool,
-    /// Enter or Tab came before the list had what fits the words. It counts when that is there.
-    key_waits: Option<Key>,
     /// The files with the person's own themes are being read.
     themes_come: bool,
     /// A key with Alt has reached the program, or it will: only on a Mac most terminals write a letter for it,
@@ -831,7 +829,6 @@ impl App {
             came_to_steps: false,
             models: Vec::new(),
             more_models_come: true,
-            key_waits: None,
             themes_come: false,
             has_alt: true,
             payer: String::new(),
@@ -1957,9 +1954,7 @@ impl App {
         self.themes_come = false;
         if self.is_choosing_theme() {
             self.list_again();
-            if let Some(key) = self.key_waits.take() {
-                self.menu_key(key);
-            }
+            self.waiting_key_counts(true);
         }
     }
 
