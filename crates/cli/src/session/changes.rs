@@ -561,6 +561,8 @@ async fn output(program: &str, command: std::process::Command) -> Result<String,
     let mut command = Command::from(command);
     command
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_PROMPT_DISABLED", "1")
@@ -569,7 +571,11 @@ async fn output(program: &str, command: std::process::Command) -> Result<String,
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = match tokio::time::timeout(PATIENCE, command.output()).await {
+    let output = match tokio::time::timeout(PATIENCE, async {
+        blinkcode_api::Start::start(&mut command)?.wait_with_output().await
+    })
+    .await
+    {
         Ok(Ok(output)) => output,
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             return Err(format!("Missing program: {program}. Install it and try again."));

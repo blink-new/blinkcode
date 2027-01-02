@@ -81,11 +81,17 @@ async fn ask(place: &Path) -> Answer {
         .envs([("GIT_CONFIG_KEY_0", "core.fsmonitor"), ("GIT_CONFIG_VALUE_0", "false")])
         .envs([("GIT_CONFIG_KEY_1", "core.hooksPath"), ("GIT_CONFIG_VALUE_1", "/dev/null")])
         .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
     for name in SECRET_VARIABLES {
         command.env_remove(name);
     }
-    let output = match timeout(PATIENCE, command.output()).await {
+    let output = match timeout(PATIENCE, async {
+        blinkcode_api::Start::start(&mut command)?.wait_with_output().await
+    })
+    .await
+    {
         Ok(Ok(output)) => output,
         Ok(Err(error)) if error.kind() == ErrorKind::NotFound => return Answer::NoGh,
         _ => return Answer::Unknown,

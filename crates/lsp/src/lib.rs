@@ -8,6 +8,8 @@
 //! runs as a command held to the [`Confinement`] it is given, because most of them run code
 //! of the project they look at.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod client;
 mod list;
 mod wire;

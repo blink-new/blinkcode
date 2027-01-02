@@ -35,6 +35,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use blinkcode_api::Start as _;
+
 use crate::{SECRET_VARIABLES, check::clean, keys_on_view};
 
 const LONGEST: Duration = Duration::from_secs(120);
@@ -229,7 +231,7 @@ pub fn finish(mut command: Command, input: Option<Vec<u8>>, time: Duration) -> R
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn();
+        .start();
     let mut child = match started {
         Ok(child) => child,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {

@@ -3,6 +3,7 @@ use std::{
     io::Write as _,
     path::PathBuf,
     pin::Pin,
+    process::Stdio,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
@@ -765,15 +766,16 @@ impl Client {
             return printed.map_err(|_| too_long)?;
         }
         let mut run = program(command);
-        run.stdin(std::process::Stdio::null()).kill_on_drop(true);
+        run.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         for name in OUR_KEYS {
             run.env_remove(name);
         }
-        let run = run.output();
-        let output = tokio::time::timeout(Duration::from_secs(30), run)
-            .await
-            .map_err(|_| too_long)?
-            .map_err(|error| error.to_string())?;
+        let output = tokio::time::timeout(Duration::from_secs(30), async {
+            blinkcode_api::Start::start(&mut run)?.wait_with_output().await
+        })
+        .await
+        .map_err(|_| too_long)?
+        .map_err(|error| error.to_string())?;
         if !output.status.success() {
             return Err(format!("the command exited with {}", output.status));
         }

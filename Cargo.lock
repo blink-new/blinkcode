@@ -357,6 +357,7 @@ dependencies = [
  "async-trait",
  "blinkcode-protocol",
  "futures-core",
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -651,6 +652,7 @@ name = "blinkcode-tui"
 version = "0.1.9"
 dependencies = [
  "anyhow",
+ "blinkcode-api",
  "blinkcode-protocol",
  "blinkcode-testkit",
  "image",
@@ -671,6 +673,7 @@ dependencies = [
 name = "blinkcode-update"
 version = "0.1.9"
 dependencies = [
+ "blinkcode-api",
  "blinkcode-net",
  "blinkcode-testkit",
  "flate2",

@@ -4,6 +4,7 @@
 use std::{path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use blinkcode_account::SECRET_VARIABLES;
+use blinkcode_api::Start as _;
 use blinkcode_config::{Config, Program, Start};
 use blinkcode_protocol::{Event, EventBody, PermissionMode};
 use blinkcode_tui::{self as tui, Inbox};
@@ -240,7 +241,7 @@ async fn talk(program: Program, input: String, variables: ForStatusLine) -> Resu
         command.env_remove(name);
     }
     command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let mut child = command.start().map_err(|error| error.to_string())?;
     if let Some(mut stdin) = child.stdin.take() {
         // One that doesn't read what it is told is fine.
         stdin.write_all(input.as_bytes()).await.ok();

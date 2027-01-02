@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use blinkcode_api::Start as _;
 use blinkcode_config::{Cleared, HeldBack};
 use blinkcode_protocol::Secret;
 use serde::{Deserialize, Serialize};
@@ -398,7 +399,7 @@ async fn print_key(run: &str) -> Result<Secret, String> {
         command.env_remove(name);
     }
     let work = async {
-        let mut child = command.spawn().map_err(|error| error.to_string())?;
+        let mut child = command.start().map_err(|error| error.to_string())?;
         let mut bytes = Vec::new();
         if let Some(out) = child.stdout.take() {
             out.take(LONGEST_KEY).read_to_end(&mut bytes).await.map_err(|error| error.to_string())?;

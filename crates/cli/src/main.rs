@@ -1,6 +1,8 @@
 //! The program `blinkcode`. This file reads the command line and hands over: each command lives
 //! in a file or folder of its own, and starts what it needs itself.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod account;
 mod acp;
 mod agents;

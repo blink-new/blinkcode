@@ -1,3 +1,14 @@
 allow-unwrap-in-tests = true
+# Each start goes through `blinkcode_api::Start`, which says why. Each crate asks for this check at its top, for tests may
+# start what they like.
+disallowed-methods = [
+    { path = "std::process::Command::spawn", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "std::process::Command::output", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "std::process::Command::status", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "tokio::process::Command::spawn", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "tokio::process::Command::output", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "tokio::process::Command::status", reason = "`blinkcode_api::Start::start` keeps our files to ourselves" },
+    { path = "process_wrap::tokio::CommandWrap::spawn", reason = "`blinkcode_api::keeps_to_itself` comes first" },
+]
 allow-print-in-tests = true
 allow-dbg-in-tests = false

@@ -25,6 +25,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use blinkcode_api::Start as _;
+
 /// Asks first, and after a second no more. A command in the sandbox of Linux ends with the first
 /// process in there, which has the number of the group.
 const SCRIPT: &str = r#"
@@ -104,7 +106,7 @@ fn start_shell(notes: &Path, input: Stdio) -> io::Result<Child> {
     // It runs outside the sandbox, so its programs are those of the system.
     shell.env_clear().env("PATH", "/usr/bin:/bin:/run/current-system/sw/bin").current_dir("/");
     // What is typed in our terminal, or sent to our group, isn't meant for it.
-    shell.process_group(0).spawn()
+    shell.process_group(0).start()
 }
 
 /// The one of this program. Where there is no place for notes, commands start without.

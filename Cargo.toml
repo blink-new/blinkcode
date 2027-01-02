@@ -55,6 +55,8 @@ todo = "deny"
 unwrap_used = "deny"
 print_stdout = "deny"
 print_stderr = "deny"
+# Where a program is started. `clippy.toml` has the list, and each crate asks for it at its top.
+disallowed_methods = "allow"
 
 [profile.release]
 # The program itself connects the parts, and much of tokio and serde is compiled as a part of it. That is worth 2 MB, and

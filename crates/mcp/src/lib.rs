@@ -15,6 +15,8 @@
 //! Everything a server says is data: names, descriptions, results and questions are cleaned of
 //! hidden characters and limited in size, and none of it can grant a permission.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod admin;
 mod client;
 mod config;

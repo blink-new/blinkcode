@@ -7,6 +7,8 @@
 //! Names and arguments follow what models were trained on. A wrong call is repaired when it
 //! can mean only one thing (see [`args`]); otherwise the error says how to do it right.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 pub mod args;
 pub mod compare;
 mod files;

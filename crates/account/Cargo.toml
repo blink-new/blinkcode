@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 base64 = "0.23"
+blinkcode-api.workspace = true
 blinkcode-config.workspace = true
 blinkcode-net.workspace = true
 blinkcode-protocol.workspace = true
@@ -26,7 +27,6 @@ url.workspace = true
 keyring-core = "1.1"
 
 [target.'cfg(windows)'.dependencies]
-blinkcode-api.workspace = true
 windows-native-keyring-store = "1.1"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]

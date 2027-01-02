@@ -1,5 +1,6 @@
 use std::process::Stdio;
 
+use blinkcode_api::Start as _;
 use tokio::process::Command;
 use url::Url;
 
@@ -29,7 +30,7 @@ pub fn open_browser(address: &Url, environment: &Environment) -> bool {
     // Ctrl+C in our terminal must not close the person's browser.
     #[cfg(unix)]
     command.process_group(0);
-    match command.spawn() {
+    match command.start() {
         Ok(mut child) => {
             tokio::spawn(async move { child.wait().await.map(drop).ok() });
             true

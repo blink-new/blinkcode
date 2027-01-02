@@ -3,6 +3,8 @@
 //!
 //! What holds inside the sandbox, and what doesn't: `docs/sandbox.md`.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 #[cfg(any(target_os = "macos", all(test, unix)))]
 mod doors;
 mod environment;

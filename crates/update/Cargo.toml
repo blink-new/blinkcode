@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+blinkcode-api.workspace = true
 blinkcode-net.workspace = true
 flate2 = "1"
 semver = "1"

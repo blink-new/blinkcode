@@ -2,6 +2,7 @@
 
 use std::{path::Path, process::Stdio, time::Duration};
 
+use blinkcode_api::Start as _;
 use blinkcode_net::Net;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -61,7 +62,7 @@ pub(super) async fn command(
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let child = command.spawn()?;
+        let child = command.start()?;
         Ok(Started { _group: Group(child.id()), child })
     };
     let Started { _group: group, child } = match hook.start(Box::new(start)).await {

@@ -11,6 +11,7 @@ use std::{
 };
 
 use base64::{Engine, prelude::BASE64_STANDARD};
+use blinkcode_api::Start as _;
 
 const TOOL: &str = "/usr/bin/security";
 /// As the person sees it in the program Keychain Access.
@@ -80,7 +81,7 @@ fn run(arguments: &[&str], input: &str) -> Result<Ended, String> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()
+        .start()
         .map_err(words)?;
     if let Some(mut pipe) = child.stdin.take() {
         // What it answers and says fits into the pipes, so nobody waits for the other.

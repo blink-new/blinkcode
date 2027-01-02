@@ -9,6 +9,8 @@
 //!               └── Outbox: every event, numbered, to the session file and the front end
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 // The fakes of the tests outside are also used by those inside.
 #[cfg(test)]
 extern crate self as blinkcode_engine;

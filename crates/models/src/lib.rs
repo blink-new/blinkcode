@@ -9,6 +9,8 @@
 //! - [`look`]: what is behind an address somebody typed.
 //! - [`Catalog`]: the models of an endpoint, their sizes and [`Prices`].
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod catalog;
 mod client;
 mod decision;

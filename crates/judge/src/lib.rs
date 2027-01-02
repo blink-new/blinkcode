@@ -14,6 +14,8 @@
 //! [`Facts`] that the program worked out. It never sees what the agent said or what tools
 //! returned. How good it is stands in `docs/auto-mode.md`, measured with the cases in `cases/`.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod case;
 mod count;
 mod facts;

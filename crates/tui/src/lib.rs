@@ -6,6 +6,8 @@
 //! session, when somebody looks at long words that are still there ([`Unread`]). [`run`] connects it to
 //! the real terminal: put events into an [`Inbox`], and get the person's commands back.
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 mod agents;
 mod all_output;
 mod ansi;

@@ -6,6 +6,8 @@
 //! blinkcode-play session.jsonl --svg out.svg      a picture of the end
 //! ```
 
+#![cfg_attr(not(test), deny(clippy::disallowed_methods))]
+
 use std::{
     fs::{self, File},
     io::Write,
